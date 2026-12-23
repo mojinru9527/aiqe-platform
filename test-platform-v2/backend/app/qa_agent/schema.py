@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 RiskLevel = Literal["L0", "L1", "L2"]
+ProdWriteMode = Literal["STRICT_READONLY", "CONTROLLED_CANARY"]
 StepKind = Literal[
     "resolve",
     "http",
@@ -45,6 +46,7 @@ class RiskPolicyConfig(BaseModel):
     l1_require_teardown: bool = True
     l2_require_human_confirm: bool = True
     forbid_prod_writes: bool = True
+    prod_write_mode: ProdWriteMode = "STRICT_READONLY"
 
 
 class TargetBoundaryConfig(BaseModel):
@@ -75,6 +77,7 @@ class TargetBoundaryConfig(BaseModel):
 class EnvironmentProfile(BaseModel):
     name: str
     is_production: bool = False
+    prod_write_mode: ProdWriteMode = "STRICT_READONLY"
     web_url: str = ""
     api_url: str = ""
     admin_url: str = ""
@@ -105,6 +108,7 @@ class AuthProfile(BaseModel):
     token_header: str = "Authorization"
     token_prefix: str = ""
     cleanup_required: bool = False
+    canary_owned: bool = False
 
 
 class ResolverSpec(BaseModel):
@@ -334,6 +338,7 @@ class ActorSpec(BaseModel):
     isolated_context: bool = True
     clean_draft_required: bool = False
     clean_fallback_secret_ref: str = ""
+    canary_owned: bool = False
 
 
 class OracleRuleSpec(BaseModel):

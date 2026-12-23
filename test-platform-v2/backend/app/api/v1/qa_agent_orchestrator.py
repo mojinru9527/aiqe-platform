@@ -9,7 +9,9 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
 from app.qa_agent import orchestrator_service
 from app.schemas.common import R
@@ -25,6 +27,7 @@ class OrchestratePlanIn(BaseModel):
     environment: str = Field(default="test", max_length=32)
     client_targets: list[str] | None = None
     clarifications: dict[str, Any] | None = None
+    version_id: str | None = Field(default=None, max_length=36)
 
 
 class OrchestrateClarifyIn(BaseModel):
@@ -49,6 +52,17 @@ class PatchReviewIn(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class KnowledgeFeedbackItemIn(BaseModel):
+    item_type: Literal["rule", "automation", "element"] = "rule"
+    title: str = Field(min_length=1, max_length=240)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class SessionFeedbackIn(BaseModel):
+    version_id: str | None = Field(default=None, max_length=36)
+    items: list[KnowledgeFeedbackItemIn] = Field(min_length=1, max_length=50)
+
+
 @router.post("/impact-analysis", response_model=R[dict])
 def analyze_orchestration_impact(body: ChangeImpactIn, current: CurrentUser = Depends(_execute)):
     res = orchestrator_service.analyze_pack_change_impact(
@@ -62,16 +76,36 @@ def analyze_orchestration_impact(body: ChangeImpactIn, current: CurrentUser = De
     return R.ok(res)
 
 
+@router.get("/sessions", response_model=R[dict])
+def list_orchestration_sessions(
+    pack_slug: str | None = Query(default=None, max_length=80),
+    version_id: str | None = Query(default=None, max_length=36),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = orchestrator_service.list_sessions(
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+        version_id=version_id,
+        limit=limit,
+        db=db,
+    )
+    return R.ok(res)
+
+
 @router.get("/heal-proposals", response_model=R[dict])
 def list_orchestration_heal_proposals(
     pack_slug: str | None = Query(default=None, max_length=80),
     status: Literal["PENDING_REVIEW", "APPROVED", "REJECTED"] | None = Query(default=None),
+    db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
     res = orchestrator_service.list_heal_proposals(
         project_id=current.project_id or 0,
         pack_slug=pack_slug,
         status=status,
+        db=db,
     )
     return R.ok(res)
 
@@ -80,21 +114,31 @@ def list_orchestration_heal_proposals(
 def review_orchestration_heal_proposal(
     proposal_id: str,
     body: PatchReviewIn,
+    db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    reviewer = getattr(current, "username", "") or getattr(current, "email", "") or f"user:{current.id}"
+    reviewer = (
+        getattr(current, "username", "")
+        or getattr(current, "email", "")
+        or f"user:{getattr(current, 'user_id', 0)}"
+    )
     res = orchestrator_service.review_heal_proposal(
         project_id=current.project_id or 0,
         proposal_id=proposal_id,
         decision=body.decision,
         reviewer=str(reviewer),
         note=body.note,
+        db=db,
     )
     return R.ok(res)
 
 
 @router.post("/plan", response_model=R[dict])
-def plan_orchestration(body: OrchestratePlanIn, current: CurrentUser = Depends(_execute)):
+def plan_orchestration(
+    body: OrchestratePlanIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
     res = orchestrator_service.create_plan(
         project_id=current.project_id or 0,
         pack_slug=body.pack_slug,
@@ -102,27 +146,78 @@ def plan_orchestration(body: OrchestratePlanIn, current: CurrentUser = Depends(_
         environment=body.environment,
         client_targets=body.client_targets,
         clarifications=body.clarifications,
+        version_id=body.version_id,
+        db=db,
     )
     return R.ok(res)
 
 
 @router.post("/{session_id}/clarify", response_model=R[dict])
-def clarify_orchestration(session_id: str, body: OrchestrateClarifyIn, current: CurrentUser = Depends(_execute)):
+def clarify_orchestration(
+    session_id: str,
+    body: OrchestrateClarifyIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
     res = orchestrator_service.submit_clarifications(
         project_id=current.project_id or 0,
         session_id=session_id,
         answers=body.answers,
+        db=db,
     )
     return R.ok(res)
 
 
 @router.post("/{session_id}/execute", response_model=R[dict])
-def execute_orchestration(session_id: str, body: OrchestrateExecuteIn, current: CurrentUser = Depends(_execute)):
+def execute_orchestration(
+    session_id: str,
+    body: OrchestrateExecuteIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
     res = orchestrator_service.run_frozen_session(
         project_id=current.project_id or 0,
         session_id=session_id,
         plan_digest=body.plan_digest,
         human_confirmed=body.human_confirmed,
+        db=db,
+    )
+    return R.ok(res)
+
+
+@router.get("/{session_id}/trace", response_model=R[dict])
+def get_orchestration_trace(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = orchestrator_service.get_session_trace(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+        db=db,
+    )
+    return R.ok(res)
+
+
+@router.post("/{session_id}/feedback", response_model=R[dict])
+def submit_orchestration_feedback(
+    session_id: str,
+    body: SessionFeedbackIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    actor = (
+        getattr(current, "username", "")
+        or getattr(current, "email", "")
+        or f"user:{getattr(current, 'user_id', 0)}"
+    )
+    res = orchestrator_service.apply_session_feedback(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+        items=[item.model_dump(mode="json") for item in body.items],
+        applied_by=str(actor),
+        version_id=body.version_id,
+        db=db,
     )
     return R.ok(res)
 
@@ -132,6 +227,7 @@ def get_orchestration_release_decision(
     session_id: str,
     strict_self_heal: bool = Query(default=False),
     max_flaky_rate: float = Query(default=0.20, ge=0.0, le=1.0),
+    db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
     res = orchestrator_service.get_release_decision(
@@ -139,23 +235,34 @@ def get_orchestration_release_decision(
         session_id=session_id,
         strict_self_heal=strict_self_heal,
         max_flaky_rate=max_flaky_rate,
+        db=db,
     )
     return R.ok(res)
 
 
 @router.get("/{session_id}/repro-pack", response_model=R[dict])
-def get_orchestration_repro_pack(session_id: str, current: CurrentUser = Depends(_read)):
+def get_orchestration_repro_pack(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
     res = orchestrator_service.get_repro_pack(
         project_id=current.project_id or 0,
         session_id=session_id,
+        db=db,
     )
     return R.ok(res)
 
 
 @router.get("/{session_id}", response_model=R[dict])
-def get_orchestration(session_id: str, current: CurrentUser = Depends(_read)):
+def get_orchestration(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
     res = orchestrator_service.get_session(
         project_id=current.project_id or 0,
         session_id=session_id,
+        db=db,
     )
     return R.ok(res)

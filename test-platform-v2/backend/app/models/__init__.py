@@ -12,6 +12,14 @@ from app.models.qa_agent import (  # noqa: F401
     QaAgentRun,
     QaAgentSchedule,
 )
+from app.models.qa_governance import (  # noqa: F401
+    QaDefectLedger,
+    QaHealPatchReview,
+    QaKnowledgeFeedbackLog,
+    QaOrchestrationSessionRecord,
+    QaReleaseVersion,
+    QaRunTrace,
+)
 
 # M1 / TA-005：AIQE Run 事实源模型（注册到 Base.metadata）
 from app.aiqe.models import run as aiqe_run_models  # noqa: F401

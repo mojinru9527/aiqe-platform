@@ -61,6 +61,7 @@ from app.api.v1 import qa_agent_ops
 from app.api.v1 import qa_agent_ai
 from app.api.v1 import qa_agent_devices
 from app.api.v1 import qa_agent_orchestrator
+from app.api.v1 import qa_agent_governance
 from app.api.v1 import eval_sets
 from app.modules.campaign_execution import router as campaign_execution_router
 
@@ -113,6 +114,7 @@ api_router.include_router(qa_agent_ops.router)
 api_router.include_router(qa_agent_ai.router)
 api_router.include_router(qa_agent_devices.router)
 api_router.include_router(qa_agent_orchestrator.router)
+api_router.include_router(qa_agent_governance.router)
 api_router.include_router(eval_sets.router)
 api_router.include_router(campaign_execution_router.router)
 api_router.include_router(aiqe_runs.router)

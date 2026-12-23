@@ -1,5 +1,5 @@
 {
-  "count": 483,
+  "count": 491,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1074,6 +1074,14 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/onboarding/discover",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/onboarding/preflight",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/orchestrate/heal-proposals",
       "method": "GET"
     },
@@ -1090,6 +1098,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/orchestrate/sessions",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}",
       "method": "GET"
     },
@@ -1102,11 +1114,19 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/feedback",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/release-decision",
       "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/repro-pack",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/trace",
       "method": "GET"
     },
     {
@@ -1236,6 +1256,18 @@
     {
       "path": "/api/v1/qa-agent/sources",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/versions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/versions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/versions/{version_id}/signoff",
+      "method": "POST"
     },
     {
       "path": "/api/v1/release-bundles",

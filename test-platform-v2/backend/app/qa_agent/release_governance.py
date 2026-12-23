@@ -395,6 +395,12 @@ def evaluate_release_readiness(
     verdict: ReleaseVerdict = "GO"
 
     # Hard NO_GO checks
+    canary_rec = session_report.get("canary_reconciliation")
+    if isinstance(canary_rec, dict) and (
+        canary_rec.get("status") == "RESIDUE_DETECTED" or canary_rec.get("release_blocked") is True
+    ):
+        blocking_gates.append("PROD_CANARY_RESIDUE_DETECTED")
+        verdict = "NO_GO"
     if failed > 0:
         blocking_gates.append(f"PRODUCT_DEFECT_FAIL:{failed}")
         verdict = "NO_GO"
