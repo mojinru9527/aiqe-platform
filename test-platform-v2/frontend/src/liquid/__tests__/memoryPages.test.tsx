@@ -1,0 +1,151 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import AutomationsPage from '../pages/AutomationsPage'
+import KnowledgePage from '../pages/KnowledgePage'
+import ReleasesArchivePage from '../pages/ReleasesArchivePage'
+import { useLiquidStore } from '../store'
+
+const mockReviewHeal = vi.fn().mockResolvedValue({ proposal_id: 'heal-1', status: 'APPROVED' })
+const mockCompile = vi.fn().mockResolvedValue({
+  id: 'cmp-1',
+  goal: '首页图片巡检',
+  yaml_spec: 'suite_id: img-smoke\nsteps: []',
+  sandbox_status: 'NOT_RUN',
+})
+const mockSandboxRun = vi.fn().mockResolvedValue({ compiled: { id: 'cmp-1' }, run: { outcome: 'PASS' } })
+const mockToggleSchedule = vi.fn().mockResolvedValue({ id: 'sch-1', suite_id: 'smoke-core', enabled: true })
+
+vi.mock('@/api/qaAgent', () => ({
+  fetchQaPackDetail: vi.fn().mockResolvedValue({
+    slug: 'demo-webapp',
+    display_name: 'Demo WebApp',
+    suites: [
+      { suite_id: 'smoke-core', name: '核心冒烟回归', description: '只读冒烟', category: 'smoke', risk_level: 'L0', environment: 'test', step_count: 3, tags: ['smoke'] },
+    ],
+    sources: {
+      business_rules: [
+        { id: 'rule-1', title: '多账号零串号红线', detail: '切号后不得残留草稿' },
+        { id: 'fb-2', title: '配置保存需带 ETag', detail: '评测反哺沉淀' },
+      ],
+      knowledge_docs: ['docs/spec.md'],
+      openapi_files: ['openapi.yaml'],
+      swagger_urls: [],
+      lanhu_project: '',
+    },
+  }),
+  fetchCompiledCases: vi.fn().mockResolvedValue([
+    { id: 'cmp-1', goal: '首页图片巡检', yaml_spec: 'suite_id: img-smoke', sandbox_status: 'PASS' },
+  ]),
+  fetchQaSchedules: vi.fn().mockResolvedValue([
+    { id: 'sch-1', suite_id: 'smoke-core', enabled: false },
+  ]),
+  compileQaCase: (...args: unknown[]) => mockCompile(...args),
+  sandboxRunCompiledCase: (...args: unknown[]) => mockSandboxRun(...args),
+  launchQaRun: vi.fn().mockResolvedValue({ suite_id: 'smoke-core', outcome: 'PASS' }),
+  createQaSchedule: vi.fn(),
+  toggleQaSchedule: (...args: unknown[]) => mockToggleSchedule(...args),
+}))
+
+vi.mock('../api', () => ({
+  listHealProposals: vi.fn().mockResolvedValue({
+    total: 1,
+    items: [
+      {
+        proposal_id: 'heal-1',
+        pack_slug: 'demo-webapp',
+        session_id: 'orch-1',
+        status: 'PENDING_REVIEW',
+        page_ref: 'support',
+        control_ref: 'send_btn',
+        old_selector: '.old-btn',
+        new_selector: '[data-testid="send"]',
+        confidence: 0.92,
+        reviewer: '',
+        review_note: '',
+      },
+    ],
+    approved_patch_bundle: { approved_count: 1, yaml_snippet: 'pages:\n  support: {}' },
+  }),
+  reviewHealProposal: (...args: unknown[]) => mockReviewHeal(...args),
+  listReleaseVersions: vi.fn().mockResolvedValue({
+    total: 1,
+    items: [
+      {
+        id: 'ver-2',
+        project_id: 1,
+        version_code: 'v2.6.0',
+        title: '全栈验收版',
+        pack_slug: 'demo-webapp',
+        status: 'GO',
+        signed_by: 'qa.lead',
+        signed_at: '2026-12-23T12:00:00Z',
+        sign_note: '全绿通过',
+        waiver: {},
+        fed_back_count: 4,
+        created_at: null,
+        updated_at: null,
+      },
+    ],
+  }),
+  listDefectLedger: vi.fn().mockResolvedValue({
+    total: 2,
+    items: [
+      { fingerprint: 'aaaa1111bbbb', severity: 'P0', status: 'VERIFIED_FIXED', title: '越权直连漏洞', root_cause: '', fix_suggestion: '', first_version_id: 'v1', last_version_id: 'v2' },
+      { fingerprint: 'cccc2222dddd', severity: 'P1', status: 'OPEN', title: '配置接口缺 ETag', root_cause: '未返回 ETag', fix_suggestion: '增加 If-Match', first_version_id: 'v1', last_version_id: 'v2' },
+    ],
+  }),
+}))
+
+function wrap(ui: React.ReactElement) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return (
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>
+  )
+}
+
+describe('PR-E FE-3 Memory Asset Pages', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useLiquidStore.setState({ activePackSlug: 'demo-webapp', activeEnvName: 'test' })
+  })
+
+  it('renders KnowledgePage provenance tags and approves self-heal selector proposals', async () => {
+    render(wrap(<KnowledgePage />))
+    await waitFor(() => expect(screen.getByText('多账号零串号红线')).toBeTruthy())
+    expect(screen.getByText('初始导入')).toBeTruthy()
+    expect(screen.getByText('评测反哺')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('批准'))
+    await waitFor(() => expect(mockReviewHeal).toHaveBeenCalledWith('heal-1', 'APPROVED', '已人工确认选择器有效'))
+  })
+
+  it('renders AutomationsPage with NL compile, trial run, and recurring schedule toggle', async () => {
+    render(wrap(<AutomationsPage />))
+    await waitFor(() => expect(screen.getByText('核心冒烟回归')).toBeTruthy())
+
+    fireEvent.change(screen.getByLabelText('自然语言生成自动化目标'), { target: { value: '检查首屏图片' } })
+    fireEvent.click(screen.getByText('自然语言生成自动化用例'))
+    await waitFor(() => expect(mockCompile).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByText('单步沙箱试跑'))
+    await waitFor(() => expect(mockSandboxRun).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByText('开启定时巡检'))
+    await waitFor(() => expect(mockToggleSchedule).toHaveBeenCalledTimes(1))
+  })
+
+  it('renders ReleasesArchivePage cross-version 3-column defect ledger and release timeline', async () => {
+    render(wrap(<ReleasesArchivePage />))
+    await waitFor(() => expect(screen.getByText('越权直连漏洞')).toBeTruthy())
+    expect(screen.getByText('配置接口缺 ETag')).toBeTruthy()
+    expect(screen.getByText(/v2\.6\.0/)).toBeTruthy()
+  })
+})

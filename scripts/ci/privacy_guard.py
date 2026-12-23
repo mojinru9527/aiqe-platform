@@ -90,10 +90,10 @@ DECOUPLED_CORE_PREFIXES = (
     "test-platform-v2/backend/app/core/target_env.py",
     "test-platform-v2/backend/app/seed.py",
     "test-platform-v2/backend/app/services/mail_service.py",
-    "test-platform-v2/frontend/src/liquid/",
+    "test-platform-v2/frontend/src/",
 )
 DECOUPLED_FORBIDDEN_PATTERN = re.compile(
-    r"(?:cameltv|camellive|camel\s*支持|newsSportTab|grouped-match-item-live|Test5\s*客服)",
+    r"(?:cameltv|camellive|camel\s*支持|bball1|g3_tv|konfi|newsSportTab|grouped-match-item-live|Test5\s*客服)",
     re.IGNORECASE,
 )
 

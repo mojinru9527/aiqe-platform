@@ -45,7 +45,7 @@ export default function LocalExecutionEvidenceSection() {
           {(list) =>
             list.items.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                暂无本地执行任务。执行由测试人员本机的 cameltv-node 完成，平台只登记与校验证据。
+                暂无本地执行任务。执行由测试人员本机的 aiqe-node 完成，平台只登记与校验证据。
               </p>
             ) : (
               <ul className="space-y-2">
