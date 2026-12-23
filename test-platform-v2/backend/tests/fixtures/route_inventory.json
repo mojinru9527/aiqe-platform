@@ -1,5 +1,5 @@
 {
-  "count": 479,
+  "count": 483,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1074,6 +1074,18 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/orchestrate/heal-proposals",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/heal-proposals/{proposal_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/impact-analysis",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/orchestrate/plan",
       "method": "POST"
     },
@@ -1088,6 +1100,10 @@
     {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/execute",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/release-decision",
+      "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/repro-pack",
