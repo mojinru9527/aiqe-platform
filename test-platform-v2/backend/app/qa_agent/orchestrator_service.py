@@ -6,8 +6,12 @@ import asyncio
 from threading import Lock
 from typing import Any, Literal
 
+from sqlalchemy.orm import Session
+
 from app.core.exceptions import APIException
+from app.qa_agent import governance_store
 from app.qa_agent.change_impact import analyze_change_impact
+from app.qa_agent.code_sandbox import RunTraceStep
 from app.qa_agent.orchestrator import (
     OrchestrationSession,
     apply_clarifications,
@@ -42,17 +46,36 @@ def _resolve_pack(pack_slug: str) -> ProjectPackConfig:
     return pack
 
 
-def _save_session(project_id: int, session: OrchestrationSession) -> None:
+def _save_session(
+    project_id: int,
+    session: OrchestrationSession,
+    *,
+    db: Session | None = None,
+    version_id: str | None = None,
+) -> None:
     with _STORE_LOCK:
         if len(_SESSIONS) >= _MAX_SESSIONS and (project_id, session.session_id) not in _SESSIONS:
             oldest = next(iter(_SESSIONS))
             _SESSIONS.pop(oldest, None)
         _SESSIONS[(int(project_id), session.session_id)] = session
+    if db is not None:
+        governance_store.upsert_orchestration_session(
+            db,
+            project_id=project_id,
+            session_dict=session.model_dump(mode="json"),
+            version_id=version_id,
+        )
 
 
-def _load_session(project_id: int, session_id: str) -> OrchestrationSession:
+def _load_session(project_id: int, session_id: str, *, db: Session | None = None) -> OrchestrationSession:
     with _STORE_LOCK:
         session = _SESSIONS.get((int(project_id), session_id))
+    if session is None and db is not None:
+        persisted = governance_store.load_persisted_session(db, project_id=project_id, session_id=session_id)
+        if persisted is not None:
+            session = OrchestrationSession.model_validate(persisted)
+            with _STORE_LOCK:
+                _SESSIONS[(int(project_id), session_id)] = session
     if session is None:
         raise APIException(code=404, msg=f"ORCHESTRATION_NOT_FOUND: 未找到会话 {session_id}", http_status=404)
     return session
@@ -65,7 +88,12 @@ def clear_sessions() -> None:
         _PATCH_REVIEWS.clear()
 
 
-def _register_report_patches(project_id: int, report: dict[str, Any] | None) -> None:
+def _register_report_patches(
+    project_id: int,
+    report: dict[str, Any] | None,
+    *,
+    db: Session | None = None,
+) -> None:
     if not isinstance(report, dict):
         return
     records = extract_patch_records_from_report(report)
@@ -76,6 +104,85 @@ def _register_report_patches(project_id: int, report: dict[str, Any] | None) -> 
             key = (int(project_id), rec.proposal_id)
             if key not in _PATCH_REVIEWS:
                 _PATCH_REVIEWS[key] = rec
+    if db is not None:
+        for rec in records:
+            governance_store.upsert_heal_patch_review(
+                db,
+                project_id=project_id,
+                proposal_id=rec.proposal_id,
+                pack_slug=rec.pack_slug,
+                session_id=rec.session_id,
+                status=rec.status,
+                reviewer=rec.reviewer,
+                payload=rec.model_dump(mode="json"),
+            )
+
+
+def _persist_report_artifacts(
+    db: Session | None,
+    *,
+    project_id: int,
+    session: OrchestrationSession,
+    version_id: str | None = None,
+) -> None:
+    if db is None or not isinstance(session.report, dict):
+        return
+    trace_steps: list[RunTraceStep] = []
+    for idx, row in enumerate(session.report.get("sub_goal_results") or []):
+        if not isinstance(row, dict):
+            continue
+        ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+        trace_steps.append(
+            RunTraceStep(
+                step_index=idx,
+                step_id=str(row.get("sub_goal_id") or f"SG-{idx + 1:02d}"),
+                status=str(row.get("outcome") or "BLOCKED")
+                if str(row.get("outcome") or "") in ("PASS", "FAIL", "BLOCKED", "SKIPPED")
+                else "BLOCKED",
+                thought=f"执行子目标：{row.get('title', '')}（模式={row.get('mode', '')}，风险={row.get('risk_level', 'L0')}）",
+                action={
+                    "mode": row.get("mode", ""),
+                    "target_ref": row.get("target_ref", ""),
+                    "client_targets": row.get("client_targets", []),
+                },
+                observation={
+                    "outcome": row.get("outcome", ""),
+                    "reason": row.get("reason", ""),
+                    "teardown_verified": row.get("teardown_verified"),
+                    "evidence_keys": sorted(ev.keys())[:20],
+                },
+                screenshot_ref=str(ev.get("screenshot_path") or ""),
+                assertions=list(ev.get("assertions") or []) if isinstance(ev.get("assertions"), list) else [],
+                duration_ms=int(ev.get("duration_ms") or 0),
+            )
+        )
+    if trace_steps:
+        governance_store.append_run_traces(
+            db,
+            project_id=project_id,
+            session_id=session.session_id,
+            steps=trace_steps,
+        )
+    repro = session.report.get("repro_pack") if isinstance(session.report.get("repro_pack"), dict) else {}
+    for finding in session.report.get("findings") or []:
+        if not isinstance(finding, dict):
+            continue
+        fp = str(finding.get("fingerprint") or "").strip()
+        if not fp:
+            continue
+        governance_store.upsert_defect_ledger_entry(
+            db,
+            project_id=project_id,
+            pack_slug=session.pack_slug,
+            fingerprint=fp,
+            title=str(finding.get("summary") or finding.get("reason") or "Unnamed defect"),
+            severity=str(finding.get("severity") or "P1"),
+            version_id=version_id,
+            root_cause=str(finding.get("root_cause") or ""),
+            fix_suggestion=str(finding.get("fix_suggestion") or ""),
+            repro_pack=repro,
+            status="OPEN",
+        )
 
 
 def create_plan(
@@ -86,6 +193,8 @@ def create_plan(
     environment: str = "test",
     client_targets: list[str] | None = None,
     clarifications: dict[str, Any] | None = None,
+    version_id: str | None = None,
+    db: Session | None = None,
 ) -> dict[str, Any]:
     pack = _resolve_pack(pack_slug)
     try:
@@ -98,7 +207,7 @@ def create_plan(
         )
     except ValueError as exc:
         raise APIException(code=400, msg=str(exc), http_status=400) from exc
-    _save_session(project_id, session)
+    _save_session(project_id, session, db=db, version_id=version_id)
     return session.model_dump(mode="json")
 
 
@@ -107,21 +216,73 @@ def submit_clarifications(
     project_id: int,
     session_id: str,
     answers: dict[str, Any],
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    session = _load_session(project_id, session_id)
+    session = _load_session(project_id, session_id, db=db)
     pack = _resolve_pack(session.pack_slug)
     updated = apply_clarifications(pack, session, answers)
-    _save_session(project_id, updated)
+    _save_session(project_id, updated, db=db)
     return updated.model_dump(mode="json")
 
 
-def get_session(*, project_id: int, session_id: str) -> dict[str, Any]:
-    return _load_session(project_id, session_id).model_dump(mode="json")
+def get_session(*, project_id: int, session_id: str, db: Session | None = None) -> dict[str, Any]:
+    return _load_session(project_id, session_id, db=db).model_dump(mode="json")
 
 
-def get_repro_pack(*, project_id: int, session_id: str) -> dict[str, Any]:
+def list_sessions(
+    *,
+    project_id: int,
+    pack_slug: str | None = None,
+    version_id: str | None = None,
+    limit: int = 50,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    if db is not None:
+        return governance_store.list_persisted_sessions(
+            db,
+            project_id=project_id,
+            pack_slug=pack_slug,
+            version_id=version_id,
+            limit=limit,
+        )
+    pid = int(project_id)
+    with _STORE_LOCK:
+        items = [s.model_dump(mode="json") for (proj, _), s in _SESSIONS.items() if proj == pid]
+    if pack_slug:
+        items = [s for s in items if s.get("pack_slug") == pack_slug]
+    return {"total": len(items[:limit]), "items": items[:limit]}
+
+
+def get_session_trace(*, project_id: int, session_id: str, db: Session | None = None) -> dict[str, Any]:
+    if db is not None:
+        return governance_store.list_run_traces(db, project_id=project_id, session_id=session_id)
+    return {"session_id": session_id, "total_steps": 0, "steps": []}
+
+
+def apply_session_feedback(
+    *,
+    project_id: int,
+    session_id: str,
+    items: list[dict[str, Any]],
+    applied_by: str,
+    version_id: str | None = None,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    if db is None:
+        raise APIException(code=500, msg="DB_SESSION_REQUIRED", http_status=500)
+    return governance_store.record_knowledge_feedback(
+        db,
+        project_id=project_id,
+        session_id=session_id,
+        items=items,
+        applied_by=applied_by,
+        version_id=version_id,
+    )
+
+
+def get_repro_pack(*, project_id: int, session_id: str, db: Session | None = None) -> dict[str, Any]:
     """Return the sealed, redacted full-stack repro pack for a completed orchestration session."""
-    session = _load_session(project_id, session_id)
+    session = _load_session(project_id, session_id, db=db)
     if not session.report:
         raise APIException(
             code=409,
@@ -146,8 +307,10 @@ def run_frozen_session(
     circuit_breaker: CircuitBreaker | None = None,
     max_retries: int = 0,
     existing_fingerprints: list[str] | None = None,
+    version_id: str | None = None,
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    session = _load_session(project_id, session_id)
+    session = _load_session(project_id, session_id, db=db)
     pack = _resolve_pack(session.pack_slug)
     try:
         completed = asyncio.run(
@@ -168,8 +331,9 @@ def run_frozen_session(
         raise APIException(code=403, msg=str(exc), http_status=403) from exc
     except ValueError as exc:
         raise APIException(code=409, msg=str(exc), http_status=409) from exc
-    _save_session(project_id, completed)
-    _register_report_patches(project_id, completed.report)
+    _save_session(project_id, completed, db=db, version_id=version_id)
+    _register_report_patches(project_id, completed.report, db=db)
+    _persist_report_artifacts(db, project_id=project_id, session=completed, version_id=version_id)
     return completed.model_dump(mode="json")
 
 
@@ -202,10 +366,21 @@ def list_heal_proposals(
     project_id: int,
     pack_slug: str | None = None,
     status: str | None = None,
+    db: Session | None = None,
 ) -> dict[str, Any]:
     pid = int(project_id)
+    by_id: dict[str, PatchReviewRecord] = {}
+    if db is not None:
+        for raw in governance_store.list_persisted_heal_patch_reviews(
+            db, project_id=pid, pack_slug=pack_slug, status=status
+        ):
+            rec = PatchReviewRecord.model_validate(raw)
+            by_id[rec.proposal_id] = rec
     with _STORE_LOCK:
-        items = [rec for (proj, _), rec in _PATCH_REVIEWS.items() if proj == pid]
+        for (proj, _), rec in _PATCH_REVIEWS.items():
+            if proj == pid and rec.proposal_id not in by_id:
+                by_id[rec.proposal_id] = rec
+    items = list(by_id.values())
     if pack_slug:
         items = [r for r in items if r.pack_slug == pack_slug]
     if status:
@@ -225,10 +400,16 @@ def review_heal_proposal(
     decision: Literal["APPROVED", "REJECTED"],
     reviewer: str,
     note: str = "",
+    db: Session | None = None,
 ) -> dict[str, Any]:
     key = (int(project_id), proposal_id)
     with _STORE_LOCK:
         record = _PATCH_REVIEWS.get(key)
+    if record is None and db is not None:
+        for raw in governance_store.list_persisted_heal_patch_reviews(db, project_id=int(project_id)):
+            if raw.get("proposal_id") == proposal_id:
+                record = PatchReviewRecord.model_validate(raw)
+                break
     if record is None:
         raise APIException(
             code=404,
@@ -241,6 +422,17 @@ def review_heal_proposal(
         raise APIException(code=409, msg=str(exc), http_status=409) from exc
     with _STORE_LOCK:
         _PATCH_REVIEWS[key] = updated
+    if db is not None:
+        governance_store.upsert_heal_patch_review(
+            db,
+            project_id=int(project_id),
+            proposal_id=updated.proposal_id,
+            pack_slug=updated.pack_slug,
+            session_id=updated.session_id,
+            status=updated.status,
+            reviewer=updated.reviewer,
+            payload=updated.model_dump(mode="json"),
+        )
     return updated.model_dump(mode="json")
 
 
@@ -250,8 +442,9 @@ def get_release_decision(
     session_id: str,
     strict_self_heal: bool = False,
     max_flaky_rate: float = 0.20,
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    session = _load_session(project_id, session_id)
+    session = _load_session(project_id, session_id, db=db)
     if not session.report:
         raise APIException(
             code=409,
