@@ -277,10 +277,138 @@ class SuiteSpec(BaseModel):
         return self
 
 
+PrimitiveKind = Literal[
+    "navigate",
+    "interact",
+    "http_call",
+    "multi_actor_race",
+    "fault_inject",
+    "mobile_probe",
+    "audit_images",
+    "audit_notifications",
+    "audit_accessibility",
+    "audit_translation",
+    "audit_isolation",
+    "verify_teardown",
+]
+FaultModeKind = Literal["page_offline", "ws_rate_limit", "http_error", "ticket_abort"]
+OracleCategory = Literal[
+    "isolation",
+    "translation",
+    "consistency",
+    "accessibility",
+    "media",
+    "notification",
+    "contract",
+]
+
+
+class UiControlSpec(BaseModel):
+    """Logical UI control binding so platform primitives never hardcode business selectors."""
+
+    selector: str = Field(min_length=1, max_length=400)
+    fallbacks: list[str] = Field(default_factory=list)
+    role: str = ""
+    label_pattern: str = ""
+    frame_ref: str = ""
+
+
+class UiPageSpec(BaseModel):
+    """Logical page map declared inside a Project Pack (`ui_map.yaml`)."""
+
+    page_id: str = Field(min_length=1, max_length=80)
+    url_key: str = "web_url"
+    route: str = "/"
+    ready_selector: str = ""
+    iframe_selector: str = ""
+    controls: dict[str, UiControlSpec] = Field(default_factory=dict)
+
+
+class ActorSpec(BaseModel):
+    """Logical test actor declared in `actors.yaml` (references auth_profile/secret handles only)."""
+
+    actor_id: str = Field(min_length=1, max_length=64)
+    role: Literal["anonymous", "member", "staff", "admin", "operator"] = "anonymous"
+    auth_profile: str = ""
+    client_targets: list[str] = Field(default_factory=lambda: ["desktop_chromium"])
+    isolated_context: bool = True
+    clean_draft_required: bool = False
+    clean_fallback_secret_ref: str = ""
+
+
+class OracleRuleSpec(BaseModel):
+    """Declarative machine-checkable business oracle in `oracles.yaml`."""
+
+    oracle_id: str = Field(min_length=1, max_length=80)
+    category: OracleCategory = "contract"
+    severity: Literal["P0", "P1", "P2"] = "P1"
+    fail_closed: bool = True
+    checks: list[str] = Field(min_length=1)
+    expected_behavior: str = Field(min_length=1, max_length=600)
+    requires_human_adjudication: bool = False
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class ScenarioActionSpec(BaseModel):
+    """One primitive step in a Pack v2 multi-actor / cross-end declarative scenario."""
+
+    id: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=200)
+    primitive: PrimitiveKind
+    actor: str = ""
+    page_ref: str = ""
+    control_ref: str = ""
+    client_target: str = ""
+    fault_mode: FaultModeKind | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    oracle_refs: list[str] = Field(default_factory=list)
+    depends_on: list[str] = Field(default_factory=list)
+    timeout_seconds: int = Field(default=30, ge=3, le=300)
+
+
+class ScenarioSpec(BaseModel):
+    """Pack v2 multi-actor / cross-end / fault-injected scenario (`scenarios/*.yaml`)."""
+
+    scenario_id: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    risk_level: RiskLevel = "L0"
+    environment: str = "test"
+    actors: list[str] = Field(default_factory=list)
+    target_clients: list[str] = Field(default_factory=lambda: ["desktop_chromium"])
+    oracle_refs: list[str] = Field(default_factory=list)
+    fault_modes: list[FaultModeKind] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    steps: list[ScenarioActionSpec] = Field(min_length=1)
+    teardown_steps: list[ScenarioActionSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_scenario_integrity(self) -> ScenarioSpec:
+        ids = [s.id for s in self.steps]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Scenario step ids must be unique")
+        seen: set[str] = set()
+        declared_actors = set(self.actors)
+        for step in self.steps:
+            if not seen.issuperset(step.depends_on):
+                raise ValueError(f"Scenario step {step.id} depends on a missing or later step")
+            if step.actor and declared_actors and step.actor not in declared_actors:
+                raise ValueError(f"Scenario step {step.id} references undeclared actor {step.actor!r}")
+            if step.primitive == "fault_inject" and not step.fault_mode:
+                raise ValueError(f"Scenario step {step.id} uses fault_inject without fault_mode")
+            if step.fault_mode and self.fault_modes and step.fault_mode not in self.fault_modes:
+                raise ValueError(f"Scenario step {step.id} fault_mode {step.fault_mode!r} not in scenario fault_modes")
+            seen.add(step.id)
+        if self.fault_modes and self.risk_level == "L0":
+            raise ValueError("Scenarios with fault_modes must declare risk_level L1 or L2")
+        return self
+
+
 class ProjectPackConfig(BaseModel):
     slug: str = Field(min_length=1, max_length=80)
     display_name: str = Field(min_length=1, max_length=160)
     description: str = ""
+    pack_version: Literal["v1", "v2"] = "v1"
     platforms: list[str] = Field(default_factory=lambda: ["api", "web", "admin"])
     environments: dict[str, EnvironmentProfile] = Field(default_factory=dict)
     target_boundary: TargetBoundaryConfig = Field(default_factory=TargetBoundaryConfig)
@@ -289,4 +417,54 @@ class ProjectPackConfig(BaseModel):
     resolvers: dict[str, ResolverSpec] = Field(default_factory=dict)
     sources: SourceConfig = Field(default_factory=SourceConfig)
     suites: dict[str, SuiteSpec] = Field(default_factory=dict)
+    ui_map: dict[str, UiPageSpec] = Field(default_factory=dict)
+    actors: dict[str, ActorSpec] = Field(default_factory=dict)
+    oracles: dict[str, OracleRuleSpec] = Field(default_factory=dict)
+    scenarios: dict[str, ScenarioSpec] = Field(default_factory=dict)
     pack_dir: str = ""
+
+    @model_validator(mode="after")
+    def _validate_pack_v2_references(self) -> ProjectPackConfig:
+        if self.auth_profiles:
+            for actor in self.actors.values():
+                if actor.auth_profile and actor.auth_profile not in self.auth_profiles:
+                    raise ValueError(
+                        f"Actor {actor.actor_id} references unknown auth_profile {actor.auth_profile!r}"
+                    )
+        for sc in self.scenarios.values():
+            for aid in sc.actors:
+                if aid not in self.actors:
+                    raise ValueError(f"Scenario {sc.scenario_id} references unknown actor {aid!r}")
+            for oid in sc.oracle_refs:
+                if oid not in self.oracles:
+                    raise ValueError(f"Scenario {sc.scenario_id} references unknown oracle {oid!r}")
+            for step in (*sc.steps, *sc.teardown_steps):
+                if step.page_ref and step.page_ref not in self.ui_map:
+                    raise ValueError(
+                        f"Scenario {sc.scenario_id}/{step.id} references unknown ui_map page {step.page_ref!r}"
+                    )
+                if step.control_ref:
+                    if not step.page_ref:
+                        raise ValueError(
+                            f"Scenario {sc.scenario_id}/{step.id} sets control_ref without page_ref"
+                        )
+                    if step.control_ref not in self.ui_map[step.page_ref].controls:
+                        raise ValueError(
+                            f"Scenario {sc.scenario_id}/{step.id} references unknown control "
+                            f"{step.page_ref}.{step.control_ref}"
+                        )
+                for oid in step.oracle_refs:
+                    if oid not in self.oracles:
+                        raise ValueError(
+                            f"Scenario {sc.scenario_id}/{step.id} references unknown oracle {oid!r}"
+                        )
+        return self
+
+    def resolve_ui_control(self, page_id: str, control_id: str) -> UiControlSpec:
+        page = self.ui_map.get(page_id)
+        if page is None:
+            raise KeyError(f"Unknown ui_map page: {page_id}")
+        control = page.controls.get(control_id)
+        if control is None:
+            raise KeyError(f"Unknown ui_map control: {page_id}.{control_id}")
+        return control

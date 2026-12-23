@@ -1,0 +1,54 @@
+scenario_id: multi-actor-isolation-demo
+name: "Multi-Actor Isolation & Page-Scoped Offline Demo (Pack v2)"
+description: "Generic RFC 2606 demo scenario validating Pack v2 declarative actor, ui_map, oracle, and fault_inject bindings."
+risk_level: L1
+environment: test
+actors:
+  - member_a
+  - member_b
+  - staff_a
+target_clients:
+  - desktop_chromium
+  - android_real_chrome
+  - ios_real_safari
+oracle_refs:
+  - ORA-ISOLATION-01
+  - ORA-OFFLINE-01
+fault_modes:
+  - page_offline
+tags:
+  - pack-v2
+  - demo
+  - isolation
+steps:
+  - id: S1-OPEN-SUPPORT
+    title: "Open support widget via ui_map control"
+    primitive: navigate
+    actor: member_a
+    page_ref: support_widget
+    control_ref: composer
+  - id: S2-OFFLINE-SEND
+    title: "Verify single-page offline queue and single delivery on restore"
+    primitive: fault_inject
+    actor: member_a
+    page_ref: support_widget
+    control_ref: send_button
+    fault_mode: page_offline
+    oracle_refs:
+      - ORA-OFFLINE-01
+    depends_on:
+      - S1-OPEN-SUPPORT
+  - id: S3-SWITCH-AUDIT
+    title: "Audit account isolation between member_a and member_b"
+    primitive: audit_isolation
+    actor: member_b
+    page_ref: support_widget
+    oracle_refs:
+      - ORA-ISOLATION-01
+    depends_on:
+      - S2-OFFLINE-SEND
+teardown_steps:
+  - id: T1-VERIFY-CLEANUP
+    title: "Verify zero residual sessions or dirty drafts"
+    primitive: verify_teardown
+    actor: staff_a

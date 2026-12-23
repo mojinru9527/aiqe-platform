@@ -54,6 +54,8 @@ jobs:
         working-directory: test-platform-v2/backend
         run: |
           pytest \
+            tests/test_eval_vnext11_pack_v2.py \
+            tests/test_eval_vnext11_primitives.py \
             tests/test_eval_vnext10.py \
             tests/test_eval_vnext7.py \
             tests/test_eval_vnext8.py \

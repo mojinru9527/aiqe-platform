@@ -1,0 +1,39 @@
+oracles:
+  ORA-ISOLATION-01:
+    category: isolation
+    severity: P0
+    fail_closed: true
+    checks:
+      - no_cross_account_body
+      - no_cross_account_draft
+      - unread_delta_zero
+      - visible_avatar_distinct
+    expected_behavior: "After switching from member_a to member_b, zero messages, drafts, summaries, or unread badges from member_a appear in member_b."
+  ORA-OFFLINE-01:
+    category: consistency
+    severity: P0
+    fail_closed: true
+    checks:
+      - page_offline_verified
+      - pending_indicator_visible
+      - single_delivery_on_restore
+    expected_behavior: "Under page-scoped offline fault injection, outgoing message shows pending state and lands exactly once upon reconnect without altering OS network."
+  ORA-MEDIA-01:
+    category: media
+    severity: P1
+    fail_closed: true
+    checks:
+      - visible_images_bound
+      - failed_images_zero
+      - timed_out_distinguished
+    expected_behavior: "Every visible feed image is audited individually, separating loaded, failed, not_loaded, and timed_out states."
+  ORA-A11Y-01:
+    category: accessibility
+    severity: P1
+    fail_closed: true
+    checks:
+      - queue_live_region
+      - error_field_linked
+      - focus_preserved
+      - os_screen_reader_receipt
+    expected_behavior: "Queue updates and validation errors expose live regions, link errors to the input, preserve focus, and require OS screen-reader transcript before certifying speech."

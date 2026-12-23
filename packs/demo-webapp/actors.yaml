@@ -1,0 +1,38 @@
+actors:
+  visitor:
+    role: anonymous
+    client_targets:
+      - desktop_chromium
+      - android_real_chrome
+      - ios_real_safari
+    isolated_context: true
+  member_a:
+    role: member
+    auth_profile: user_test
+    client_targets:
+      - desktop_chromium
+      - android_real_chrome
+      - ios_real_safari
+    isolated_context: true
+  member_b:
+    role: member
+    auth_profile: user_test
+    client_targets:
+      - desktop_chromium
+      - android_real_chrome
+      - ios_real_safari
+    isolated_context: true
+    clean_draft_required: true
+    clean_fallback_secret_ref: "${SECRET:DEMO_CLEAN_MEMBER_SECRET}"
+  staff_a:
+    role: staff
+    auth_profile: admin_test
+    client_targets:
+      - desktop_chromium
+    isolated_context: true
+  staff_b:
+    role: staff
+    auth_profile: admin_test
+    client_targets:
+      - desktop_chromium
+    isolated_context: true
