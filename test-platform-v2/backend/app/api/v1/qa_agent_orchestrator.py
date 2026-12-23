@@ -70,6 +70,15 @@ def execute_orchestration(session_id: str, body: OrchestrateExecuteIn, current: 
     return R.ok(res)
 
 
+@router.get("/{session_id}/repro-pack", response_model=R[dict])
+def get_orchestration_repro_pack(session_id: str, current: CurrentUser = Depends(_read)):
+    res = orchestrator_service.get_repro_pack(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+    )
+    return R.ok(res)
+
+
 @router.get("/{session_id}", response_model=R[dict])
 def get_orchestration(session_id: str, current: CurrentUser = Depends(_read)):
     res = orchestrator_service.get_session(
