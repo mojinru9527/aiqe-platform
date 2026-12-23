@@ -1,5 +1,5 @@
 {
-  "count": 474,
+  "count": 478,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1071,6 +1071,22 @@
     },
     {
       "path": "/api/v1/qa-agent/nl-dispatch",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/plan",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/clarify",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/execute",
       "method": "POST"
     },
     {
