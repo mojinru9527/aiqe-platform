@@ -7,6 +7,7 @@
 @import "./ui/tokens/spacing.css";
 @import "./ui/tokens/motion.css";
 @import "./ui/themes/obsidian-flow.css";
+@import "./liquid/tokens.css";
 
 @tailwind base;
 @tailwind components;

@@ -1,0 +1,112 @@
+/* Apple Liquid Glass v3 — Strictly 2 Themes: Daylight Glass & Midnight Glass */
+
+#liquid-app {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  transition: background 0.3s ease, color 0.2s ease;
+  position: relative;
+  overflow-x: hidden;
+  background: var(--lg-bg-gradient);
+  color: var(--lg-text);
+}
+
+#liquid-app.glass-light {
+  --lg-bg-gradient:
+    radial-gradient(circle at 10% 12%, rgba(99, 179, 255, 0.34), transparent 42%),
+    radial-gradient(circle at 88% 16%, rgba(186, 155, 255, 0.28), transparent 44%),
+    radial-gradient(circle at 50% 94%, rgba(110, 231, 210, 0.24), transparent 48%),
+    linear-gradient(160deg, #eef4ff 0%, #f6f8fd 50%, #edf5f7 100%);
+  --lg-surface: rgba(255, 255, 255, 0.68);
+  --lg-surface-strong: rgba(255, 255, 255, 0.86);
+  --lg-surface-subtle: rgba(255, 255, 255, 0.48);
+  --lg-border: rgba(255, 255, 255, 0.82);
+  --lg-border-outer: rgba(15, 23, 42, 0.1);
+  --lg-shadow: 0 10px 34px -8px rgba(31, 45, 76, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --lg-shadow-sm: 0 4px 16px -4px rgba(31, 45, 76, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86);
+  --lg-text: #0f172a;
+  --lg-muted: #475569;
+  --lg-accent: #0071e3;
+  --lg-accent-soft: rgba(0, 113, 227, 0.12);
+  --lg-success: #059669;
+  --lg-success-soft: rgba(5, 150, 105, 0.13);
+  --lg-warning: #d97706;
+  --lg-warning-soft: rgba(217, 119, 6, 0.14);
+  --lg-danger: #dc2626;
+  --lg-danger-soft: rgba(220, 38, 38, 0.13);
+  --lg-neutral-soft: rgba(71, 85, 105, 0.12);
+  --lg-code-bg: rgba(15, 23, 42, 0.055);
+  --lg-backdrop: rgba(15, 23, 42, 0.35);
+}
+
+#liquid-app.glass-dark {
+  --lg-bg-gradient:
+    radial-gradient(circle at 14% 12%, rgba(56, 130, 246, 0.24), transparent 44%),
+    radial-gradient(circle at 86% 16%, rgba(139, 92, 246, 0.22), transparent 44%),
+    radial-gradient(circle at 50% 94%, rgba(16, 185, 129, 0.16), transparent 46%),
+    linear-gradient(160deg, #070a12 0%, #0b101d 52%, #080d16 100%);
+  --lg-surface: rgba(22, 28, 43, 0.62);
+  --lg-surface-strong: rgba(29, 37, 56, 0.84);
+  --lg-surface-subtle: rgba(255, 255, 255, 0.06);
+  --lg-border: rgba(255, 255, 255, 0.14);
+  --lg-border-outer: rgba(255, 255, 255, 0.09);
+  --lg-shadow: 0 14px 40px -10px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --lg-shadow-sm: 0 6px 20px -6px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --lg-text: #f1f5f9;
+  --lg-muted: #94a3b8;
+  --lg-accent: #3898ff;
+  --lg-accent-soft: rgba(56, 152, 255, 0.18);
+  --lg-success: #34d399;
+  --lg-success-soft: rgba(52, 211, 153, 0.16);
+  --lg-warning: #fbbf24;
+  --lg-warning-soft: rgba(251, 191, 36, 0.16);
+  --lg-danger: #f87171;
+  --lg-danger-soft: rgba(248, 113, 113, 0.16);
+  --lg-neutral-soft: rgba(148, 163, 184, 0.16);
+  --lg-code-bg: rgba(0, 0, 0, 0.36);
+  --lg-backdrop: rgba(0, 0, 0, 0.55);
+}
+
+.glass-panel {
+  background: var(--lg-surface);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow);
+}
+
+.glass-pill {
+  background: var(--lg-surface-strong);
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  border: 1px solid var(--lg-border);
+  box-shadow: var(--lg-shadow-sm);
+}
+
+.glass-sub {
+  background: var(--lg-surface-subtle);
+  border: 1px solid var(--lg-border-outer);
+}
+
+.glass-btn-primary {
+  background: linear-gradient(180deg, var(--lg-accent), color-mix(in srgb, var(--lg-accent) 82%, #000));
+  color: #fff;
+  box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--lg-accent) 55%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.glass-btn-success {
+  background: linear-gradient(180deg, var(--lg-success), color-mix(in srgb, var(--lg-success) 82%, #000));
+  color: #fff;
+  box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--lg-success) 50%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+
+.glass-btn-danger {
+  background: linear-gradient(180deg, var(--lg-danger), color-mix(in srgb, var(--lg-danger) 82%, #000));
+  color: #fff;
+  box-shadow: 0 6px 18px -4px color-mix(in srgb, var(--lg-danger) 50%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.lg-muted {
+  color: var(--lg-muted);
+}
