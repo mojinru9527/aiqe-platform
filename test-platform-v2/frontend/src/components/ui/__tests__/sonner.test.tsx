@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const themeState = vi.hoisted(() => ({
   mode: 'dark',
-  colorTheme: 'cyberpunk',
+  colorTheme: 'midnight-glass',
 }))
 
 vi.mock('@/components/theme-provider', () => ({
@@ -24,7 +24,7 @@ describe('Toaster custom theme binding', () => {
 
   beforeEach(() => {
     themeState.mode = 'dark'
-    themeState.colorTheme = 'cyberpunk'
+    themeState.colorTheme = 'midnight-glass'
     systemDark = false
     systemListeners = new Set()
     vi.stubGlobal('matchMedia', vi.fn((query: string) => ({

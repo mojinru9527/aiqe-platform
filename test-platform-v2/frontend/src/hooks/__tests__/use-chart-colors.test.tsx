@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const themeState = vi.hoisted(() => ({
-  colorTheme: 'cyberpunk',
+  colorTheme: 'midnight-glass',
   mode: 'dark',
 }))
 
@@ -22,7 +22,7 @@ describe('useChartColors theme updates', () => {
   let frames: Map<number, FrameRequestCallback>
 
   beforeEach(() => {
-    themeState.colorTheme = 'cyberpunk'
+    themeState.colorTheme = 'midnight-glass'
     themeState.mode = 'dark'
     frames = new Map()
     document.documentElement.style.setProperty('--chart-1', '#112233')
@@ -51,7 +51,7 @@ describe('useChartColors theme updates', () => {
     act(() => initialFrame?.[1](0))
 
     document.documentElement.style.setProperty('--chart-1', '#abcdef')
-    themeState.colorTheme = 'apple'
+    themeState.colorTheme = 'daylight-glass'
     rerender(<ChartColorProbe />)
 
     const themeFrame = [...frames.entries()].at(-1)

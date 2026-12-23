@@ -129,7 +129,7 @@ export default function BusinessKbPanel({ canMaintain }: { canMaintain: boolean 
         dry_run: dryRun,
       })
       if (dryRun) {
-        toast.info(`预扫描命中 ${res.matched_count} 个 CamelTv XMind 文件（跳过 ${res.skipped_count} 个非本项目文件）`)
+        toast.info(`预扫描命中 ${res.matched_count} 个项目 XMind 文件（跳过 ${res.skipped_count} 个非本项目文件）`)
       } else {
         toast.success(`已导入 ${res.imported_sources} 个 XMind 知识源（共 ${res.total_chunks} 个切片）`)
         await loadCards()

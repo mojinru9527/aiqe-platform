@@ -22,15 +22,13 @@ const AiConfigPage = lazy(() => import('@/pages/ai-config'))
 const VersionTaskListPage = lazy(() => import('@/pages/version-tasks/list'))
 const VersionTasksPage = lazy(() => import('@/pages/version-tasks'))
 const VersionTaskRunPage = lazy(() => import('@/pages/version-tasks/[taskId]'))
-const QaTasksPage = lazy(() => import('@/pages/qa-agent/TasksPage'))
-const QaReportsPage = lazy(() => import('@/pages/qa-agent/ReportsPage'))
-const QaAssetsPage = lazy(() => import('@/pages/qa-agent/AssetsPage'))
-const QaProjectSetupPage = lazy(() => import('@/pages/qa-agent/ProjectSetupPage'))
 const RunListPage = lazy(() => import('@/pages/runs'))
 const RunDetailPage = lazy(() => import('@/pages/runs/detail'))
 const LiquidShell = lazy(() => import('@/liquid/LiquidShell'))
 const LiquidVersionWorkspace = lazy(() => import('@/liquid/pages/VersionWorkspacePage'))
-const LiquidFoundationHome = lazy(() => import('@/liquid/pages/FoundationHome'))
+const LiquidKnowledgePage = lazy(() => import('@/liquid/pages/KnowledgePage'))
+const LiquidAutomationsPage = lazy(() => import('@/liquid/pages/AutomationsPage'))
+const LiquidReleasesArchivePage = lazy(() => import('@/liquid/pages/ReleasesArchivePage'))
 
 function PageLoader({ children }: { children: ReactNode }) {
   return (
@@ -54,9 +52,8 @@ export function PasswordChangeBoundary({ children }: { children: ReactNode }) {
 
 function PlatformHomeEntry() {
   const user = useAuthStore((state) => state.user)
-  // 方案 A：极简 5 页「资深测试 AI Agent」任务中心为默认首页
   if (!user) return null
-  return <Navigate to="/tasks" replace />
+  return <Navigate to="/v3/version" replace />
 }
 
 function ForcedPasswordChangePage() {
@@ -70,7 +67,7 @@ function ForcedPasswordChangePage() {
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
 
-  if (!mustChangePassword) return <Navigate to="/tasks" replace />
+  if (!mustChangePassword) return <Navigate to="/v3/version" replace />
 
   const signOut = async () => {
     await logoutApi().catch(() => undefined)
@@ -185,9 +182,9 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <Navigate to="/v3/version" replace /> },
       { path: 'version', element: <PageLoader><LiquidVersionWorkspace /></PageLoader> },
-      { path: 'knowledge', element: <PageLoader><LiquidFoundationHome sectionTitle="项目知识库" /></PageLoader> },
-      { path: 'automations', element: <PageLoader><LiquidFoundationHome sectionTitle="自动化用例库" /></PageLoader> },
-      { path: 'releases', element: <PageLoader><LiquidFoundationHome sectionTitle="版本档案与缺陷账本" /></PageLoader> },
+      { path: 'knowledge', element: <PageLoader><LiquidKnowledgePage /></PageLoader> },
+      { path: 'automations', element: <PageLoader><LiquidAutomationsPage /></PageLoader> },
+      { path: 'releases', element: <PageLoader><LiquidReleasesArchivePage /></PageLoader> },
     ],
   },
   {
@@ -199,13 +196,13 @@ export const router = createBrowserRouter([
     ),
     children: [
       { index: true, element: <PlatformHomeEntry /> },
-      // ── 极简 5 页「资深测试 AI Agent」核心入口 ──
-      { path: 'tasks', element: <PageLoader><QaTasksPage /></PageLoader> },
-      { path: 'reports', element: <PageLoader><QaReportsPage /></PageLoader> },
-      { path: 'assets', element: <PageLoader><QaAssetsPage /></PageLoader> },
-      { path: 'project-setup', element: <PageLoader><QaProjectSetupPage /></PageLoader> },
+      // 旧版巨型页已彻底清场，平滑重定向至 Apple Liquid Glass v3 四大核心工作台
+      { path: 'tasks', element: <Navigate to="/v3/version" replace /> },
+      { path: 'reports', element: <Navigate to="/v3/releases" replace /> },
+      { path: 'assets', element: <Navigate to="/v3/automations" replace /> },
+      { path: 'project-setup', element: <Navigate to="/v3/version" replace /> },
       { path: 'my-projects', element: <PageLoader><MyProjectsPage /></PageLoader> },
-      { path: 'workbench', element: <Navigate to="/tasks" replace /> },
+      { path: 'workbench', element: <Navigate to="/v3/version" replace /> },
       // (A4 彻底清理) 四大传统手工测试页已合并至 /assets 测试资产库，旧书签平滑重定向
       { path: 'requirement', element: <Navigate to="/assets" replace /> },
       { path: 'requirement/:id/review', element: <Navigate to="/assets" replace /> },

@@ -100,10 +100,8 @@ export default function MainLayout() {
   const [loginTarget, setLoginTarget] = useState<{ path: string; label: string } | null>(null)
   const isAuthenticated = Boolean(user)
   const activeTheme = getTheme(colorTheme)
-  const isObsidian = colorTheme === 'obsidian-flow'
-  const modeOptions: ThemeMode[] = activeTheme.supportedModes.length === 1
-    ? [...activeTheme.supportedModes]
-    : [...activeTheme.supportedModes, 'system']
+  const isObsidian = false
+  const modeOptions: ThemeMode[] = ['light', 'dark']
 
   useAbortableEffect((signal) => {
     setMenuError(false)
@@ -191,7 +189,7 @@ export default function MainLayout() {
             </div>
             {/* Text brand — hidden when collapsed */}
             <div className="flex flex-col leading-tight group-data-[collapsible=icon]:hidden">
-              <span className="text-sm font-bold sidebar-brand">CamelTv</span>
+              <span className="text-sm font-bold sidebar-brand">AIQE</span>
               <span className="text-xs text-sidebar-foreground">AI 测试 Agent</span>
             </div>
           </div>
@@ -263,7 +261,7 @@ export default function MainLayout() {
       </Sidebar>
 
       {/* ── Main content ── */}
-      <SidebarInset className={`flex flex-col ${isObsidian ? '' : colorTheme === 'liquid-glass' ? 'lg-morph-bg' : ''}`}>
+      <SidebarInset className="flex flex-col">
         {/* Header */}
         <header className={`flex h-14 shrink-0 items-center justify-between gap-1 border-b px-2 sm:px-4 ${
           isObsidian

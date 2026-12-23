@@ -100,14 +100,14 @@ describe('useAuthStore', () => {
 
   describe('setProjectTheme', () => {
     it('stores per-project color theme', () => {
-      useAuthStore.getState().setProjectTheme(1, 'xlab')
-      expect(useAuthStore.getState().projectThemeMap[1]).toBe('xlab')
+      useAuthStore.getState().setProjectTheme(1, 'midnight-glass')
+      expect(useAuthStore.getState().projectThemeMap[1]).toBe('midnight-glass')
     })
 
     it('preserves other project themes on update', () => {
-      useAuthStore.getState().setProjectTheme(1, 'clay')
-      useAuthStore.getState().setProjectTheme(2, 'apple')
-      expect(useAuthStore.getState().projectThemeMap).toEqual({ 1: 'clay', 2: 'apple' })
+      useAuthStore.getState().setProjectTheme(1, 'daylight-glass')
+      useAuthStore.getState().setProjectTheme(2, 'midnight-glass')
+      expect(useAuthStore.getState().projectThemeMap).toEqual({ 1: 'daylight-glass', 2: 'midnight-glass' })
     })
   })
 

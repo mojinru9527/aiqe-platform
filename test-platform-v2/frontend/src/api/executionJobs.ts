@@ -4,7 +4,7 @@ import api from './client'
  * 本地执行节点（Batch 258 / B1-5、B1-6）。
  *
  * 平台的**控制面只做登记 · 调度 · 证据 · 知识**：接口与 Web 用例的真实执行发生在
- * 测试人员本机的 `cameltv-node` 里（ADR-0026 / 09-platform-landing-plan.md §3.1）。
+ * 测试人员本机的 `aiqe-node` 里（ADR-0026 / 09-platform-landing-plan.md §3.1）。
  * 因此这里回答的问题是「为什么我点了没反应」——没有节点时，必须明确说出来。
  */
 
@@ -90,5 +90,5 @@ export async function verifyEvidenceBundle(
 
 /** 一键启动指引：与 `scripts/node/README.md` 的命令保持一致。 */
 export function nodeStartCommand(nodeId = 'my-pc'): string {
-  return `cameltv-node up --node-id ${nodeId}`
+  return `aiqe-node up --node-id ${nodeId}`
 }

@@ -71,7 +71,7 @@ describe('NodeStatusCard', () => {
     renderCard()
     expect(screen.getByTestId('node-offline')).toBeTruthy()
     expect(screen.getByText('本地节点未连接')).toBeTruthy()
-    expect(screen.getByText('cameltv-node up --node-id my-pc')).toBeTruthy()
+    expect(screen.getByText('aiqe-node up --node-id my-pc')).toBeTruthy()
   })
 
   it('离线且有排队任务时说明任务不会被自动执行', () => {
@@ -148,6 +148,6 @@ describe('NodeStatusCard', () => {
     mockState.data = offline
     renderCard()
     fireEvent.click(screen.getByRole('button', { name: /复制/ }))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('cameltv-node up --node-id my-pc'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('aiqe-node up --node-id my-pc'))
   })
 })
