@@ -212,9 +212,9 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
 
     // Switch to prod and verify dual-mode banner
     fireEvent.change(screen.getByLabelText('切换目标环境'), { target: { value: 'prod' } })
-    expect(screen.getByText(/STRICT_READONLY/)).toBeTruthy()
+    expect(screen.getByText(/生产严格只读保护模式/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('生产双档模式切换'), { target: { value: 'CONTROLLED_CANARY' } })
-    expect(screen.getByText(/CONTROLLED_CANARY/)).toBeTruthy()
+    expect(screen.getByText(/生产受控金丝雀写模式/)).toBeTruthy()
 
     // Generate Rev 1 -> compute Rev 2 diff
     fireEvent.click(screen.getByText('生成结构化评测集'))
