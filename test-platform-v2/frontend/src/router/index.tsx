@@ -29,6 +29,7 @@ const QaProjectSetupPage = lazy(() => import('@/pages/qa-agent/ProjectSetupPage'
 const RunListPage = lazy(() => import('@/pages/runs'))
 const RunDetailPage = lazy(() => import('@/pages/runs/detail'))
 const LiquidShell = lazy(() => import('@/liquid/LiquidShell'))
+const LiquidVersionWorkspace = lazy(() => import('@/liquid/pages/VersionWorkspacePage'))
 const LiquidFoundationHome = lazy(() => import('@/liquid/pages/FoundationHome'))
 
 function PageLoader({ children }: { children: ReactNode }) {
@@ -183,7 +184,7 @@ export const router = createBrowserRouter([
     ),
     children: [
       { index: true, element: <Navigate to="/v3/version" replace /> },
-      { path: 'version', element: <PageLoader><LiquidFoundationHome sectionTitle="版本测试工作台" /></PageLoader> },
+      { path: 'version', element: <PageLoader><LiquidVersionWorkspace /></PageLoader> },
       { path: 'knowledge', element: <PageLoader><LiquidFoundationHome sectionTitle="项目知识库" /></PageLoader> },
       { path: 'automations', element: <PageLoader><LiquidFoundationHome sectionTitle="自动化用例库" /></PageLoader> },
       { path: 'releases', element: <PageLoader><LiquidFoundationHome sectionTitle="版本档案与缺陷账本" /></PageLoader> },

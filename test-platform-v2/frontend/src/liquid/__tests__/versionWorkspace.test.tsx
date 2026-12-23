@@ -1,0 +1,244 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import VersionWorkspacePage from '../pages/VersionWorkspacePage'
+import { useLiquidStore } from '../store'
+
+vi.mock('@/api/environment', () => ({
+  fetchEnvironments: vi.fn().mockResolvedValue([
+    { id: 1, name: 'Test 测试环境', env_type: 'test', base_url: 'https://test.example.org', is_production: false },
+    { id: 2, name: 'Prod 生产环境', env_type: 'prod', base_url: 'https://www.example.org', is_production: true },
+  ]),
+}))
+
+const mockSignoff = vi.fn().mockResolvedValue({
+  id: 'ver-1',
+  version_code: 'v2.6.0',
+  title: '核心隔离与限流',
+  pack_slug: 'demo-webapp',
+  status: 'CONDITIONAL_GO',
+  signed_by: 'qa.lead',
+  sign_note: 'ok',
+  waiver: { reason: 'P2 样式延后', approver: 'PM' },
+  fed_back_count: 3,
+})
+
+const mockFeedback = vi.fn().mockResolvedValue({ applied_count: 3, items: [] })
+
+vi.mock('../api', () => ({
+  listReleaseVersions: vi.fn().mockResolvedValue({
+    total: 1,
+    items: [
+      {
+        id: 'ver-1',
+        project_id: 1,
+        version_code: 'v2.6.0',
+        title: '核心隔离与限流',
+        pack_slug: 'demo-webapp',
+        status: 'TESTING',
+        signed_by: null,
+        signed_at: null,
+        sign_note: '',
+        waiver: {},
+        fed_back_count: 0,
+        created_at: null,
+        updated_at: null,
+      },
+    ],
+  }),
+  createReleaseVersion: vi.fn(),
+  signoffReleaseVersion: (...args: unknown[]) => mockSignoff(...args),
+  listOrchestrateSessions: vi.fn().mockResolvedValue({
+    total: 1,
+    items: [{ session_id: 'orch-persisted-1', state: 'REPORT' }],
+  }),
+  createOrchestratePlan: vi.fn().mockResolvedValue({
+    session_id: 'orch-persisted-1',
+    state: 'PLAN_FROZEN',
+    plan_digest: 'a'.repeat(64),
+  }),
+  executeOrchestrateSession: vi.fn().mockResolvedValue({ session_id: 'orch-persisted-1', state: 'REPORT' }),
+  getOrchestrateTrace: vi.fn().mockResolvedValue({
+    session_id: 'orch-persisted-1',
+    total_steps: 1,
+    steps: [
+      {
+        id: 'tr-1',
+        step_index: 0,
+        step_id: 'SG-01',
+        status: 'FAIL',
+        thought: '检查配置保存接口乐观锁响应头',
+        action: { method: 'GET', url: '/api/config' },
+        observation: { http_status: 200, reason: 'ETag header missing' },
+        assertions: [],
+        screenshot_path: '/artifacts/sg01.png',
+        duration_ms: 95,
+        created_at: null,
+      },
+    ],
+  }),
+  getOrchestrateReproPack: vi.fn().mockResolvedValue({
+    session_id: 'orch-persisted-1',
+    playwright_repro_script: 'print("repro")',
+  }),
+  getOrchestrateReleaseDecision: vi.fn().mockResolvedValue({
+    release_verdict: 'NO_GO',
+    blocking_gates: ['PRODUCT_DEFECT_FAIL:1'],
+  }),
+  listAdversarialPlaybooks: vi.fn().mockResolvedValue({
+    total: 2,
+    items: [
+      {
+        playbook: {
+          playbook_id: 'security_baseline',
+          title: '安全基线 Playbook（鉴权）',
+          category: 'security',
+          severity: 'P0',
+          description: '',
+          default_enabled: true,
+          requires_canary_only_in_prod: false,
+          checks: [],
+        },
+        matched_score: 2,
+        matched_reasons: [],
+        recommended: true,
+      },
+    ],
+  }),
+  generateEvalRevision: vi.fn().mockResolvedValue({
+    pack_slug: 'demo-webapp',
+    version_code: 'v2.6.0',
+    revision: 1,
+    title: 'v2.6.0 Rev 1',
+    selected_playbooks: ['security_baseline'],
+    cases: [
+      {
+        case_id: 'FUNC-REQ-01',
+        dimension: 'functional',
+        priority: 'P0',
+        title: '需求核验：登录消息列表',
+        preconditions: '',
+        steps: [],
+        oracle: { status: 200 },
+        playbook_id: '',
+        requirement_ref: 'REQ-01',
+        status: 'PASS',
+        diff_status: 'ADDED',
+        previous_oracle: null,
+        blocks_release: true,
+      },
+    ],
+    coverage: { total_points: 1, covered_points: 1, coverage_rate: 1.0, uncovered_point_ids: [] },
+    diff_summary: { ADDED: 1 },
+    revision_proof: 'b'.repeat(64),
+  }),
+  diffEvalRevision: vi.fn().mockResolvedValue({
+    revision: {
+      pack_slug: 'demo-webapp',
+      version_code: 'v2.6.0',
+      revision: 2,
+      title: 'v2.6.0 Rev 2',
+      selected_playbooks: ['security_baseline'],
+      cases: [
+        {
+          case_id: 'FUNC-REQ-01',
+          dimension: 'functional',
+          priority: 'P0',
+          title: '需求核验：登录消息列表',
+          preconditions: '',
+          steps: [],
+          oracle: { status: 200, etag: true },
+          playbook_id: '',
+          requirement_ref: 'REQ-01',
+          status: 'STALE_NEED_RETEST',
+          diff_status: 'MODIFIED',
+          previous_oracle: { status: 200 },
+          blocks_release: true,
+        },
+      ],
+      coverage: { total_points: 1, covered_points: 1, coverage_rate: 1.0, uncovered_point_ids: [] },
+      diff_summary: { MODIFIED: 1 },
+      revision_proof: 'c'.repeat(64),
+    },
+    execution_scope: { selected_count: 1 },
+  }),
+  runRootCauseDrilldown: vi.fn().mockResolvedValue({
+    case_id: 'SG-01',
+    title: '检查配置保存接口乐观锁响应头',
+    severity: 'P1',
+    phenomenon: 'ETag header missing',
+    root_cause_category: 'MISSING_OPTIMISTIC_LOCK',
+    root_cause_summary: '目标接口缺少 ETag 乐观锁',
+    fix_suggestion: '增加 ETag 并在 PUT 校验 If-Match',
+    confidence: 0.89,
+    diagnostic_steps: [{ step_no: 1, kind: 'header_inspection', summary: '响应头缺少 ETag', evidence: {} }],
+    redacted_evidence_refs: [],
+    card_proof: 'd'.repeat(64),
+  }),
+  submitOrchestrateFeedback: (...args: unknown[]) => mockFeedback(...args),
+}))
+
+function renderPage() {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={['/v3/version']}>
+        <VersionWorkspacePage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+describe('PR-D FE-2 Version Testing Workspace', () => {
+  afterEach(() => {
+    cleanup()
+  })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useLiquidStore.setState({
+      theme: 'daylight',
+      activePackSlug: 'demo-webapp',
+      activeEnvName: 'test',
+      activeVersionId: 'ver-1',
+      prodWriteModes: {},
+    })
+  })
+
+  it('switches production dual-mode banner and runs Rev1 -> Rev2 incremental diff', async () => {
+    renderPage()
+    await waitFor(() => expect(screen.getByText('检查配置保存接口乐观锁响应头', { exact: false })).toBeTruthy())
+
+    // Switch to prod and verify dual-mode banner
+    fireEvent.change(screen.getByLabelText('切换目标环境'), { target: { value: 'prod' } })
+    expect(screen.getByText(/生产严格只读保护模式/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('生产双档模式切换'), { target: { value: 'CONTROLLED_CANARY' } })
+    expect(screen.getByText(/生产受控金丝雀写模式/)).toBeTruthy()
+
+    // Generate Rev 1 -> compute Rev 2 diff
+    fireEvent.click(screen.getByText('生成结构化评测集'))
+    await waitFor(() => expect(screen.getByText('Rev 1')).toBeTruthy())
+    fireEvent.click(screen.getByText('生成 Rev 2 增量 Diff'))
+    await waitFor(() => expect(screen.getByText('STALE_NEED_RETEST')).toBeTruthy())
+  })
+
+  it('drills into root cause, submits knowledge flywheel feedback, and signs CONDITIONAL_GO', async () => {
+    renderPage()
+    await waitFor(() => expect(screen.getByText(/#1 SG-01/)).toBeTruthy())
+
+    fireEvent.click(screen.getByText(/#1 SG-01/))
+    fireEvent.click(screen.getByText('根因下钻'))
+    await waitFor(() => expect(screen.getByText('MISSING_OPTIMISTIC_LOCK')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('一键反哺入库'))
+    await waitFor(() => expect(mockFeedback).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByText('签发本版本结论'))
+    fireEvent.click(screen.getByText('有条件通过'))
+    fireEvent.change(screen.getByLabelText('豁免原因'), { target: { value: 'P2 样式微调下版本修复' } })
+    fireEvent.change(screen.getByLabelText('审批人'), { target: { value: 'PM Alex' } })
+    fireEvent.click(screen.getByText('确认签发并归档'))
+    await waitFor(() => expect(mockSignoff).toHaveBeenCalledTimes(1))
+  })
+})
