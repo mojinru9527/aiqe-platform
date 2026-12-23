@@ -1,0 +1,122 @@
+import { useLocation, useNavigate } from 'react-router'
+import type { QaPackSummary } from '@/api/qaAgent'
+import { GlassButton } from '../primitives'
+import { useLiquidStore } from '../store'
+
+const NAV_TABS = [
+  { path: '/v3/version', label: '🚀 版本测试' },
+  { path: '/v3/knowledge', label: '🧠 项目知识库' },
+  { path: '/v3/automations', label: '🤖 自动化用例' },
+  { path: '/v3/releases', label: '📅 版本档案' },
+] as const
+
+export function TopDock({ packs }: { packs: QaPackSummary[] }) {
+  const navigate = useNavigate()
+  const location = useLocation()
+  const {
+    theme,
+    toggleTheme,
+    activePackSlug,
+    setActivePackSlug,
+    openSettings,
+    onboardingOpen,
+    setOnboardingOpen,
+  } = useLiquidStore()
+
+  return (
+    <header className="sticky top-0 z-30 px-4 pt-3 pb-2">
+      <div className="glass-panel mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setOnboardingOpen(false)
+              navigate('/v3/version')
+            }}
+            className="flex shrink-0 items-center gap-2.5 text-left"
+          >
+            <div className="glass-btn-primary flex size-8 items-center justify-center rounded-xl text-xs font-bold">
+              AQ
+            </div>
+            <div className="leading-tight">
+              <div className="text-sm font-bold tracking-tight">
+                AIQE <span className="lg-muted text-xs font-normal">v3.2</span>
+              </div>
+              <div className="lg-muted text-xs">资深测试 AI 搭档</div>
+            </div>
+          </button>
+
+          <span className="lg-muted hidden opacity-40 sm:inline">/</span>
+
+          <div className="flex items-center gap-1.5 text-xs">
+            <select
+              aria-label="切换项目配置包"
+              value={activePackSlug}
+              onChange={(e) => setActivePackSlug(e.target.value)}
+              className="glass-pill cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium focus:outline-none"
+              style={{ color: 'var(--lg-text)' }}
+            >
+              {packs.length === 0 ? (
+                <option value={activePackSlug}>📦 {activePackSlug}</option>
+              ) : (
+                packs.map((p) => (
+                  <option key={p.slug} value={p.slug}>
+                    📦 {p.display_name}
+                  </option>
+                ))
+              )}
+            </select>
+            <GlassButton
+              size="sm"
+              onClick={() => setOnboardingOpen(!onboardingOpen)}
+              style={{ color: 'var(--lg-accent)' }}
+            >
+              + 导入新项目
+            </GlassButton>
+          </div>
+        </div>
+
+        <nav
+          aria-label="主工作区"
+          className="glass-sub flex items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full p-1"
+        >
+          {NAV_TABS.map((tab) => {
+            const active = !onboardingOpen && location.pathname.startsWith(tab.path)
+            return (
+              <button
+                key={tab.path}
+                type="button"
+                onClick={() => {
+                  setOnboardingOpen(false)
+                  navigate(tab.path)
+                }}
+                className="rounded-full px-3.5 py-1.5 text-xs font-medium transition-all"
+                style={{
+                  background: active ? 'var(--lg-surface-strong)' : 'transparent',
+                  color: active ? 'var(--lg-text)' : 'var(--lg-muted)',
+                  boxShadow: active ? 'var(--lg-shadow-sm)' : 'none',
+                }}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="flex items-center gap-2">
+          <GlassButton size="sm" onClick={() => openSettings('envs')} title="目标环境 / AI 模型 / 账号池 / 安全红线">
+            ⚙️ 项目设置
+          </GlassButton>
+          <GlassButton
+            size="sm"
+            onClick={toggleTheme}
+            aria-label="切换液态玻璃主题"
+          >
+            <span>{theme === 'daylight' ? '☀️' : '🌙'}</span>
+            <span>{theme === 'daylight' ? '白昼玻璃' : '暗夜玻璃'}</span>
+          </GlassButton>
+        </div>
+      </div>
+    </header>
+  )
+}

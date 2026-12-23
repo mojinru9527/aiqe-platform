@@ -28,6 +28,8 @@ const QaAssetsPage = lazy(() => import('@/pages/qa-agent/AssetsPage'))
 const QaProjectSetupPage = lazy(() => import('@/pages/qa-agent/ProjectSetupPage'))
 const RunListPage = lazy(() => import('@/pages/runs'))
 const RunDetailPage = lazy(() => import('@/pages/runs/detail'))
+const LiquidShell = lazy(() => import('@/liquid/LiquidShell'))
+const LiquidFoundationHome = lazy(() => import('@/liquid/pages/FoundationHome'))
 
 function PageLoader({ children }: { children: ReactNode }) {
   return (
@@ -169,6 +171,23 @@ export const router = createBrowserRouter([
   {
     path: '/change-password',
     element: <RequireAuth><ForcedPasswordChangePage /></RequireAuth>,
+  },
+  {
+    path: '/v3',
+    element: (
+      <RequireAuth>
+        <PasswordChangeBoundary>
+          <PageLoader><LiquidShell /></PageLoader>
+        </PasswordChangeBoundary>
+      </RequireAuth>
+    ),
+    children: [
+      { index: true, element: <Navigate to="/v3/version" replace /> },
+      { path: 'version', element: <PageLoader><LiquidFoundationHome sectionTitle="🚀 版本测试工作台" /></PageLoader> },
+      { path: 'knowledge', element: <PageLoader><LiquidFoundationHome sectionTitle="🧠 项目知识库" /></PageLoader> },
+      { path: 'automations', element: <PageLoader><LiquidFoundationHome sectionTitle="🤖 自动化用例库" /></PageLoader> },
+      { path: 'releases', element: <PageLoader><LiquidFoundationHome sectionTitle="📅 版本档案与缺陷账本" /></PageLoader> },
+    ],
   },
   {
     path: '/',
