@@ -151,7 +151,8 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
   it('renders KnowledgePage provenance tags and approves self-heal selector proposals', async () => {
     render(wrap(<KnowledgePage />))
     await waitFor(() => expect(screen.getByText('多账号零串号红线')).toBeTruthy())
-    expect(screen.getByText('初始导入')).toBeTruthy()
+    expect(screen.getAllByText('初始导入').length).toBeGreaterThanOrEqual(1)
+    await waitFor(() => expect(screen.getByText('持久化反哺规则：配置保存需带 ETag')).toBeTruthy())
     expect(screen.getByText('评测反哺')).toBeTruthy()
 
     fireEvent.click(screen.getByText('批准'))
