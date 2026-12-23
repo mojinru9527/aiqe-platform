@@ -1,0 +1,39 @@
+{
+  "generated_at": "2026-08-04T23:33:27.9872849+08:00",
+  "hard_count": 0,
+  "warn_count": 209,
+  "warn_categories": {
+    "except": 7,
+    "scripts print（运维脚本可接受，需复核）": 182,
+    "HTTP 404 断言复核（隔离守卫正确/业务查不到应 200+code）": 20
+  },
+  "warn_files": {
+    "test-platform-v2/backend/app/api/v1/auth.py": 1,
+    "test-platform-v2/backend/app/core/scheduler.py": 1,
+    "test-platform-v2/backend/app/seed.py": 5,
+    "test-platform-v2/backend/app/services/api_execution_service.py": 1,
+    "test-platform-v2/backend/app/services/environment_service.py": 1,
+    "test-platform-v2/backend/app/services/external/lanhu_provider.py": 1,
+    "test-platform-v2/backend/scripts/auto_commit.py": 9,
+    "test-platform-v2/backend/scripts/check_migration_drift.py": 15,
+    "test-platform-v2/backend/scripts/check_status.py": 8,
+    "test-platform-v2/backend/scripts/cleanup_batch19_test_data.py": 17,
+    "test-platform-v2/backend/scripts/evaluate_diff_classifier.py": 7,
+    "test-platform-v2/backend/scripts/import_work_logs.py": 11,
+    "test-platform-v2/backend/scripts/ingest_prod_results.py": 13,
+    "test-platform-v2/backend/scripts/migrate_cases.py": 14,
+    "test-platform-v2/backend/scripts/migrate_knowledge_domain.py": 18,
+    "test-platform-v2/backend/scripts/poc_ai_interaction_detection.py": 48,
+    "test-platform-v2/backend/scripts/test_plan_api.py": 19,
+    "test-platform-v2/backend/tests/test_batch48_requirement_acceptance.py": 5,
+    "test-platform-v2/backend/tests/test_batch48_requirement_modules.py": 3,
+    "test-platform-v2/backend/tests/test_batch59_management_acceptance.py": 3,
+    "test-platform-v2/backend/tests/test_batch60_api_production_guard.py": 1,
+    "test-platform-v2/backend/tests/test_batch63_production_guard_matrix.py": 1,
+    "test-platform-v2/backend/tests/test_lanhu_evidence_import.py": 2,
+    "test-platform-v2/backend/tests/test_project_existence_guard.py": 3,
+    "test-platform-v2/backend/tests/test_ui_artifact_isolation.py": 1,
+    "test-platform-v2/backend/tests/test_wiki_sync_availability.py": 1
+  },
+  "hard_categories": {}
+}

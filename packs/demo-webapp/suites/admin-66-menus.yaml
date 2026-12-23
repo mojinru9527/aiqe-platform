@@ -1,0 +1,110 @@
+suite_id: admin-66-menus
+name: 运营后台 16 域 66 菜单批量自动巡检（L0）
+description: >
+  全量覆盖 DemoWebApp 运营后台 A01–A16 共 16 个业务域、66 个菜单条目。
+  每次巡检使用独立会话（带 Referer=/main），校验接口/页面返回无 4xx/5xx/业务错误码，并在 finally 强退出释放互斥账号。
+category: patrol
+risk_level: L0
+environment: test
+tags:
+  - patrol
+  - admin
+  - 66-menus
+  - batch
+
+steps:
+  - id: ADMIN-PATROL-ALL
+    title: 运营后台 16 域 66 菜单只读批量巡检
+    kind: admin_menu_patrol
+    platform: admin
+    risk_level: L0
+    auth_profile: admin_test
+    timeout_seconds: 25
+    oracle_ref: "全平台基础模块与基线扩充.md A01-A16 全部 66 菜单条目"
+    patrol_config:
+      admin_base_url: "${env.admin_url}"
+      nav_api_url: "${env.admin_url}/nav"
+      max_menus: 80
+      menus:
+        # A01 UGC管理 (7)
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 订阅记录, path: /ugc/subscription }
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 文章购买记录, path: /ugc/article-orders }
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 文章统计, path: /ugc/article-stats }
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 创作者统计, path: /ugc/creator-stats }
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 文章列表, path: /ugc/articles }
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 文章分类, path: /ugc/categories }
+        - { domain_id: A01, domain_name: UGC管理, menu_name: 创作者列表, path: /ugc/creators }
+        # A02 活动管理 (1)
+        - { domain_id: A02, domain_name: 活动管理, menu_name: 充值赠币活动, path: /activity/recharge-bonus }
+        # A03 消息管理 (1)
+        - { domain_id: A03, domain_name: 消息管理, menu_name: 推送消息, path: /message/push }
+        # A04 联赛及球队管理 (2)
+        - { domain_id: A04, domain_name: 联赛及球队管理, menu_name: 热门联赛, path: /sports/hot-leagues }
+        - { domain_id: A04, domain_name: 联赛及球队管理, menu_name: 屏蔽赛事视频, path: /sports/blocked-videos }
+        # A05 商城与装扮 (4)
+        - { domain_id: A05, domain_name: 商城与装扮, menu_name: 购买记录, path: /mall/purchase-records }
+        - { domain_id: A05, domain_name: 商城与装扮, menu_name: 商品管理, path: /mall/products }
+        - { domain_id: A05, domain_name: 商城与装扮, menu_name: 勋章, path: /mall/medals }
+        - { domain_id: A05, domain_name: 商城与装扮, menu_name: 头像框, path: /mall/avatar-frames }
+        # A06 内容管理 (4)
+        - { domain_id: A06, domain_name: 内容管理, menu_name: 客服地址管理, path: /content/support-links }
+        - { domain_id: A06, domain_name: 内容管理, menu_name: FAQ管理, path: /content/faq }
+        - { domain_id: A06, domain_name: 内容管理, menu_name: 资讯分类, path: /content/news-categories }
+        - { domain_id: A06, domain_name: 内容管理, menu_name: 资讯列表, path: /content/news, api_probe: /ee/sports_live/News/query, api_method: POST, api_body: { page: 1, limit: 5 } }
+        # A07 直播管理 (8)
+        - { domain_id: A07, domain_name: 直播管理, menu_name: 在播管理, path: /live/online }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: 直播间封面审核, path: /live/cover-audit }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: OBS断流白名单, path: /live/obs-whitelist }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: 录制配置, path: /live/recording-config }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: 主播公告管理, path: /live/host-notices }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: LIVE房直播记录, path: /live/room-records }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: 赛程白名单, path: /live/schedule-whitelist }
+        - { domain_id: A07, domain_name: 直播管理, menu_name: 开播记录, path: /live/start-records }
+        # A08 体育直播运营 (9)
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 弹幕白名单, path: /ops/danmaku-whitelist }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 热门搜索, path: /ops/hot-search }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 自动封禁敏感词管理, path: /ops/auto-ban-words }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 敏感词管理, path: /ops/sensitive-words }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 禁言管理, path: /ops/mute-list }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 运营用户配置, path: /ops/operator-users }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: Banner展位管理, path: /ops/banners }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 赛事推流记录, path: /ops/match-streams }
+        - { domain_id: A08, domain_name: 体育直播运营, menu_name: 昵称敏感词管理, path: /ops/nickname-words }
+        # A09 赛事预测运营 (4)
+        - { domain_id: A09, domain_name: 赛事预测运营, menu_name: 赛事预测列表, path: /prediction/list }
+        - { domain_id: A09, domain_name: 赛事预测运营, menu_name: 用户参与记录, path: /prediction/participations }
+        - { domain_id: A09, domain_name: 赛事预测运营, menu_name: 奖励发放记录, path: /prediction/rewards }
+        - { domain_id: A09, domain_name: 赛事预测运营, menu_name: 赛事预测风控设置, path: /prediction/risk-config }
+        # A10 用户统计 (1)
+        - { domain_id: A10, domain_name: 用户统计, menu_name: 每日统计, path: /stats/daily }
+        # A11 广告管理 (5)
+        - { domain_id: A11, domain_name: 广告管理, menu_name: 广告商管理, path: /ads/advertisers }
+        - { domain_id: A11, domain_name: 广告管理, menu_name: 广告白名单, path: /ads/whitelist }
+        - { domain_id: A11, domain_name: 广告管理, menu_name: 广告位管理, path: /ads/slots }
+        - { domain_id: A11, domain_name: 广告管理, menu_name: 广告素材管理, path: /ads/materials }
+        - { domain_id: A11, domain_name: 广告管理, menu_name: 广告活动管理, path: /ads/activities }
+        # A12 银钻任务 (3)
+        - { domain_id: A12, domain_name: 银钻任务, menu_name: 任务内容, path: /silver-diamond/tasks }
+        - { domain_id: A12, domain_name: 银钻任务, menu_name: 邀请好友记录, path: /silver-diamond/invites }
+        - { domain_id: A12, domain_name: 银钻任务, menu_name: 任务完成记录, path: /silver-diamond/completions }
+        # A13 财务管理 (7)
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 充值订单管理, path: /finance/recharge-orders }
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 充值渠道管理, path: /finance/recharge-channels }
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 绿钻流水, path: /finance/green-diamond-ledger }
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 提现管理, path: /finance/withdrawals }
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 演示积分流水, path: /finance/camel-coin-ledger }
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 银钻流水, path: /finance/silver-diamond-ledger }
+        - { domain_id: A13, domain_name: 财务管理, menu_name: 用户账户, path: /finance/user-accounts }
+        # A14 用户管理 (4)
+        - { domain_id: A14, domain_name: 用户管理, menu_name: 举报记录, path: /users/reports }
+        - { domain_id: A14, domain_name: 用户管理, menu_name: 屏蔽记录, path: /users/blocks }
+        - { domain_id: A14, domain_name: 用户管理, menu_name: 意见反馈, path: /users/feedback }
+        - { domain_id: A14, domain_name: 用户管理, menu_name: 用户列表, path: /users/list }
+        # A15 风控管理 (1)
+        - { domain_id: A15, domain_name: 风控管理, menu_name: 聊天文案白名单, path: /risk/chat-whitelist }
+        # A16 系统管理与运营登录 (5)
+        - { domain_id: A16, domain_name: 系统管理与运营登录, menu_name: 日志管理, path: /system/logs }
+        - { domain_id: A16, domain_name: 系统管理与运营登录, menu_name: 账号管理, path: /system/accounts }
+        - { domain_id: A16, domain_name: 系统管理与运营登录, menu_name: 角色管理, path: /system/roles }
+        - { domain_id: A16, domain_name: 系统管理与运营登录, menu_name: 菜单管理, path: /nav }
+        - { domain_id: A16, domain_name: 系统管理与运营登录, menu_name: 版本更新, path: /system/versions }

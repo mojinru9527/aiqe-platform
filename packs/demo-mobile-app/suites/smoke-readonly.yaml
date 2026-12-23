@@ -1,0 +1,25 @@
+suite_id: smoke-readonly
+name: Demo Mobile Read-Only Smoke (Multi-Business Template)
+description: Zero-code multi-business onboarding sample suite verifying read-only API contract.
+category: smoke
+risk_level: L0
+environment: test
+tags:
+  - multi-project
+  - smoke
+
+steps:
+  - id: DM01
+    title: Sample mobile catalog read-only contract check
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/client/catalog/items"
+    method: GET
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "demo-mobile-app.endpoints.json"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "Unified JSON envelope"

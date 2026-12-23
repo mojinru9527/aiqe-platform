@@ -1,0 +1,117 @@
+name: 主干全新检出质量门禁
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-clean-checkout:
+    name: 后端全新检出与全量回归
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: test-platform-v2/backend/requirements.txt
+
+      - name: Install Dependencies
+        working-directory: test-platform-v2/backend
+        run: |
+          pip install -r requirements.txt
+          pip install pytest ruff
+          python -m playwright install --with-deps chromium
+
+      - name: 隐私与脱敏合规门禁 (Privacy Guard)
+        run: python scripts/ci/privacy_guard.py
+
+      - name: 未定义符号检查 (Ruff F821)
+        working-directory: test-platform-v2/backend
+        run: ruff check app/ --select F821 --output-format=github
+
+      - name: 应用导入冒烟
+        working-directory: test-platform-v2/backend
+        run: python -c "import app.main; print('import OK')"
+
+      - name: Alembic 单头校验
+        working-directory: test-platform-v2/backend
+        run: |
+          heads=$(alembic heads | awk 'NF {count++} END {print count+0}')
+          echo "Alembic heads: $heads"
+          test "$heads" -eq 1
+
+      - name: 核心 QA Agent 与路由守卫单测
+        working-directory: test-platform-v2/backend
+        run: |
+          pytest \
+            tests/test_eval_vnext7.py \
+            tests/test_eval_vnext8.py \
+            tests/test_eval_vnext9.py \
+            tests/test_eval_vnext9_acceptance.py \
+            tests/test_eval_vnext6.py \
+            tests/test_eval_vnext5.py \
+            tests/test_eval_vnext4.py \
+            tests/test_eval_vnext3.py \
+            tests/test_eval_vnext2.py \
+            tests/test_mobile_h5.py \
+            tests/test_eval_trust.py \
+            tests/test_eval_workbench.py \
+            tests/test_eval_knowledge_actions.py \
+            tests/test_p0_closed_loop_fixes.py \
+            tests/test_kb_vnext_and_mobile_devices.py \
+            tests/test_qa_agent_engine.py \
+            tests/test_qa_agent_v2.py \
+            tests/test_qa_agent_v3.py \
+            tests/test_qa_agent_v4_react.py \
+            tests/test_qa_agent_live_contracts.py \
+            tests/test_qa_agent_live_moderation.py \
+            tests/test_qa_agent_live_halftime.py \
+            tests/test_qa_agent_halftime_banner.py \
+            tests/test_qa_agent_news_visibility.py \
+            tests/test_qa_agent_event_verification.py \
+            tests/test_qa_agent_partial_plans.py \
+            tests/test_qa_agent_recovery_history.py \
+            tests/test_qa_agent_public_diagnostics.py \
+            tests/test_route_layer_orm_ban.py \
+            tests/test_route_inventory.py -q
+
+  frontend-clean-checkout:
+    name: 前端全新检出与全量回归
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: test-platform-v2/frontend/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: test-platform-v2/frontend
+        run: npm ci
+
+      - name: TypeScript 类型检查
+        working-directory: test-platform-v2/frontend
+        run: npx tsc -b
+
+      - name: 前端单元测试与治理校验
+        working-directory: test-platform-v2/frontend
+        run: npx vitest run
+
+      - name: 生产构建校验
+        working-directory: test-platform-v2/frontend
+        run: npx vite build

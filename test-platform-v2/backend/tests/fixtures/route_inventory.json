@@ -1,0 +1,1901 @@
+{
+  "count": 474,
+  "routes": [
+    {
+      "path": "/api/v1/ai-config/providers",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ai-config/providers",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ai-config/providers/discover-models",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ai-config/providers/{provider_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/ai-config/providers/{provider_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/ai-config/providers/{provider_id}/test-connection",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ai-config/resolve",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ai/agents/register",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ai/agents/tokens/revoke",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/artifacts/gc",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/noise-rules",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/noise-rules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/noise-rules/{rule_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/noise-rules/{rule_id}",
+      "method": "PATCH"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/noise-rules/{rule_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/noise-rules/{rule_id}/renew",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/profiles",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/profiles",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/profiles/{profile_id}",
+      "method": "PATCH"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/profiles/{profile_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/quality-gate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/quality-gate/latest",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/query-registry",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/query-registry",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/query-registry/{query_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/target-policies",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/admin/target-policies",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/agent-tasks",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/agent-tasks/{task_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/agent-tasks/{task_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/agent-tasks/{task_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/agent-tasks/{task_id}/run",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/agent-tasks/{task_id}/submit",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/artifacts",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/artifacts/{artifact_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/artifacts/{artifact_id}/content",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/artifacts/{artifact_id}/content",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/aiqe/benchmarks/datasets",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/benchmarks/datasets/{dataset_id}/freeze",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/benchmarks/datasets/{dataset_id}/runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/benchmarks/datasets/{dataset_id}/samples",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/benchmarks/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/cases",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/cases",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/cases/{case_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/contracts",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/contracts",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/contracts/{contract_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/contracts/{contract_id}/approve-ac",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/contracts/{contract_id}/coverage",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/contracts/{contract_id}/transition",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/defects/drafts",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/defects/{defect_id}/confirm",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/defects/{defect_id}/regressions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/defects/{defect_id}/reproduction-bundle",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/defects/{defect_id}/reproduction-bundle/download",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/experiments/{experiment_id}/launch",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/experiments/{experiment_id}/sync",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/impact/plan",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/bug-patterns",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/candidates",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/candidates",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/candidates/{candidate_id}/activate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/candidates/{candidate_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/candidates/{candidate_id}/evaluate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/learning/candidates/{candidate_id}/revoke",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/metrics",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/nodes/{node_id}/heartbeat",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/platform-matrix",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/platforms/bindings",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/platforms/matrix",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/platforms/preflight",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/regressions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/regressions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/regressions/{regression_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/regressions/{regression_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/regressions/{regression_id}/comparison",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/regressions/{regression_id}/sync",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/artifacts",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/assertions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/attempts",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/events",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/events/stream",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/experiments",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/nodes",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/observations",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/observations",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/runs/{run_id}/triage",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/triage/{triage_id}/transition",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/workflows",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/workflows",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/aiqe/workflows/{workflow_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/aiqe/workflows/{workflow_id}",
+      "method": "PATCH"
+    },
+    {
+      "path": "/api/v1/aiqe/workflows/{workflow_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/api-execute",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/cases/batch-generate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/cases/change-impact",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/cases/generalize-from-manual",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/cases/generate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/endpoints",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/endpoints",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/endpoints/{endpoint_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/apitest/endpoints/{endpoint_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/apitest/import/confirm",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/import/preview",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/runner/claim",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/runner/report",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/runner/tasks",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/runner/tasks",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/services",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/services",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/services/{service_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/apitest/services/{service_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/apitest/tasks",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/tasks",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/tasks/{task_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/apitest/tasks/{task_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/tasks/{task_id}/analysis",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/tasks/{task_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/apitest/tasks/{task_id}/items/{item_id}/curl",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/apitest/tasks/{task_id}/retry-failed",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/change-password",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/forgot-password",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/login",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/logout",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/me",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/auth/public-access",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/auth/register",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/reset-password",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/auth/sso-config",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/dashboard/cross-project",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/dashboard/stats",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/dashboard/test-summary",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/dashboard/todo",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/defects/stats",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/attachments",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/attachments",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/attachments/{attachment_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/attachments/{attachment_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/comments",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/comments",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/regressions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/transition",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/defects/{defect_id}/transitions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/environments",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/environments",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/environments/resolve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/environments/{env_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/environments/{env_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/environments/{env_id}/variables",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/environments/{env_id}/variables",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/environments/{env_id}/variables/{var_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/environments/{env_id}/variables/{var_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/eval-sets",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/eval-sets/generate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/approve-and-dispatch",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/items",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/items/{item_id}",
+      "method": "PATCH"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/items/{item_id}/language-review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/items/{item_id}/outcome",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/items/{item_id}/waive",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/retest",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/screenshots/{digest}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/eval-sets/{eval_set_id}/sync-runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution-jobs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution-jobs/claim",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution-jobs/node-status",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs/reclaim-stale",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/evidence",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/evidence",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/evidence/verify",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/evidence/{name}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/heartbeat",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/payload",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/execution-jobs/{job_id}/report",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution/campaigns/{campaign_id}/runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution/runs/claim",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution/runs/{run_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution/runs/{run_id}/heartbeat",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/execution/runs/{run_id}/report",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/impact/rebuild",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/impact/what-to-run",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/interaction-coverage/gaps",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/interaction-coverage/import",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/interaction-coverage/topology",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/business-cards",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/business-cards",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/capture",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/chunks/{chunk_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/discover-page",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/import-xmind",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/import-xmind-dir",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/overview",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/patches",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/patches/{patch_id}/apply",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/reembed",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/search",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/search/health",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/sources",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/sources/{source_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/sources/{source_id}/chunks",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/knowledge/sources/{source_id}/classify",
+      "method": "PATCH"
+    },
+    {
+      "path": "/api/v1/knowledge/sources/{source_id}/deprecate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/sources/{source_id}/verify",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/sync-lanhu",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/sync-pack",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/knowledge/version-records",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/assets/{asset_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/cookie",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}/assets",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}/import",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}/pages",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/jobs/{job_id}/retry",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/login",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/pages/{page_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/lanhu-evidence/pages/{page_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/open/health",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/open/plans/{plan_id}/trigger",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/open/results",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/open/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/open/ui-tests/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/open/ui-tests/{job_id}/trigger",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/projects",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/projects/all",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects/current",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/invites",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/invites",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/invites/{invite_id}/disable",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/members",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/members",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/members/{user_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/quality-gate",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/quality-gate",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/qa-agent/accounts",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/accounts",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/accounts/{lease_id}/unlock",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/agent-task",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/compile",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/compile/diff",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/compiled",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/compiled/{case_id}/promote",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/compiled/{case_id}/sandbox",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/devices",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/devices/remote",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/devices/{device_id}/probe",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/explore",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/nl-dispatch",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/business-rules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/business-rules/{rule_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/integrations",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/knowledge-overview",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/preflight",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/suites",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/suites/{suite_id}/steps/{step_id}/trial",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/sync-lanhu",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/test-notify",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/requirement-plan",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/artifacts/{artifact_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/create-defect",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/crystallize",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/crystallize-agent",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/diagnose",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/export-markdown",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/mark-known-issue",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/retest",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/self-heal",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/runs/{run_id}/self-heal/propose",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/schedules",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/schedules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/schedules/{schedule_id}/toggle",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/schedules/{schedule_id}/trigger",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/sources",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/release-bundles",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/release-bundles",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/coverage",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/diff",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/diff/confirm",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/import-requirement",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/regression-scope",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/trigger-regression",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/release-bundles/{bundle_id}/version-chain",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules/admin-links",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/admin-links/{link_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/requirement-modules/build-from-document",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/admin-links",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/children/{parent_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/classify-global-nav",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/confirm-configures",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/extract",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/extract-attachments",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/extract-interactions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/global-nav",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/link-test-cases",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/suggest-configures",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/bundle/{bundle_id}/tree",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules/import-tree",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/production-diff",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirement-modules/{module_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirement-modules/{module_id}/interactions",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/requirement-modules/{module_id}/test-summary",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/ai-task/{task_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/upload",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/cases",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/coverage",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/extract",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/extract-async",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/extraction",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/extraction-quality",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/extraction/confirm",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/generate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/generate-api-from-endpoints",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/generate-async",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/import",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/match-api",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/match-api/confirm",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/match-api/selection",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/review-state",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/requirements/{document_id}/review/{case_index}",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/schedules",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/schedules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/schedules/{schedule_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/schedules/{schedule_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/schedules/{schedule_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/schedules/{schedule_id}/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/schedules/{schedule_id}/trigger",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/system/audit-logs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/audit-logs/export",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/invite-codes",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/invite-codes",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/system/invite-codes/{invite_id}/disable",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/system/menus",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/permissions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/roles",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/roles",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/system/roles/{role_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/system/roles/{role_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/roles/{role_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/system/users",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/users",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/system/users/{user_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/system/users/{user_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/system/users/{user_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/test-cases",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/batch",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/test-cases/batch",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/test-cases/domains",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/domains",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/domains/{domain_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/test-cases/domains/{domain_id}/modules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/domains/{domain_id}/modules/{module_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/test-cases/export/excel",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/export/xmind",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/import/excel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/import/xmind",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/stats",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/taxonomy",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}/execute",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}/review-history",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}/versions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-cases/{case_id}/versions/{version_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-plans",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-plans/{plan_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-plans/{plan_id}/execution-jobs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-plans/{plan_id}/executions",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/test-plans/{plan_id}/stats",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/tokens",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/tokens",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/tokens/{token_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/tokens/{token_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/ui-tests",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ui-tests/capture",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ui-tests/capture/{task_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/jobs/from-cases",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ui-tests/runner/health",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/runs/{run_id}/artifacts",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/runs/{run_id}/artifacts/{filename}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/runs/{run_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ui-tests/scripts",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/scripts",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/ui-tests/scripts/{script_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/ui-tests/scripts/{script_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/scripts/{script_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/ui-tests/{job_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/ui-tests/{job_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/{job_id}",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/ui-tests/{job_id}/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/ui-tests/{job_id}/trigger",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/compare",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/knowledge/reuse",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/knowledge/reuse-decisions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/knowledge/reuse-stats",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}",
+      "method": "PATCH"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/defects",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/defects/{defect_id}/sync",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/executions",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/knowledge",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/notify",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/plan",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/plan/generate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/plan/generate-ai",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/plan/{item_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/regression-set",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/release",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/release-package",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/run",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/runs/{run_id}/defect/{failure_index}",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/version-tasks/{task_id}/transition",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/config",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/import/lanhu",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/ingest-jobs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/ingest-jobs/{job_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/ingest-jobs/{job_id}/cancel",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/ingest-jobs/{job_id}/retry",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/pages",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/pages/{page_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/pages/{page_id}/approve",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/pages/{page_id}/links",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/pages/{page_id}/reject",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/raw-sources",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/raw-sources/{raw_source_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/search",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/sync/availability",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/sync/bundle/{bundle_id}",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/wiki/sync/bundle/{bundle_id}/coverage",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/sync/bundle/{bundle_id}/diff",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/wiki/sync/bundle/{bundle_id}/tree",
+      "method": "GET"
+    },
+    {
+      "path": "/health",
+      "method": "GET"
+    }
+  ]
+}

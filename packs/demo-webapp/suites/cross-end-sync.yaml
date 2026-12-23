@@ -1,0 +1,26 @@
+suite_id: cross-end-sync
+name: 资讯跨端同步 · 球类与上线网站
+description: >
+  从管理后台「内容管理 → 资讯列表」按 news_id 查找同一篇已上线资讯。
+  球类相同且上线网站勾选目标站点 node 时应展示，其他组合应隐藏。
+  按目标站点和球类检查公开列表、PC 和 H5，分别报告漏展示、误展示和缺失证据。
+category: cross_end
+risk_level: L0
+environment: test
+tags: [cross-end, news, read-only]
+steps:
+  - id: NEWS
+    title: 逐站核对后台投放条件、接口和各端可见性
+    kind: cross_end_check
+    platform: cross_end
+    auth_profile: admin_test
+    oracle_ref: "CT-NEWS · 内容管理 / 资讯列表 / 球类与上线网站"
+    timeout_seconds: 30
+    patrol_config:
+      verification: news_visibility
+      entity_type: sports_news
+      native_news_channels:
+        android:
+          node: app
+          news_locale: en
+          news_sports: [football, basketball]

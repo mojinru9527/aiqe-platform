@@ -1,0 +1,36 @@
+# AIQE Project Packs（声明式多平台多业务配置包）
+
+本目录将「**业务私有配置、域名边界、接口契约与测试套件**」与「**AIQE 通用评测 Agent 核心引擎 (`app/qa_agent/` & `app/services/eval/`)**」彻底物理隔离。
+
+**面向所有用户的设计原则**：
+- 公开仓库 `packs/` 中只保留**脱敏后的通用示范配置包**（`demo-webapp`、`demo-mobile-app`），用于快速体验、本地验证与 CI 回归。
+- 任何企业或个人的**私有业务配置包**（包含内部测试域名、接口清单、业务知识库与账号槽位引用）请放在以下任一私有位置，平台启动后会自动叠加加载，**严禁提交到公开 Git 仓库**：
+  1. `packs/local/<your-business-slug>/`（已被 `.gitignore` 永久忽略）；
+  2. 仓库外独立私有目录，通过环境变量 `QA_AGENT_PACKS_DIR=/path/to/private/packs` 注入（Windows 多路径用 `;` 分隔，Linux/macOS 用 `:` 分隔）。
+
+## 目录结构规范
+
+```text
+packs/
+├── demo-webapp/          # 公开示例包：多端 Web + API + Admin + Mobile H5
+├── demo-mobile-app/      # 公开示例包：零代码多业务接入示范
+└── local/                # [Git Ignored] 本地私有业务配置包目录
+    └── <your-project>/
+        ├── project.yaml  # 项目元信息、环境地址、域名安全白名单、禁写红线、L0/L1/L2 自治策略
+        ├── auth.yaml     # 各端认证模板（仅写 ${SECRET:ENV_KEY} 凭据引用，严禁明文密码）
+        ├── resolvers.yaml# 可选：动态取数器
+        ├── sources.yaml  # OpenAPI / 需求源 / 业务规则 Oracle
+        ├── knowledge/    # 私有业务知识文档（MD）
+        └── suites/*.yaml # 声明式可执行评测套件
+```
+
+## 5 步新业务零代码接入
+
+1. **创建私有配置包**：在 `packs/local/<slug>/` 或 `$QA_AGENT_PACKS_DIR/<slug>/` 下新建 `project.yaml`，配置目标测试环境 URL、允许域名白名单与禁写红线（也可直接在前端「项目配置包」页面创建）。
+2. **注入凭据句柄**：在 `.env` 或外部密钥库中配置 `${SECRET:ENV_KEY}`，严禁将任何明文密码/Token 写入 YAML 或代码。
+3. **一键环境预检**：在「任务中心」执行环境预检，验证连通性、密钥槽位、LLM 模型与浏览器/真机驱动。
+4. **AI 自主探索与编译**：通过自主探索或 OpenAPI/需求导入自动编译声明式 YAML 套件，沉淀可复用回归资产。
+5. **风险分级自治执行**：
+   - **L0（测试环境只读）**：命中 `allowed_origins` 且未触碰 `denied_paths`，自动放行；
+   - **L1（测试环境受控写后回滚）**：必须声明 `teardown_steps`，模板首次确认后可复用；
+   - **L2（生产只读巡检 / 提单 / 放行）**：必须人工显式确认，**任何生产写操作硬禁止（`PROD_WRITE_FORBIDDEN`）**。

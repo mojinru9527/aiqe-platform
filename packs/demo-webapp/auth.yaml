@@ -1,0 +1,57 @@
+profiles:
+  anonymous_web:
+    kind: anonymous_http
+    login_url: "${env.api_url}/account-service/login/anonymous/web"
+    method: POST
+    headers:
+      node: camel
+      Device: WEB
+    token_path: data.value
+    token_header: accessToken
+    cleanup_required: false
+
+  user_test:
+    kind: http_login
+    login_url: "${env.api_url}/account-service/ee/client/demo/login"
+    logout_url: "${env.api_url}/account-service/ee/client/logout"
+    verify_url: "${env.api_url}/account-service/ee/client/userInfo"
+    token_path: data.token
+    method: POST
+    secret_ref: "${SECRET:SPORTS_API_AUTH}"
+    headers:
+      Authorization: "${SECRET:SPORTS_API_AUTH}"
+    cleanup_required: true
+
+  user_test5_live:
+    kind: http_login
+    login_url: "${env.api_url}/account-service/ee/client/demo/login"
+    logout_url: "${env.api_url}/account-service/ee/client/logout"
+    verify_url: "${env.api_url}/camel-service/ee/sports_live/list_favorite_team"
+    verify_method: POST
+    verify_params: {page: "1", size: "1"}
+    verify_records_path: data.records
+    verify_invalid_token_status: 10000
+    login_params:
+      countryCode: "${SECRET:TEST5_USER_COUNTRY_CODE}"
+      mobile: "${SECRET:TEST5_USER_MOBILE}"
+      password: "${SECRET:TEST5_USER_PASSWORD}"
+    token_path: data.token
+    user_id_path: data.userId
+    method: POST
+    secret_ref: "${SECRET:TEST5_USER_PASSWORD}"
+    headers:
+      Device: WEB
+      node: camel
+    cleanup_required: true
+
+  admin_test:
+    kind: cookie_state
+    verify_url: "${env.admin_url}/nav"
+    logout_url: "${env.admin_url}/logout"
+    referer: "${env.admin_url}/main"
+    secret_ref: "${SECRET:SPORTS_ADMIN_COOKIE}"
+    owned_session_ref: "${SECRET:TEST5_ADMIN_ACCOUNT}"
+    headers:
+      Cookie: "${SECRET:SPORTS_ADMIN_COOKIE}"
+      Referer: "${env.admin_url}/main"
+    cleanup_required: true

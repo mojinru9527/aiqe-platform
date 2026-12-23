@@ -1,0 +1,81 @@
+suite_id: l1-favorites-cycle
+name: L1 受控写操作：收藏 → 持久化核对 → 取消收藏回滚
+description: >
+  使用独立测试账号池执行受控写操作闭环：添加赛事收藏 → 查询收藏列表校验持久化 → finally 取消收藏回滚并验证清除。
+  首次执行需按模板确认一次（L1），Test5 实跑前需确认独占测试账号。
+category: regression
+risk_level: L1
+environment: test
+tags:
+  - l1
+  - controlled-write
+  - favorites
+  - rollback
+  - local-mock-only
+
+variables:
+  target_match_id: "qa-fixture-match-001"
+
+steps:
+  - id: L1-FAV-01
+    title: 添加赛事收藏（测试环境受控写入）
+    kind: http
+    platform: api
+    risk_level: L1
+    auth_profile: user_test
+    url: "${env.api_url}/camel-service/ee/sports_live/favorites/add"
+    method: POST
+    json_body:
+      matchId: "${vars.target_match_id}"
+      tag: "[AUTO-QA]"
+    extract:
+      favorite_record_id: "data.id"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "M5 收藏写入契约"
+      - kind: json_path_eq
+        path: code
+        expected: 0
+        oracle_ref: "收藏成功业务码"
+
+  - id: L1-FAV-02
+    depends_on: [L1-FAV-01]
+    title: 查询收藏列表验证持久化生效
+    kind: http
+    platform: api
+    risk_level: L0
+    auth_profile: user_test
+    url: "${env.api_url}/camel-service/ee/sports_live/favorites/list"
+    method: GET
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "M5 收藏列表查询"
+      - kind: text_contains
+        expected: "${vars.target_match_id}"
+        oracle_ref: "新收藏记录已持久化"
+
+teardown_steps:
+  - id: L1-FAV-CLEANUP
+    restore:
+      mutation: L1-FAV-01
+      key: target_match_id
+      url: "${env.api_url}/camel-service/ee/sports_live/favorites/list"
+    title: 取消收藏回滚并恢复账号初始态
+    kind: http
+    platform: api
+    risk_level: L1
+    auth_profile: user_test
+    url: "${env.api_url}/camel-service/ee/sports_live/favorites/cancel"
+    method: POST
+    json_body:
+      matchId: "${vars.target_match_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "回滚必须成功"
+      - kind: json_path_eq
+        path: code
+        expected: 0
+        oracle_ref: "回滚业务码为 0"

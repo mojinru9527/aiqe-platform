@@ -1,0 +1,109 @@
+slug: demo-webapp
+display_name: Demo Multi-End Web Platform（用户端 + 运营后台）
+description: >
+  DemoWebApp 国际版体育直播与比分平台（9 个活跃 Web 站点、9 语种、16 域 66 个运营后台菜单、微服务 API 网关）。
+  所有用例、巡检矩阵与业务规则全部声明式配置在本 Pack 中，无需硬编码后端 Python 服务。
+platforms:
+  - api
+  - web
+  - admin
+
+environments:
+  test:
+    is_production: false
+    web_url: https://app.example.test
+    api_url: https://api.example.test
+    admin_url: https://admin.example.test
+    swagger_url: https://gateway.example.test/camel-service/v3/api-docs
+    extra_urls:
+      g2_score: https://score.example.test
+      g3_tv: https://app.example.test
+      g4_camel2: https://mirror2.example.test
+      g5_goals365: https://feed.example.test
+      to_camel3: https://mirror3.example.test
+      g6_camello: https://es.example.test
+      bball1: https://bball.example.test
+      score_id: https://id.example.test
+      camel_is: https://is.example.test
+  prod_readonly:
+    is_production: true
+    web_url: https://www.example.com
+    api_url: https://api.example.com
+    admin_url: ""
+
+target_boundary:
+  allowed_origins:
+    - https://app.example.test
+    - https://score.example.test
+    - https://mirror2.example.test
+    - https://feed.example.test
+    - https://mirror3.example.test
+    - https://es.example.test
+    - https://bball.example.test
+    - https://id.example.test
+    - https://is.example.test
+    - https://api.example.test
+    - https://admin.example.test
+  prod_origins:
+    - https://www.example.com
+    - https://mirror3.example.com
+    - https://mirror2.example.com
+    - https://score.example.com
+    - https://feed.example.com
+    - https://es.example.com
+    - https://bball.example.com
+    - https://id.example.com
+    - https://is.example.com
+    - https://api.example.com
+    - https://www.example.com
+  denied_paths:
+    - /pay
+    - /payment
+    - /recharge
+    - /withdraw
+    - /refund
+    - /transfer
+    - /delete
+    - /drop
+    - /news/save
+    - /news/audit
+    - /save
+    - /audit
+  # 仅允许进入这些无参数的只读菜单页。写入、审核、交易等操作路径仍受 denied_paths 限制。
+  admin_read_menu_paths:
+    - /activity/recharge-bonus
+    - /finance/recharge-orders
+    - /finance/recharge-channels
+    - /finance/withdrawals
+  # Tips 匿名页面按 Test5 article-controller 契约只读活动状态，不进入退款流程。
+  public_article_state: true
+  allowed_read_post_paths:
+    - /account-service/login/anonymous/web
+    - /account-service/ee/ads/activity/get
+    - /konfi-service/web/getDataById
+    - /camel-service/ee/news/list_visible
+    - /camel-service/ee/sports_live/list_favorite_team
+    - /camel-service/ee/sports_live/list_favorite_competition
+    - /camel-service/ee/search/query
+    - /camel-service/ee/search/hot
+    - /camel-service/ee/search/recommend
+    - /camel-service/ee/sports_live/news/list_visible
+    - /camel-service/ee/sports_live/search/query
+    - /camel-service/ee/sports_live/search/hot
+    - /camel-service/ee/sports_live/search/recommend
+    - /camel-service/ee/sports_live/player/stat
+    - /ee/sports_live/News/query
+  max_response_bytes: 4194304
+  default_headers:
+    node: camel
+    AppVersion: "20.0.0.0"
+    Device: WEB
+    region: XM
+    Accept-Language: en
+
+risk_policy:
+  l0_auto_run: true
+  l1_require_template_approval: true
+  l1_require_teardown: true
+  l2_require_human_confirm: true
+  forbid_prod_writes: true

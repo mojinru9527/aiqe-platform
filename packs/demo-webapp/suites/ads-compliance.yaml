@@ -1,0 +1,52 @@
+suite_id: ads-compliance
+name: 广告素材可达性、Popunder 合规与 UI 遮挡巡检（L0）
+description: >
+  专项检测 DemoWebApp 探索报告发现的高风险广告问题：
+  1) /account-service/ee/ads/activity/get 素材 URL 可达性（防 404 死链）；
+  2) 博彩/成人 popunder 恶意域名拦截校验；
+  3) https://undefined/ 异常加密 iframe 校验；
+  4) 广告层是否遮挡 REGISTER / 搜索框等核心交互按钮（elementFromPoint 实测 + 截图留证）。
+category: ads
+risk_level: L0
+environment: test
+tags:
+  - patrol
+  - ads
+  - compliance
+  - visual
+
+steps:
+  - id: ADS-COMPLIANCE-PATROL
+    title: 广告位接口素材、博彩弹窗域与核心按钮遮挡巡检
+    kind: ads_compliance
+    platform: web
+    risk_level: L0
+    timeout_seconds: 30
+    viewport:
+      width: 1440
+      height: 900
+    oracle_ref: "camel1tv-线上站点探索报告 5.2.3 广告系统专项测试与已发现高风险问题 #1/#2/#6/#7"
+    patrol_config:
+      ads_api_url: "${env.api_url}/account-service/ee/ads/activity/get"
+      ads_api_method: POST
+      ads_api_body:
+        displayPlatform: PC
+        sportType: football
+        displayPage: INDEX
+      ads_device_header: deviceId
+      ads_asset_origins:
+        - https://cdn.example.com
+      check_asset_urls: true
+      page_urls:
+        - "${env.web_url}/"
+      forbidden_domains:
+        - "bc.game"
+        - "bestfungamestoday.com"
+        - "andallthemise.org"
+        - "eflewandatnig.org"
+        - "ukankingwithea.com"
+        - "moonlighthathel.org"
+      critical_selectors:
+        - "button"
+        - "input[type='search']"
+        - "header a"

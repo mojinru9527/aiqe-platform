@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env.local
+*.log
+.DS_Store
+vite.config.js
+vite.config.d.ts
+tsconfig.node.tsbuildinfo
+.playwright-cli/
+.lighthouseci/
+audit.json

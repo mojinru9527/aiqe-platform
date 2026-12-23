@@ -1,0 +1,16 @@
+suite_id: chat-recall-reconnect
+name: 聊天室撤回后重连与切流
+description: Web 和原生 App 的用户与弹幕隔离。分别只读核对各自房管的全局撤回事件、同房两名观众与异房对照，缺少事件或观察端时保留阻塞。
+category: cross_end
+risk_level: L0
+environment: test
+tags: [cross-end, chat, read-only, requires-event]
+steps:
+  - id: CHAT
+    title: 核对撤回、历史、重连、切流与其他房间
+    kind: cross_end_check
+    platform: cross_end
+    oracle_ref: "CT-CHAT-RECALL · 全局撤回不复现"
+    patrol_config:
+      verification: chat_recall
+      entity_type: room_message

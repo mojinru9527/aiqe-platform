@@ -1,0 +1,38 @@
+slug: demo-mobile-app
+display_name: Demo Mobile & Mini-Program Pack (Multi-Business Example)
+description: >
+  Secondary public sample pack demonstrating zero-code multi-business onboarding
+  (API + Admin + Mobile/Mini-Program) using purely declarative YAML configuration.
+platforms:
+  - api
+  - admin
+  - mobile_h5
+
+environments:
+  test:
+    is_production: false
+    web_url: https://mobile-test.example.test
+    api_url: https://mobile-api.example.test
+    admin_url: https://mobile-admin.example.test
+
+target_boundary:
+  allowed_origins:
+    - https://mobile-test.example.test
+    - https://mobile-api.example.test
+    - https://mobile-admin.example.test
+  prod_origins:
+    - https://mobile-api.example.com
+  denied_paths:
+    - /pay
+    - /refund
+    - /delete
+  allowed_read_post_paths:
+    - /client/search
+  max_response_bytes: 2097152
+
+risk_policy:
+  l0_auto_run: true
+  l1_require_template_approval: true
+  l1_require_teardown: true
+  l2_require_human_confirm: true
+  forbid_prod_writes: true

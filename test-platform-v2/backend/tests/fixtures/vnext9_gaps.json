@@ -1,0 +1,217 @@
+{
+  "RBA-07": [
+    "P1",
+    "开关状态与当前页签吻合，拒绝可恢复，不妨碍收发；何种事件提醒、是否跨页去重需确认",
+    "Web CAPABILITY_GAP"
+  ],
+  "RBA-08": [
+    "P0",
+    "旧身份的后续提示不得向新身份泄露私聊、会员资料或草稿，记录系统通知与页签状态",
+    "Web CAPABILITY_GAP"
+  ],
+  "ACC-14": [
+    "P0",
+    "本人操作有明确目标与后果。是否允许自操作按产品口径；不能误改其他管理员，成功后旧会话失效",
+    "Web CAPABILITY_GAP"
+  ],
+  "PWD-03": [
+    "P1",
+    "错误指向正确字段，未确认不改密，纠错后可继续，页面不泄露明文",
+    "Web CAPABILITY_GAP"
+  ],
+  "VIS-02": [
+    "P1",
+    "行与匹配的访客一致，不串上一人的身份和来源。购买意向按已确认条件核对，缺失不编造",
+    "Web CAPABILITY_GAP"
+  ],
+  "INB-05": [
+    "P1",
+    "登录态按 CamelLive 身份展示，不因无 VIP 降为匿名；未人工核实不得自动成交。标题是否显示会员待确认",
+    "Web CAPABILITY_GAP"
+  ],
+  "INB-07": [
+    "P0",
+    "B 看不到 A 的正文、草稿、未读、头像或摘要；甲只在 A 的原会话看见该回复",
+    "Web CAPABILITY_GAP；Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "INB-08": [
+    "P1",
+    "翻译结果挂原消息，原文可取，内部译文不显示给无关访客。发送前明确访客实际接收内容",
+    "Web CAPABILITY_GAP"
+  ],
+  "SET-14": [
+    "P1",
+    "已发布配置不变，草稿不写到其他语言。切换是否保留或提示需确认",
+    "Web CAPABILITY_GAP"
+  ],
+  "NTF-02": [
+    "P0",
+    "重新校验身份与当前处理权。不能凭旧通知直接向已转走会话发送或暴露给换号人员",
+    "Web CAPABILITY_GAP"
+  ],
+  "NTF-03": [
+    "P1",
+    "同账号多标签不虚增独立坐席。记录离线判定延时，重登不重复分配，团队总数分母另核",
+    "Web CAPABILITY_GAP"
+  ],
+  "CHAT-03": [
+    "P1",
+    "搜索命中、页签计数、未筛选团队数各有明确范围。清空回到全量，不能把筛选计数直接当团队容量",
+    "Web CAPABILITY_GAP"
+  ],
+  "CHAT-05": [
+    "P1",
+    "新轮不覆盖旧轮，查看历史不影响乙处理权；仅对具有权限的原记录显示登记入口",
+    "Web CAPABILITY_GAP"
+  ],
+  "SEAT-15": [
+    "P0",
+    "若指向同一会话仅一个处理人，X、Y 可追溯；同会员多会话策略待确认。按实际会话标识对账，不能按设备数猜测",
+    "Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "SEAT-17": [
+    "P0",
+    "未确认消息独立标注，已确认消息可恢复，禁止将两人留言串入另一会话。按确认的回队方式收敛，旧页无处理权",
+    "Web CAPABILITY_GAP"
+  ],
+  "HOST-01": [
+    "P0",
+    "返回后没有重复入口或重复排队。控制条可用，原咨询可恢复，工作台不把旧问题改归新比赛",
+    "Web CAPABILITY_GAP"
+  ],
+  "HOST-02": [
+    "P0",
+    "页面给出可恢复反馈，直播与直播间消息持续，恢复后仅一条客服连接，无重复留言",
+    "Web CAPABILITY_GAP"
+  ],
+  "LINK-01": [
+    "P0",
+    "开启仅出现指定入口，隐藏及无配置时不展示误入口",
+    "Web CAPABILITY_GAP"
+  ],
+  "LINK-02": [
+    "P0",
+    "点击前客服连接数为 0。点击后单页仅一条有效的独立客服连接，连点不叠加，收起重开不打断原直播 IM",
+    "Web CAPABILITY_GAP"
+  ],
+  "HOST-03": [
+    "P0",
+    "B 看不到 A 的正文、摘要、未读或草稿，旧页先校验身份再可用",
+    "Web CAPABILITY_GAP；Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "HOST-04": [
+    "P0",
+    "按已批准策略延续或清晰分开。不得重复入队、错误合并或跨账号泄露",
+    "Web CAPABILITY_GAP"
+  ],
+  "LINK-03": [
+    "P0",
+    "无需注册，按约定匿名身份恢复本人记录，不混入登录账号数据",
+    "Web CAPABILITY_GAP"
+  ],
+  "LINK-04": [
+    "P0",
+    "用户映射正确，收发只进本人会话，直播消息不中断",
+    "Web CAPABILITY_GAP"
+  ],
+  "LINK-05": [
+    "P0",
+    "按已确认的迁移规则处理原咨询，后一个账号不得看到前一账号私有消息",
+    "Web CAPABILITY_GAP"
+  ],
+  "HOST-06": [
+    "P0",
+    "重开可看到两条且无重复，未读按约定同步。若断开重拉也能补齐，未点击前不预连",
+    "Web CAPABILITY_GAP"
+  ],
+  "LINK-06": [
+    "P1",
+    "直播主页面仍可用，入口遵循回退或隐藏规则，恢复后无重复入口",
+    "Web CAPABILITY_GAP"
+  ],
+  "NEXT-05": [
+    "P1",
+    "选词不误发，输入和发送不被遮挡，恢复可继续对话",
+    "Web CAPABILITY_GAP"
+  ],
+  "UX-02": [
+    "P1",
+    "无需手动找状态区即可发现关键变化，错误与输入区关联，原输入焦点不丢失",
+    "Web CAPABILITY_GAP"
+  ],
+  "MC-01": [
+    "P1",
+    "匿名可咨询，无二次登录",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-02": [
+    "P0",
+    "顺序经过自动问答、等待和人工，留言和首条回复不丢",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-03": [
+    "P0",
+    "仅一条已接入会话，原坐席保留",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-04": [
+    "P0",
+    "双方收发各一次，不重复接入",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-07": [
+    "P0",
+    "退出后重开不展示原会员私聊",
+    "Web CAPABILITY_GAP；Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "MC-08": [
+    "P0",
+    "B 只见本人消息，不含 A 正文、摘要、未读和草稿",
+    "Web CAPABILITY_GAP；Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "MC-10": [
+    "P0",
+    "5 条旧记录、离线回复和新访客消息合计 7 条，原人继续接待",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-11": [
+    "P0",
+    "登录 A 的移动端与工作台各收一次，B 不见",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-13": [
+    "P1",
+    "能按两条自测记录定位，当前状态和归属一致",
+    "Web CAPABILITY_GAP"
+  ],
+  "MC-15": [
+    "P0",
+    "区分待发送与已确认，恢复只落一条",
+    "Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "MC-18": [
+    "P0",
+    "取票失败不回显旧账号，可重试且不叠加会话",
+    "Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "MC-19": [
+    "P0",
+    "PC、另一终端和坐席按服务端顺序各一份",
+    "iOS CAPABILITY_GAP"
+  ],
+  "MC-25": [
+    "P0",
+    "返回和重开均不泄露历史、草稿和摘要",
+    "Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ],
+  "TR-13": [
+    "P0",
+    "来信与 G 含义一致。用户只收一条巴西葡萄牙语回复，语义对照 I。换网络未解决。换直播源而非再换网络。留意 celular、tela 等用词。不泄露内部中译。",
+    "Web CAPABILITY_GAP"
+  ],
+  "TR-25": [
+    "P0",
+    "设备二保留孟加拉语实收一次，时间含义不变。界面切换不改原信，归档可核实际发送内容，内部中译不向用户展示。",
+    "Web NEEDS_REVIEW；Android CAPABILITY_GAP；iOS CAPABILITY_GAP"
+  ]
+}

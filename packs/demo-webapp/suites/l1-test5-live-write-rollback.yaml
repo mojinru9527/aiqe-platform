@@ -1,0 +1,234 @@
+suite_id: l1-test5-live-write-rollback
+name: L1 Test5 实网受控写操作与自动回滚闭环（球队/联赛收藏持久化+反馈边界）
+description: >
+  使用独立 Test5 C 端专用测试账号（账号池互斥租约）在实网 Test5 上执行完整 L1 写后回滚闭环：
+  真实登录 → 动态选取热门球队与联赛 → 写入收藏并验证列表持久化 → 验证意见反馈边界拒绝 →
+  先确认目标尚未收藏。仅对本轮已改变的对象执行补偿，回读同一列表核对状态并验证登出。
+category: regression
+risk_level: L1
+environment: test
+tags:
+  - l1
+  - live-test5
+  - controlled-write
+  - favorites
+  - feedback
+  - rollback
+
+steps:
+  - id: L1-LIVE-TEAM-PICK
+    title: 动态获取本轮 Test5 热门球队 ID
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/hot_team"
+    method: GET
+    extract:
+      live_team_id: "data[0].id"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "热门球队只读接口"
+      - kind: json_path_exists
+        path: data[0].id
+        oracle_ref: "存在可用球队实体"
+
+  - id: L1-LIVE-TEAM-FAV-ADD
+    depends_on: [L1-LIVE-TEAM-PICK]
+    title: 受控写入：收藏球队并校验状态为 Favorited
+    kind: http
+    platform: api
+    risk_level: L1
+    url: "${env.api_url}/camel-service/ee/sports_live/favorite"
+    method: POST
+    auth_profile: user_test5_live
+    params:
+      objType: "Team"
+      objId: "${vars.live_team_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "camel-service 收藏写契约"
+      - kind: json_path_eq
+        path: data.currentStatus
+        expected: "Favorited"
+        oracle_ref: "写入后状态必须为 Favorited"
+
+  - id: L1-LIVE-TEAM-FAV-VERIFY
+    depends_on: [L1-LIVE-TEAM-FAV-ADD]
+    title: 查询收藏球队列表验证持久化生效
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/list_favorite_team"
+    method: POST
+    auth_profile: user_test5_live
+    params:
+      page: "1"
+      size: "20"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "收藏球队列表查询"
+      - kind: text_contains
+        expected: "${vars.live_team_id}"
+        oracle_ref: "新收藏球队已持久化在列表内"
+
+  - id: L1-LIVE-COMP-PICK
+    title: 动态获取本轮 Test5 热门联赛 ID
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/list_competition"
+    method: GET
+    extract:
+      live_comp_id: "data.records[0].id"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "公开联赛只读接口"
+      - kind: json_path_exists
+        path: data.records[0].id
+        oracle_ref: "存在可用联赛实体"
+
+  - id: L1-LIVE-COMP-FAV-ADD
+    depends_on: [L1-LIVE-COMP-PICK]
+    title: 受控写入：收藏联赛并校验状态为 Favorited
+    kind: http
+    platform: api
+    risk_level: L1
+    url: "${env.api_url}/camel-service/ee/sports_live/favorite"
+    method: POST
+    auth_profile: user_test5_live
+    params:
+      objType: "Competition"
+      objId: "${vars.live_comp_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "联赛收藏写契约"
+      - kind: json_path_eq
+        path: data.currentStatus
+        expected: "Favorited"
+        oracle_ref: "写入后状态必须为 Favorited"
+
+  - id: L1-LIVE-COMP-FAV-VERIFY
+    depends_on: [L1-LIVE-COMP-FAV-ADD]
+    title: 查询收藏联赛列表验证持久化生效
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/list_favorite_competition"
+    method: POST
+    auth_profile: user_test5_live
+    params:
+      page: "1"
+      size: "20"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "收藏联赛列表查询"
+      - kind: text_contains
+        expected: "${vars.live_comp_id}"
+        oracle_ref: "新收藏联赛已持久化在列表内"
+
+  - id: L1-LIVE-FB-EMPTY
+    expect_rejection: true
+    title: 意见反馈 0 字空内容边界拒绝校验（零脏数据写入）
+    kind: http
+    platform: api
+    risk_level: L1
+    url: "${env.api_url}/account-service/ee/feedback/commit"
+    method: POST
+    auth_profile: user_test5_live
+    json_body:
+      type: 6
+      content: ""
+    assertions:
+      - kind: status_in
+        expected: [200, 400, 422]
+        oracle_ref: "M9 意见反馈 0 字边界"
+      - kind: json_path_eq
+        path: status
+        expected: 400
+        oracle_ref: "空反馈必须被业务拒绝(status=400)"
+
+  - id: L1-LIVE-FB-BAD-TYPE
+    expect_rejection: true
+    title: 意见反馈非法分类(type=99)边界拒绝校验
+    kind: http
+    platform: api
+    risk_level: L1
+    url: "${env.api_url}/account-service/ee/feedback/commit"
+    method: POST
+    auth_profile: user_test5_live
+    json_body:
+      type: 99
+      content: "[AUTO-QA] boundary check"
+    assertions:
+      - kind: status_in
+        expected: [200, 400, 422]
+        oracle_ref: "M9 意见反馈分类越界"
+      - kind: json_path_eq
+        path: status
+        expected: 400
+        oracle_ref: "非法 type 必须被业务拒绝(status=400)"
+
+teardown_steps:
+  - id: L1-LIVE-TEAM-ROLLBACK
+    restore:
+      mutation: L1-LIVE-TEAM-FAV-ADD
+      key: live_team_id
+      url: "${env.api_url}/camel-service/ee/sports_live/list_favorite_team"
+      method: POST
+      params: {page: "1", size: "100"}
+      path: data.records
+      total_path: data.total
+      id_path: id
+    title: finally 自动回滚：取消球队收藏恢复账号初始态
+    kind: http
+    platform: api
+    risk_level: L1
+    url: "${env.api_url}/camel-service/ee/sports_live/favorite"
+    method: POST
+    auth_profile: user_test5_live
+    params:
+      objType: "Team"
+      objId: "${vars.live_team_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "球队收藏回滚必须成功"
+      - kind: json_path_eq
+        path: data.currentStatus
+        expected: "NotFavorited"
+        oracle_ref: "回滚后状态必须恢复 NotFavorited"
+
+  - id: L1-LIVE-COMP-ROLLBACK
+    restore:
+      mutation: L1-LIVE-COMP-FAV-ADD
+      key: live_comp_id
+      url: "${env.api_url}/camel-service/ee/sports_live/list_favorite_competition"
+      method: POST
+      params: {page: "1", size: "100"}
+      path: data.records
+      total_path: data.total
+      id_path: id
+    title: finally 自动回滚：取消联赛收藏恢复账号初始态
+    kind: http
+    platform: api
+    risk_level: L1
+    url: "${env.api_url}/camel-service/ee/sports_live/favorite"
+    method: POST
+    auth_profile: user_test5_live
+    params:
+      objType: "Competition"
+      objId: "${vars.live_comp_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "联赛收藏回滚必须成功"
+      - kind: json_path_eq
+        path: data.currentStatus
+        expected: "NotFavorited"
+        oracle_ref: "回滚后状态必须恢复 NotFavorited"

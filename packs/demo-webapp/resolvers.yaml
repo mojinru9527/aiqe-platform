@@ -1,0 +1,28 @@
+resolvers:
+  live_football_match:
+    kind: http_list_pick
+    url: "${env.api_url}/camel-service/ee/sports_live/home_match"
+    method: GET
+    items_path: data.living_group
+    nested_list_key: match
+    date_param: day
+    date_format: "%Y%m%d"
+    timezone: Asia/Shanghai
+    midnight_fallback_days: 1
+    filters:
+      status_id:
+        in: [2, 3, 4, 5, 6, 7]
+    bind_fields:
+      match_id: id
+      home_team: home_team.name
+      away_team: away_team.name
+      match_status_id: status_id
+
+  public_competition:
+    kind: http_list_pick
+    url: "${env.api_url}/camel-service/ee/sports_live/list_competition"
+    method: GET
+    items_path: data.records
+    bind_fields:
+      competition_id: id
+      competition_name: name

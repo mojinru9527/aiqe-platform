@@ -1,0 +1,102 @@
+[
+  [
+    "Test5 客服转人工，坐席退出后其他标签不能再显示原消息。",
+    true,
+    "AUTH-09"
+  ],
+  [
+    "坐席退出，多标签。Test5 客服转人工",
+    true,
+    "AUTH-09"
+  ],
+  [
+    "Test5 客服转人工，复测 AUTH-09。",
+    true,
+    "AUTH-09"
+  ],
+  [
+    "Test5 客服默认人工接待。",
+    false,
+    "CARE-RULE"
+  ],
+  [
+    "默认排队，Test5 客服。",
+    false,
+    "CARE-RULE"
+  ],
+  [
+    "Test5 客服转人工，Android 和 iOS 双向 IM 消息。",
+    true,
+    "CARE-E2E"
+  ],
+  [
+    "Test5 客服转人工，Android 双向 IM 消息。",
+    true,
+    "CARE-E2E"
+  ],
+  [
+    "Test5 客服转人工，Android、iOS 访客端，双向 IM 消息。",
+    true,
+    "CARE-E2E"
+  ],
+  [
+    "在 Test5 完整验收客服系统，暂缓转人工。",
+    false,
+    "CARE-PERM"
+  ],
+  [
+    "在 Test4 完整验收客服系统，验证转人工。",
+    false,
+    "CARE-ENV"
+  ],
+  [
+    "在 Test5 完整验收客服系统，只浏览转人工入口。",
+    false,
+    "CARE-PERM"
+  ],
+  [
+    "Test5 独立客服访客端默认机器人。",
+    false,
+    "CARE-UI"
+  ],
+  [
+    "只读检查客服转人工入口，不发送消息。",
+    false,
+    "CARE-PERM"
+  ],
+  [
+    "请检查客服系统是否已接入 Test5，暂缓转人工。",
+    false,
+    "CARE-PERM"
+  ],
+  [
+    "会员关联，客服转人工，核对换号后历史",
+    true,
+    "MEM-07"
+  ],
+  [
+    "核验客服历史合并，禁止写入",
+    false,
+    "MEM-05"
+  ],
+  [
+    "Test5 客服转人工，双向消息不得重复。",
+    true,
+    "MSG-06"
+  ],
+  [
+    "验证客服主站接入、Konfi 悬浮窗。",
+    false,
+    "LINK-01"
+  ],
+  [
+    "客服转人工先在预发布测试",
+    false,
+    "CARE-ENV"
+  ],
+  [
+    "客服测试，转人工，Web 复测 DESK-05",
+    true,
+    "DESK-05"
+  ]
+]

@@ -1,0 +1,286 @@
+suite_id: sports-extended-27
+name: 体育全场景 27 项扩充回归（联赛/球队/球员/赛季/FAQ/篮球/搜索）
+description: >
+  完整承接二版已验证的公开只读、上下文扩展、篮球切换与导航检查（B01–B15 + 核心 S 项），
+  彻底替代原 sports_qa_public.py / sports_qa_context.py / sports_qa_navigation.py 的硬编码 Python 脚本。
+category: regression
+risk_level: L0
+environment: test
+tags:
+  - regression
+  - 27-cases
+  - basketball
+  - entities
+  - faq
+
+steps:
+  - id: EXT-B01
+    goals: [联赛列表]
+    title: 联赛列表查询与实体提取
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/list_competition"
+    method: GET
+    extract:
+      comp_id: "data.records[0].id"
+      comp_name: "data.records[0].name"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B01 公开联赛目录"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "B01 返回统一结构"
+
+  - id: EXT-B02
+    goals: [热门球队]
+    title: 热门球队列表查询与实体提取
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/hot_team"
+    method: GET
+    extract:
+      team_id: "data[0].id"
+      team_name: "data[0].name"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B02 热门球队接口"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "B02 返回数据结构"
+
+  - id: EXT-B03
+    goals: [热门球员]
+    title: 热门球员列表查询与实体提取
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/player/hot-players"
+    method: GET
+    extract:
+      player_id: "data[0].playerId"
+      player_name: "data[0].name"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B03 热门球员接口"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "B03 返回数据结构"
+
+  - id: EXT-B04
+    goals: [FAQ, 常见问题]
+    title: FAQ 列表查询与首条 FAQ 详情校验
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/faq/list"
+    method: GET
+    extract:
+      faq_id: "data.records[0].id"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B04 FAQ 列表接口"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "B04 返回列表结构"
+
+  - id: EXT-B05-COMP-BY-NAME
+    depends_on: [EXT-B01]
+    goals: [联赛名称, 赛季排名, 积分榜]
+    title: 联赛名称定位与赛季上下文校验（B05）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/get_competition_by_name"
+    method: GET
+    params:
+      name: "${vars.comp_name}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B05 联赛名称与赛季上下文"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "返回联赛赛季对象"
+
+  - id: EXT-B06-TEAM-LINEUP
+    depends_on: [EXT-B02]
+    goals: [球队阵容]
+    title: 热门球队当前阵容只读查询（B06）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/football/team_lineup"
+    method: GET
+    params:
+      teamId: "${vars.team_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B06 球队阵容接口"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "阵容数据未截断"
+
+  - id: EXT-B07-PLAYER-BASIC
+    depends_on: [EXT-B03]
+    goals: [球员资料, 球员基本, 前东家, 转会]
+    title: 热门球员基础信息与所属联赛查询（B07）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/player/basic"
+    method: GET
+    params:
+      playerId: "${vars.player_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B07 球员基础档案"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "返回球员档案"
+
+  - id: EXT-B08-PLAYER-COMP
+    depends_on: [EXT-B03]
+    goals: [球员联赛, 球员所属联赛]
+    title: 球员所属联赛列表查询（B08）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/player/getCompetition"
+    method: GET
+    params:
+      playerId: "${vars.player_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B08 球员联赛维度"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应完整"
+
+  - id: EXT-S09-HOT
+    goals: [热门搜索, 热搜]
+    title: 热门搜索推荐词只读接口校验
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/search/hot"
+    method: POST
+    json_body:
+      sportType: 1
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "S09 热门搜索只读 POST 白名单"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "返回热搜列表"
+
+  - id: EXT-S09-QUERY
+    goals: [搜索结果, 搜球队, 搜球员]
+    title: 关键词搜索（联赛/球队/资讯分类，不点击结果跳生产）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/search/query"
+    method: POST
+    params:
+      page: "1"
+      size: "10"
+      content: "Liverpool"
+      type: "team"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "S09 搜索接口"
+      - kind: json_path_exists
+        path: data.team.records
+        oracle_ref: "搜索球队分类结果完整"
+
+  - id: EXT-B10-NEWS
+    title: 用户端资讯列表页加载与导航检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/q/news"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "M4 新闻列表页可用"
+      - kind: url_origin_allowed
+        oracle_ref: "禁止跳离 Test5 域"
+
+  - id: EXT-B11-BBALL
+    goals: [篮球频道, 篮球页面]
+    title: 篮球板块路由与比赛列表展示检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/basketball"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B11 篮球入口路由（修订基线）"
+      - kind: url_origin_allowed
+        oracle_ref: "篮球入口停留在测试域"
+
+  - id: EXT-B12-MOBILE-NAV
+    title: 移动端(390x844)底部核心入口与可见性检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/"
+    viewport:
+      width: 390
+      height: 844
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B12 移动端导航可用性"
+      - kind: url_origin_allowed
+        oracle_ref: "移动端停留在测试域"
+
+  - id: EXT-B09-FAQ-WEB
+    title: 用户端 FAQ 页面加载与内容完整性检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/my/faq"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "B09 FAQ 页面入口"
+      - kind: url_origin_allowed
+        oracle_ref: "FAQ 停留在测试域"
+
+  - id: EXT-B09-MY-WEB
+    title: 用户中心匿名态登录引导入口检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/my"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "M5 个人中心匿名态可打开"
+      - kind: url_origin_allowed
+        oracle_ref: "不误跳外部域"

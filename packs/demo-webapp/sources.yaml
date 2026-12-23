@@ -1,0 +1,73 @@
+openapi_files:
+  - "../../tests/api-testing/specs/cameltv-openapi.yaml"
+swagger_urls:
+  - "https://gateway.example.test/camel-service/v3/api-docs"
+lanhu_project: "Demo Multi-End Web Platform（用户端 14.1.0 / 运营后台 8.2.0）"
+knowledge_docs:
+  - "knowledge/01_architecture_and_mirrors.md"
+  - "knowledge/02_sports_core_and_routes.md"
+  - "knowledge/03_ugc_live_ads_and_user_flows.md"
+  - "knowledge/04_admin_console_17_domains_69_menus.md"
+  - "../../doc/camel1tv-线上站点探索报告与测试方案.md"
+  - "../../doc/测试平台全功能验收文档-环境链接与账号汇总.md"
+business_rules:
+  - id: CT-NEWS
+    title: 内容管理 → 资讯列表 · 球类与上线网站
+    aliases: [资讯列表, 上线网站, 主站资讯, 英文稿, 新闻标题, 稿件, news_id, sportType, list_visible, CT-NEWS]
+    detail: 已上线的资讯只有在 sportType 与当前足球/篮球栏目相同，且「上线网站」nodes 完整包含目标站点映射的 node 时才应在前台显示。先查后台，按 news_id 逐端核对。主站与 bball1 可同时勾选，不按域名猜 node，不把未勾选站点的缺稿当作同步失败。
+  - id: CT-CHAT-RECALL
+    title: 聊天室撤回重连与跨房间对照
+    aliases: [聊天室撤回, 撤回消息, 重新进房, 聊天撤回, 全局撤回, 撤回, 撤掉, global_recall]
+    detail: Web（PC、H5、手机浏览器）与原生 App 的用户和弹幕相互隔离。每一侧独立确认房管、发言账号、房间、消息和全局撤回事件。每次发言前在对应的体育直播禁言管理精查登录用户 ID，经授权仅移除该用户记录并复查。分别核对两名独立观众的实时、历史、重连和切流结果，另查同一侧不同房间的消息。个人屏蔽不能证明全局撤回。
+  - id: CT-ADS-HALF
+    title: 中场广告关闭后的多设备恢复
+    aliases: [中场广告, 半场广告, 中场短片, 半场短片, 广告关闭, halftime, close_halftime]
+    detail: 同场、同阶段、同广告位与活动版本，核对每台设备最后广告画面、直播首帧、播放时钟和回前台画面。区分活动下发、运营主动关闭、计时到期及活动停用。接口成功或音频恢复不能证明画面恢复。
+  - id: CT-SYNC
+    title: 同一对象的多端观察
+    aliases: [多端核验, 跨端, 两台设备, 多设备, 另一台, 两部手机]
+    detail: 关联同一事件、对象和观察窗口，分别留存每一端的证据。缺端、复用同一设备或服务版本未确认时保留待复核项。
+  - id: CT-NEWS-RELATED
+    title: 资讯关联信息需要另行核对
+    aliases: [关联球队, 关联标签, 关联球员, 关联联赛, 关联比赛]
+    detail: 资讯关联项与球类和上线网站分开核对。按同一语言与记录核对关联实体和前端标签，不能由可见性推断关联项正确。
+  - id: CT-TRACE
+    title: 同对象日志核对
+    aliases: [服务日志, 查日志, 日志对账, traceId, trace_id, 消费记录]
+    detail: 在授权环境按服务、traceId、对象标识和事件窗口读取消费汇总，不能用相邻时间或总量代替因果证据。
+  - id: RULE-LIVE-MATCH-GROUPS
+    title: 首页赛事分组与进行中状态机
+    detail: /camel-service/ee/sports_live/home_match 与 /basketball-service/ee/sports_live/home_match 均返回 living_group(进行中) 与 hot_group(热门联赛)；status_id 在 2~7 表示进行中。
+  - id: RULE-HOT-CROSSCHECK
+    title: 热门联赛与热门球队交叉核验口径
+    detail: 核验进行中比赛是否含热门联赛/热门球队时，需联查 home_match(living_group) + grouped_hot_competition + hot_team，按 competition.id 与主客队 team id/name 做真实交集比对。
+  - id: RULE-BASKETBALL-SERVICE
+    title: 篮球板块独立微服务路由
+    detail: 篮球赛事首页与列表走独立微服务前缀 /basketball-service/ee/sports_live/home_match（非 /camel-service/），数据结构与足球完全同构。
+  - id: RULE-MATCH-SLUG-ROUTE
+    title: 比赛详情页 SEO Slug 路由规范
+    detail: 用户端比赛详情页路由必须携带主客队 slug（/football/match-{home}-vs-{away}/{matchId} 或 /animation/{matchId}），直接访问裸 /football/match/{id} 会返回 404 属设计如此。
+  - id: RULE-LINEUP-EMPTY-NORMAL
+    title: 赛前未公布阵容返回 data=null 属正常空态
+    detail: football/match/lineup 与 team_stats/list 在部分中小联赛或赛前阶段返回 HTTP 200 且 data=null 属正常空态，不应误判为接口故障。
+  - id: RULE-ADS-POST-CONTRACT
+    title: 广告活动接口须用 POST 请求
+    detail: Test5 只读 POST /account-service/ee/ads/activity/get 需要 deviceId 头及平台、球类、页面范围，比赛页还需 matchId。业务 200 但无广告位或素材时阻塞，不证明广告合规或中场关停。
+  - id: RULE-ADMIN-TYPO-KNOWN
+    title: 运营后台已知 P3 菜单错别字
+    detail: 风控管理域下菜单名称「聊天文案百名单」存在错别字（应为「白名单」），路径 ee/account/ChatWhiteText/index 正常返回 HTTP 200。
+  - id: RULE-MULTI-MIRROR
+    title: 1套后端多镜像域名体系
+    detail: 9个活跃站点共用一套后端服务，通过请求头 node / X_NODE 区分站点投放。
+  - id: RULE-KNOWN-S09-SEARCH
+    title: 已知问题 S09 搜索比赛跳转
+    detail: Test5 移动端搜索结果部分链接指向生产 web.www.example.com，仅观察断言、不可点击跳转生产。
+  - id: RULE-ADS-COMPLIANCE
+    title: 广告合规与遮挡红线
+    detail: 严禁出现 BC.GAME 博彩弹窗、popunder 跳成人/博彩域、https://undefined/ 异常 iframe、以及广告层遮挡 REGISTER/搜索入口。
+  - id: RULE-ADMIN-MUTEX
+    title: 运营后台互斥账号纪律
+    detail: 测试后台账号具有会话互斥特性，请求必须携带 Referer=/main，且每次巡检结束后必须执行 finally 登出。
+  - id: RULE-MATCH-DATE
+    title: 赛事跨午夜业务日期容错
+    detail: 赛事列表接口按 YYYYMMDD 传参，上海时间午夜前后允许 ±1 天业务日期回退。

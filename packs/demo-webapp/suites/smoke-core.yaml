@@ -1,0 +1,154 @@
+suite_id: smoke-core
+name: 体育核心主链路冒烟（L0 自动运行）
+description: 动态选赛与详情标识核对、赛事列表/非法日期契约、足球资讯列表以及用户端桌面与移动首页健康检查。
+category: smoke
+risk_level: L0
+environment: test
+tags:
+  - p0
+  - smoke
+  - auto-l0
+  - api
+  - web
+
+steps:
+  - id: R01
+    title: 动态挑选本轮进行中足球赛事
+    kind: resolve
+    platform: api
+    risk_level: L0
+    resolver_name: live_football_match
+    oracle_ref: "Test5 赛事列表接口实时选赛规则（status 2-7 / 近4h开赛 / 跨午夜±1天）"
+
+  - id: S01
+    title: 赛事列表接口契约与非截断检查
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/home_match"
+    method: GET
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "camel-service OpenAPI home_match"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "4MiB 响应预算基线"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "camel-service 统一响应结构"
+
+  - id: S02
+    title: 非法赛事日期参数按业务契约拒绝
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/home_match"
+    method: GET
+    params:
+      day: "INVALID_DATE"
+    assertions:
+      - kind: status_in
+        expected: [200, 400, 422]
+        oracle_ref: "S03 负向参数校验规则"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应完整"
+
+  - id: S03
+    title: 公开足球资讯列表接口冒烟（不判定后台投放）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/news/list_visible"
+    method: POST
+    json_body:
+      page: 1
+      size: 10
+      queryList:
+        - {isOrNotRange: 0, key: language, type: String, value1: "0", value2: ""}
+        - {isOrNotRange: 0, key: sportType, type: String, value1: football, value2: ""}
+    extract:
+      api_news_record_id: "data.records[0].id"
+      api_news_id: "data.records[0].news_id"
+      api_news_title: "data.records[0].sport_live_news_title"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "S04 资讯公开可见接口"
+      - {kind: json_path_eq, path: status, expected: 200, oracle_ref: "CT-NEWS 公开查询业务码"}
+      - {kind: json_path_eq, path: "data.records[0].sportType", expected: football, oracle_ref: "CT-NEWS 足球栏目"}
+
+  - id: S04
+    title: 匿名会话与客户端通用配置接口
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/account-service/ee/client/general"
+    method: GET
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "account-service 客户端通用配置"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "返回 IP/region 配置对象"
+
+  - id: S05
+    title: 用户端首页桌面视口加载与基础健康检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "S06 首页主文档可用"
+      - kind: url_origin_allowed
+        oracle_ref: "禁止异常跳转生产或第三方域"
+      - kind: no_console_errors
+        oracle_ref: "页面零未捕获 Console Error"
+
+  - id: S06
+    title: 用户端首页移动视口(390x844)基础布局检查
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/"
+    viewport:
+      width: 390
+      height: 844
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "移动端视口主文档可用"
+      - kind: url_origin_allowed
+        oracle_ref: "移动端禁止异常跨域跳转"
+
+  - id: S07-DETAIL
+    title: 按动态选赛标识查询足球比赛详情
+    kind: http
+    platform: api
+    depends_on: [R01]
+    url: "${env.api_url}/camel-service/ee/sports_live/football/match/detail_live"
+    params: {matchId: "${vars.match_id}"}
+    extract: {detail_match_key: data.id}
+    assertions:
+      - {kind: status_in, expected: [200], oracle_ref: "S15 详情查询"}
+      - {kind: json_path_eq, path: status, expected: 200, oracle_ref: "S15 详情业务状态"}
+      - {kind: json_path_not_empty, path: data.id, oracle_ref: "S15 详情实体"}
+
+  - id: S07
+    title: API 与本轮选赛实体字段一致性检查
+    depends_on: [R01, S07-DETAIL]
+    kind: cross_end_check
+    platform: cross_end
+    risk_level: L0
+    patrol_config:
+      entity_type: football_match
+      field_mappings:
+        - {field: match_id, left: match_id, right: detail_match_key, normalize: exact}
+    oracle_ref: "S15 跨端同实体身份一致性"

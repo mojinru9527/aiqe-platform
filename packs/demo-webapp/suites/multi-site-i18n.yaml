@@ -1,0 +1,102 @@
+suite_id: multi-site-i18n
+name: 9 镜像站 × 9 语种批量矩阵巡检（L0）
+description: >
+  基于 2026-12-09 最新校准的 9 个活跃站点（www.example.com / score.example.com / mirror2.example.com / feed.example.com /
+  mirror3.example.com / es.example.com / bball.example.com / id.example.com / is.example.com）与 9 种语言（含阿拉伯语 RTL 布局），
+  自动巡检 HTTP 状态、SSR 内容、RTL 方向属性与 https://undefined/ 异常 iframe 缺陷。
+category: i18n
+risk_level: L0
+environment: test
+tags:
+  - patrol
+  - multi-site
+  - i18n
+  - rtl
+
+steps:
+  - id: MATRIX-9-SITES-9-LOCALES
+    title: 9 镜像站 × 多语种矩阵与 RTL/iframe 健康巡检
+    kind: matrix_patrol
+    platform: web
+    risk_level: L0
+    timeout_seconds: 25
+    oracle_ref: "测试平台全功能验收文档 1.2（2026-12-09校准 9活跃站点）+ 探索报告 M10 9语种"
+    patrol_config:
+      rtl_locales: ["ar"]
+      check_undefined_iframe: true
+      follow_locale_redirects: true
+      sites:
+        - node: camel
+          site_key: "camel(tv)"
+          news_path: /q/news
+          news_sports: [football, basketball]
+          test_url: "https://app.example.test"
+          prod_url: "https://www.example.com"
+          default_locale: "en"
+          locales: ["en", "ar", "es", "id", "pt-BR", "pt-PT", "tr", "bn", "hi"]
+        - node: camel1_g2
+          site_key: "camel1_g2(score)"
+          news_path: /q/news
+          news_sports: [football]
+          test_url: "https://score.example.test"
+          prod_url: "https://score.example.com"
+          default_locale: "id"
+          locales: ["id", "en", "ar"]
+        - node: camel2
+          site_key: "camel2(camel2)"
+          news_path: /q/news
+          news_sports: [football, basketball]
+          test_url: "https://mirror2.example.test"
+          prod_url: "https://mirror2.example.com"
+          default_locale: "id"
+          locales: ["id", "en", "es"]
+        - node: camel1_g5
+          site_key: "camel1_g5(goals365)"
+          news_path: /news
+          news_sports: [football]
+          test_url: "https://feed.example.test"
+          prod_url: "https://feed.example.com"
+          default_locale: "id"
+          locales: ["id", "en"]
+        - node: camel3
+          site_key: "camel3(to)"
+          news_path: /q/news
+          news_sports: [football]
+          test_url: "https://mirror3.example.test"
+          prod_url: "https://mirror3.example.com"
+          default_locale: "en"
+          locales: ["en", "ar", "es"]
+        - node: camel1_g6
+          site_key: "camel1_g6(camello)"
+          news_path: /es/lofubol/news
+          news_sports: [football]
+          news_locale: es
+          test_url: "https://es.example.test"
+          prod_url: "https://es.example.com"
+          default_locale: "es"
+          locales: ["es", "pt-BR", "en"]
+        - node: bball1
+          site_key: "bball.example.com"
+          news_path: /q/news
+          news_sports: [basketball]
+          test_url: "https://bball.example.test"
+          prod_url: "https://bball.example.com"
+          default_locale: "en"
+          locales: ["en", "es"]
+        - node: camel1_id
+          site_key: "camel1_id(id.example.com)"
+          news_path: /q/news
+          news_sports: [football]
+          news_locale: id
+          test_url: "https://id.example.test"
+          prod_url: "https://id.example.com"
+          default_locale: "id"
+          locales: ["id", "en"]
+        - node: camel
+          site_key: "camel.is"
+          news_path: /q/news
+          news_sports: [football, basketball]
+          test_url: "https://is.example.test"
+          prod_url: "https://is.example.com"
+          default_locale: "en"
+          locales: ["en", "ar"]

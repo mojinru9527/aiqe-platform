@@ -1,0 +1,103 @@
+suite_id: l1-admin-news-sync-rollback
+name: 模拟模板 · 资讯创建、按 ID 核对和下架回读
+description: >
+  仅用于本地模拟创建和回收。真实站点的球类和上线网站检查使用 cross-end-sync。
+category: cross_end
+risk_level: L1
+environment: test
+tags:
+  - l1
+  - controlled-write
+  - cross-end
+  - rollback
+  - local-mock-only
+
+variables:
+  qa_news_title: "[AUTO-QA] DemoWebApp Cross-End Sync Check"
+
+steps:
+  - id: L1-NEWS-01
+    title: 后台创建隔离测试资讯草稿并上架
+    kind: http
+    platform: admin
+    risk_level: L1
+    auth_profile: admin_test
+    url: "${env.admin_url}/ee/sports_live/News/create_qa"
+    method: POST
+    json_body:
+      title: "${vars.qa_news_title}"
+      nodes: ["camel"]
+      sportType: football
+      language: "en"
+      visible: true
+    extract:
+      created_news_id: "data.id"
+      admin_created_title: "data.title"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "A06 后台资讯创建"
+      - kind: json_path_exists
+        path: data.id
+        oracle_ref: "返回新资讯 ID"
+
+  - id: L1-NEWS-02
+    depends_on: [L1-NEWS-01]
+    title: 按模拟创建 ID 读取详情并核对标题
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/news/detail"
+    method: GET
+    params:
+      id: "${vars.created_news_id}"
+    extract:
+      api_synced_title: "data.title"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "模拟详情按创建 ID 可读"
+      - kind: json_path_eq
+        path: data.title
+        expected: "${vars.qa_news_title}"
+        oracle_ref: "标题与后台写入一致"
+
+  - id: L1-NEWS-03
+    depends_on: [L1-NEWS-01, L1-NEWS-02]
+    title: 核对模拟创建响应与详情标题
+    kind: cross_end_check
+    platform: cross_end
+    risk_level: L0
+    oracle_ref: "模拟模板仅核对创建记录的标题"
+    patrol_config:
+      entity_type: sports_news
+      field_mappings:
+        - field: qa_news_title
+          left: admin_created_title
+          right: api_synced_title
+          normalize: strip_lower
+
+teardown_steps:
+  - id: L1-NEWS-ROLLBACK
+    restore:
+      mutation: L1-NEWS-01
+      key: created_news_id
+      created: true
+      url: "${env.admin_url}/ee/sports_live/News/list_qa"
+    title: 自动下架并清理隔离测试资讯
+    kind: http
+    platform: admin
+    risk_level: L1
+    auth_profile: admin_test
+    url: "${env.admin_url}/ee/sports_live/News/unpublish_qa"
+    method: POST
+    json_body:
+      id: "${vars.created_news_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "finally 强制下架回滚"
+      - kind: json_path_eq
+        path: code
+        expected: 0
+        oracle_ref: "下架回滚业务码为 0"

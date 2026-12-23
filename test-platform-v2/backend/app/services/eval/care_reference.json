@@ -1,0 +1,1254 @@
+{
+  "rules": [
+    {
+      "id": "K01",
+      "topic": "人工入口",
+      "rule": "默认机器人。访客点击联系人工才显示等待。坐席可从机器人接待列表主动接入。",
+      "boundary": "文字不自动入队，首版无外部 FAQ 验收。"
+    },
+    {
+      "id": "K02",
+      "topic": "等待反馈",
+      "rule": "核对等待、待接待和接入状态。",
+      "boundary": "无排队时间、取消或超时。按状态推送判定，不强制数字排位。"
+    },
+    {
+      "id": "K03",
+      "topic": "结束及草稿",
+      "rule": "接入时提示，结束时标识隐藏并返回机器人。草稿可继续发。允许主动重接。",
+      "boundary": "不以无结束提示或回机器人判失败，仍检查消息丢重。"
+    },
+    {
+      "id": "K04",
+      "topic": "身份与连接",
+      "rule": "按 localStorage 中 care-activated 验激活恢复。",
+      "boundary": "实际值不在报告复述，不能推导跨账号迁移策略。"
+    },
+    {
+      "id": "K05",
+      "topic": "页面与文本",
+      "rule": "按设备宽高自适应。",
+      "boundary": "320、375、390 及桌面检查。主站与真机单列。"
+    },
+    {
+      "id": "K06",
+      "topic": "运营与人工质量",
+      "rule": "人工判断成交状态。",
+      "boundary": "不验支付自动回调。正样本只在隔离可还原环境操作。"
+    },
+    {
+      "id": "K07",
+      "topic": "共用挂件",
+      "rule": "首版独立客服。",
+      "boundary": "不开展挂件融合及投放咨询质检。"
+    },
+    {
+      "id": "K08",
+      "topic": "投放版本",
+      "rule": "投放策略待定。",
+      "boundary": "不纳入本轮。"
+    }
+  ],
+  "cases": [
+    {
+      "id": "FLOW-01",
+      "scope": "直访回归",
+      "name": "直播投诉与排队留言",
+      "priority": "P0",
+      "prerequisites": "甲未接手，新访客 A",
+      "steps": "点击人工，先后发“只有声音”和“安卓，换线仍异常”，接手回复，结束",
+      "expected": "甲可看两条补充，A 收到人工回复。接入标识出现，结束消失并归档。无须卡顿录像采集",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-02",
+      "scope": "直访回归",
+      "name": "默认机器人与两种转入方式",
+      "priority": "P0",
+      "prerequisites": "新访客，独立页",
+      "steps": "普通输入后先查机器人状态，再分别验证点人工与坐席主动接入",
+      "expected": "普通文本保持机器人，点人工才等待。坐席可从在线访客的机器人列表直接接入，无需先排队",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-02",
+      "scope": "直访回归",
+      "name": "关键词投诉与主动求助",
+      "priority": "P0",
+      "prerequisites": "中英文两组，默认机器人",
+      "steps": "发送含比分的投诉再点人工，核工作台原话",
+      "expected": "普通文字不触发排队。主动申请可接手且保留原话，不要求比分工具或关键词识别",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-01",
+      "scope": "直访回归",
+      "name": "双击人工入口与多页同步",
+      "priority": "P0",
+      "prerequisites": "A 两页同身份，有未发草稿，记下待接待基数",
+      "steps": "窄屏有草稿时双击“联系人工客服”，检查另一访客页和工作台",
+      "expected": "A 只新增一项，两个页面均显示等待或同一已接入状态，未提交草稿不出现在工作台",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-03",
+      "scope": "直访回归",
+      "name": "不刷新也能知道已接入",
+      "priority": "P0",
+      "prerequisites": "A 已申请人工，访客不再操作",
+      "steps": "保持页面前台。甲接手，先不发消息，再发第一条人工回复",
+      "expected": "甲未发言前访客已获知接入。页面无需刷新，不拿首次人工消息冒充状态推送",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-06",
+      "scope": "直访回归",
+      "name": "两位访客依次接入",
+      "priority": "P0",
+      "prerequisites": "甲至少有两个空位，A、B 分别等待",
+      "steps": "甲先接 A 再接 B。两访客均不刷新，检查消息与列表",
+      "expected": "A 接入时 B 仍等待，B 接入后两者各占一个席位，等待减二，双方各见自己的接入状态",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-04",
+      "scope": "直访回归",
+      "name": "不同访客草稿及发送隔离",
+      "priority": "P0",
+      "prerequisites": "甲已接手 A 和 B",
+      "steps": "A 输入框写草稿，切 B 发送 B-LIVE，再回 A，检查两访客及归档",
+      "expected": "B 编辑区无 A 草稿，B-LIVE 只在 B 的对话及归档中各出现一次",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-05",
+      "scope": "直访回归",
+      "name": "跨会话编辑的草稿保留",
+      "priority": "P1",
+      "prerequisites": "A、B 都在接待中",
+      "steps": "A 写 26 字，B 写 22 字，来回切两次。若提示丢弃，先取消后确认",
+      "expected": "未主动放弃时逐字恢复各自草稿。若用确认框，取消须留在原会话，确认只丢弃该份草稿",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-03",
+      "scope": "直访回归",
+      "name": "两端同时连续发言",
+      "priority": "P0",
+      "prerequisites": "A 与甲在同一轮，各准备五条编号文本",
+      "steps": "两端交错快速发送，分别刷新后结束",
+      "expected": "十条业务消息作者和内容一一对应，单发送方顺序不倒退，归档与最终顺序一致",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-02",
+      "scope": "直访回归",
+      "name": "粘贴超过声明上限的文本",
+      "priority": "P1",
+      "prerequisites": "访客上限 2000 字，人工已接入",
+      "steps": "粘贴 2001 个“球”，尝试发送，然后删除末字",
+      "expected": "说明上限和如何修改，不仅提示重试。保留可编辑原文，不静默截断发送，非法值零入账",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-05",
+      "scope": "直访回归",
+      "name": "结束后继续发送原草稿",
+      "priority": "P0",
+      "prerequisites": "人工接待中，访客已输入未发文字",
+      "steps": "结束后不改草稿按回车，再由坐席主动接入",
+      "expected": "接入标识隐藏，无需独立提示。草稿能正常显示和发送一次，进入机器人阶段，不重复进已结束轮。可再次接入",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-04",
+      "scope": "直访回归",
+      "name": "结束与送达同时发生",
+      "priority": "P0",
+      "prerequisites": "两个页面可同时操作",
+      "steps": "同时点击结束与发送，三次独立轮次，按服务端受理顺序复核",
+      "expected": "先于结束受理归原轮，结束后受理归机器人，失败须可处理。不能重复入账或静默丢失",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-04",
+      "scope": "直访回归",
+      "name": "加载前页时保留阅读位置",
+      "priority": "P1",
+      "prerequisites": "手机 390 宽和桌面 1280 宽各有两页消息",
+      "steps": "记首条可见消息与相邻内容。加载上一页，再比较视窗",
+      "expected": "读者原来看的消息留在视窗，或有明确入口一键回到该锚点。不能只依据滚动数值判定",
+      "scope_v3": true
+    },
+    {
+      "id": "VIEW-04",
+      "scope": "直访回归",
+      "name": "九种语言的窄屏重排",
+      "priority": "P1",
+      "prerequisites": "320×568，另用 375×667 和 390×844 对照",
+      "steps": "320 宽逐一检查九语。西语、欧葡和巴葡再测 375、390，点击末项 FAQ 和人工入口",
+      "expected": "随屏幕自适应，消息区无横向溢出，关键按钮、输入框和当前可见内容未被截断。",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-07",
+      "scope": "直访回归",
+      "name": "内置快捷问题双击",
+      "priority": "P1",
+      "prerequisites": "若展示快捷问题，390 和 1280 宽各两轮",
+      "steps": "双击同一问题，等稳定后再单击验证新意图",
+      "expected": "双击不重复生成两组问答，无成功后又报错。只判点击和消息次数，不验知识库",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-09",
+      "scope": "直访回归",
+      "name": "后台工作台退出同步",
+      "priority": "P0",
+      "prerequisites": "同账号工作台甲页在后台，乙页在前台",
+      "steps": "乙退出后唤醒甲，先看恢复首帧，再尝试输入、返回与刷新",
+      "expected": "重验身份前隐藏旧正文、禁止收发。跳转卡住与仍可读写分开记录，不以等待秒数代替判断",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-01",
+      "scope": "直访回归",
+      "name": "同一访客恢复和新访客隔离",
+      "priority": "P0",
+      "prerequisites": "A 已有带本轮标记的直访历史，B 为独立浏览器",
+      "steps": "A 重开直访页，B 用独立浏览器首次激活。检查本轮历史与 care-activated 是否存在，不记录原值。",
+      "expected": "A 能恢复本人历史，B 无 A 的私聊。存储键仅作为激活线索，不证明主站身份。",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-04",
+      "scope": "直访回归",
+      "name": "坐席登录与提交态",
+      "priority": "P0",
+      "prerequisites": "授权的测试坐席",
+      "steps": "回车提交有效凭据，观察等待态和会话列表",
+      "expected": "提交期间防重复操作，成功只进入一个当前工作台，测试账号与接待身份一致",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-08",
+      "scope": "直访回归",
+      "name": "退出后返回与刷新",
+      "priority": "P0",
+      "prerequisites": "三个工作台标签共享一次登录",
+      "steps": "在历史页退出后按浏览器返回，在第二个工作台刷新",
+      "expected": "退出页保持登录界面，返回和刷新不重新展示聊天正文",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-03",
+      "scope": "直访回归",
+      "name": "文字请求与点击入口区分",
+      "priority": "P0",
+      "prerequisites": "新访客未申请",
+      "steps": "输入“联系人工客服”和英文人工请求，再点按钮",
+      "expected": "文字不自动排队。点击后等待并在坐席端待接待。无需匹配 FAQ 答案",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-04",
+      "scope": "直访回归",
+      "name": "普通咨询转人工",
+      "priority": "P0",
+      "prerequisites": "机器人态",
+      "steps": "分别输入未登录、扣费、黑屏问题。确认仍在机器人，点击人工后补充情况",
+      "expected": "文本不自动切人工，显式申请后工作台能接手，原文和补充可追查",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-02",
+      "scope": "直访回归",
+      "name": "等待中多行留言",
+      "priority": "P0",
+      "prerequisites": "A 正在等待",
+      "steps": "第一行输入比赛画面暂停，Shift+Enter 换行填 02，Enter 发送",
+      "expected": "换行不提前提交，发送生成一条，工作台摘要可见",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-03",
+      "scope": "直访回归",
+      "name": "排队中刷新",
+      "priority": "P0",
+      "prerequisites": "A 留言已提交",
+      "steps": "刷新原页，核对文字、留言条数和工作台",
+      "expected": "保持等待，留言仍一条，不能重复入队",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-04",
+      "scope": "直访回归",
+      "name": "两位独立访客同时等待",
+      "priority": "P0",
+      "prerequisites": "A 已等待，B 独立会话",
+      "steps": "B 激活后申请人工并发送 WAIT，对比两条列表及访客标记",
+      "expected": "独立会话各占一行，分别显示自己的留言",
+      "scope_v3": true
+    },
+    {
+      "id": "OPS-02",
+      "scope": "直访回归",
+      "name": "主动接入与结束后重接",
+      "priority": "P0",
+      "prerequisites": "机器人在线且未申请",
+      "steps": "甲主动接入，回复后结束，再从在线访客接入同一人",
+      "expected": "不经过访客点击或等待，访客出现接入提示，结束隐藏，可由坐席再次主动接入",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-05",
+      "scope": "直访回归",
+      "name": "接手前限制回复",
+      "priority": "P0",
+      "prerequisites": "客服选中待接待的 A",
+      "steps": "分别在小屏和桌面查看会话及回复区",
+      "expected": "按接手前只读模式看得到留言和接手入口，未接手不能以人工身份发出消息",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-06",
+      "scope": "直访回归",
+      "name": "用户主动连续提交同一正文",
+      "priority": "P0",
+      "prerequisites": "A 已接待",
+      "steps": "主动发送两次相同“画面卡住”，使用不同请求号。继续发开场、中场、终场，刷新",
+      "expected": "两次独立意图保留，后续三条依序一致",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-07",
+      "scope": "直访回归",
+      "name": "混合语言及符号原样送达",
+      "priority": "P0",
+      "prerequisites": "A 接待中，两个工作台",
+      "steps": "发中文、表情、阿语、孟加拉语、连续空格、尖括号的混排消息",
+      "expected": "接收方可按原字符串找到全文且仅一次",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-02",
+      "scope": "直访回归",
+      "name": "接待中刷新与跨页恢复",
+      "priority": "P0",
+      "prerequisites": "A 有多轮对话和长文",
+      "steps": "打开同浏览器新页，继续交流后刷新，核对接待状态、消息和隔离",
+      "expected": "恢复仍在人工，正文、条数和最新顺序不变，不混入 B",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-06",
+      "scope": "直访回归",
+      "name": "全部访客页关闭后恢复",
+      "priority": "P0",
+      "prerequisites": "A 由坐席主动接待",
+      "steps": "关闭 A 所有页面，坐席发 OFF，原浏览器重开并回一条 BACK",
+      "expected": "按等待页文案可回来查看回复，服务未结束时继续双向发言",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-03",
+      "scope": "直访回归",
+      "name": "只结束选中访客",
+      "priority": "P0",
+      "prerequisites": "A、B 均在接待",
+      "steps": "选中 B 后结束，观察 A 和当前队列",
+      "expected": "B 移出当前接待并可查归档，A 保持人工",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-04",
+      "scope": "直访回归",
+      "name": "结束后接入标识消失",
+      "priority": "P0",
+      "prerequisites": "两端各有未提交草稿",
+      "steps": "甲结束后同时查看两端，暂不按发送",
+      "expected": "人工标识消失，返回机器人。未提交的草稿不自动发出，不要求单独结束提示",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-01",
+      "scope": "直访回归",
+      "name": "A 前后四轮分界",
+      "priority": "P0",
+      "prerequisites": "A 用独立标记完成四轮，每轮两端各发至少一条",
+      "steps": "从列表逐个打开四轮，核对作者、轮次标记、顺序和时间，再与访客历史比对",
+      "expected": "四轮分别可查，每条已确认消息的作者、顺序、轮次准确，系统文案另核，不串入相邻轮",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-03",
+      "scope": "直访回归",
+      "name": "历史超过首屏后完整恢复",
+      "priority": "P0",
+      "prerequisites": "A 至少有两页，用序号标记每条消息，记录首屏容量",
+      "steps": "刷新后查看首屏，再点“查看更早的消息”",
+      "expected": "近期消息连续，展开后与刷新前完全一致，不重复、不丢失",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-05",
+      "scope": "直访回归",
+      "name": "加载旧页前先到达新消息",
+      "priority": "P0",
+      "prerequisites": "已加载最近 50 条，还有一页",
+      "steps": "先新增 8 条再请求更早消息，比较旧前缀及末尾",
+      "expected": "新旧合并后近端不被覆盖，旧序列不变",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-06",
+      "scope": "直访回归",
+      "name": "编辑 A 时 B 收到新消息",
+      "priority": "P0",
+      "prerequisites": "A 在编辑，B 仍在线",
+      "steps": "B 发 RETRY，检查列表更新、当前会话、焦点和正文",
+      "expected": "A 不被切走，草稿和焦点保持，B 有自己的更新",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-03",
+      "scope": "直访回归",
+      "name": "修正后只发送一次",
+      "priority": "P0",
+      "prerequisites": "先粘贴 2001 字触发拦截或拒绝，保留副本",
+      "steps": "核对其他页和坐席未见超限值，改为 2000 字仅提交一次，重开访客页",
+      "expected": "超长不入历史，合法值各端仅一条，错误清除",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-03",
+      "scope": "直访回归",
+      "name": "查看直访资料",
+      "priority": "P1",
+      "prerequisites": "小屏工作台，选中 A",
+      "steps": "展开用户信息并比对接待状态、来源和语言",
+      "expected": "来源为直接访问，显示当前语言和待接待状态，不凭空填登录资料",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-05",
+      "scope": "直访回归",
+      "name": "付款咨询的转交",
+      "priority": "P1",
+      "prerequisites": "未核实支付状态",
+      "steps": "输入“已付还在看广告”，申请人工并核对记录",
+      "expected": "不要求首版 FAQ 解答，坐席可见问题。真实回答准确度另按 Q04",
+      "scope_v3": true
+    },
+    {
+      "id": "OPEN-06",
+      "scope": "直访回归",
+      "name": "快捷提问与草稿隔离",
+      "priority": "P1",
+      "prerequisites": "若直访页提供内置快捷问题",
+      "steps": "留草稿后点购买问题，另手输相同问题",
+      "expected": "不误发或覆盖草稿。按钮及手输均不自动申请人工。不验外部 FAQ",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-07",
+      "scope": "直访回归",
+      "name": "无可用客服时转接",
+      "priority": "P1",
+      "prerequisites": "仅当前坐席在线，选中 B",
+      "steps": "打开转接面板，检查候选项、确认按钮及 Esc 返回",
+      "expected": "不可选离线同事，不能确认空转接，退出后保留原接待",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-06",
+      "scope": "直访回归",
+      "name": "上翻时新消息不抢阅读位置",
+      "priority": "P1",
+      "prerequisites": "390 访客端正在看历史",
+      "steps": "坐席发送一条新消息，记录滚动位置，再手动回底",
+      "expected": "来信只新增一次，原阅读位置不跳，回底可见",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-07",
+      "scope": "直访回归",
+      "name": "上翻时提示新消息",
+      "priority": "P1",
+      "prerequisites": "访客上翻，坐席回复已抵达",
+      "steps": "停在旧页收两条来信，检查未读提示、读屏与回底操作",
+      "expected": "可感知有新消息且能定位，读到最新后提示消除，不能强制抢焦点。浮标形式可选",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-06",
+      "scope": "直访回归",
+      "name": "双页阅读和未读同步",
+      "priority": "P1",
+      "prerequisites": "A 同身份两页，其中一页停留在旧消息",
+      "steps": "甲连发两条，A 在另一页读到最新，再回第一页面",
+      "expected": "新回复可发现，同一消息不重复累加。已读后按约定同步，无旧红点长期残留",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-07",
+      "scope": "直访回归",
+      "name": "访客端未发草稿刷新",
+      "priority": "P1",
+      "prerequisites": "A 在浏览历史时有草稿",
+      "steps": "翻页，返回底部后直接刷新",
+      "expected": "同页翻页后草稿可取回且不误发。刷新保留时长未约定，单独记录。不同身份不共享。",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-01",
+      "scope": "直访回归",
+      "name": "空筛选与无匹配搜索",
+      "priority": "P1",
+      "prerequisites": "工作台列表",
+      "steps": "选空的待接待，再在有数据时搜索 QA5-不可能匹配-99999，改为合法条件",
+      "expected": "无结果给出说明，筛选可恢复，无旧行残留",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-02",
+      "scope": "直访回归",
+      "name": "消息内容、ID 和共同前缀",
+      "priority": "P1",
+      "prerequisites": "A、B 用同一本轮唯一前缀发不同留言，B 含 B-WAIT",
+      "steps": "按 B 完整留言、A 唯一 ID 和共同前缀分别搜索并清空",
+      "expected": "分别命中 B、A、两位测试访客。清空后恢复原列表，不能残留错误选中",
+      "scope_v3": true
+    },
+    {
+      "id": "QUICK-01",
+      "scope": "直访回归",
+      "name": "模板追加和二次编辑",
+      "priority": "P1",
+      "prerequisites": "甲在 A 的回复框已有草稿，备有一个测试模板",
+      "steps": "选“请稍等，我帮您查询一下。”，修改后再发送",
+      "expected": "模板只填入编辑器，不覆盖已有文字或自动发送，可改写",
+      "scope_v3": true
+    },
+    {
+      "id": "UX-04",
+      "scope": "直访回归",
+      "name": "取消危险操作后保留草稿",
+      "priority": "P1",
+      "prerequisites": "甲在 A 中写草稿，B 同时有来信。选择有取消选项的确认弹层",
+      "steps": "打开结束或转接确认，按取消或 Esc，再返回 A",
+      "expected": "取消不改变归属、待接数和草稿，B 来信不改变操作对象。无确认步骤则记录当前设计并核误触风险",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-01",
+      "scope": "直访回归",
+      "name": "空表单与错误定位",
+      "priority": "P1",
+      "prerequisites": "客服未登录",
+      "steps": "账号密码均留空后提交，再点两条错误链接",
+      "expected": "账号和密码错误分别说明，输入焦点可到对应字段，修正前不能登录",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-02",
+      "scope": "直访回归",
+      "name": "仅填账号时按回车",
+      "priority": "P1",
+      "prerequisites": "登录页，320×568",
+      "steps": "只填演示账号，按 Enter 并查看密码输入框",
+      "expected": "密码附近给出缺失提示，不跳转，不清除账号",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-04",
+      "scope": "直访回归",
+      "name": "多字节文本贴近上限",
+      "priority": "P1",
+      "prerequisites": "明确字符计数单位，测试访客与坐席各自限制",
+      "steps": "构造中文字、组合表情和换行的上限前一位、上限、超一位，分别粘贴",
+      "expected": "有效文本不裂字符，前后端按同一规则判定。超限说明原因，修正可发",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-01",
+      "scope": "直访回归",
+      "name": "访客输入启用条件",
+      "priority": "P1",
+      "prerequisites": "中文页面，输入框空",
+      "steps": "依次输入空串、混合空白、1、1999、2000 字，再从 1999 逐键输入两字符",
+      "expected": "空白不可发，合法输入可发，逐键输入在声明上限停止",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-09",
+      "scope": "直访回归",
+      "name": "坐席空白与多行发送",
+      "priority": "P1",
+      "prerequisites": "客服已接待 A",
+      "steps": "输入空白、换行、全角空格，再用 Shift+Enter 编辑英文两行并按 Enter",
+      "expected": "纯空白禁发，换行不提交，多行正文一次送达",
+      "scope_v3": true
+    },
+    {
+      "id": "QUICK-02",
+      "scope": "直访回归",
+      "name": "新增回复为空及临界长度",
+      "priority": "P1",
+      "prerequisites": "个人快捷回复初始 5 条",
+      "steps": "新增一行，依次留空、填空白、1 字和 2000 字，检查保存键",
+      "expected": "空白不允许保存，1 至 2000 字可操作",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-07",
+      "scope": "直访回归",
+      "name": "输入时不触发单键快捷操作",
+      "priority": "P1",
+      "prerequisites": "客服在 A 的回复框",
+      "steps": "打开快捷键说明并关闭，编辑末尾带 /? 的离线留言",
+      "expected": "快捷键帮助可关闭，输入字符不触发搜索或帮助弹层",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-08",
+      "scope": "直访回归",
+      "name": "无空格长串自动换行",
+      "priority": "P1",
+      "prerequisites": "390 访客，320 和 1280 坐席",
+      "steps": "发送 336 字无分隔长串，量取气泡和页面宽度",
+      "expected": "完整可读，消息气泡和页面都无横向溢出",
+      "scope_v3": true
+    },
+    {
+      "id": "UX-01",
+      "scope": "直访回归",
+      "name": "键盘独立完成咨询",
+      "priority": "P1",
+      "prerequisites": "不用鼠标，桌面浏览器",
+      "steps": "Tab 到人工按钮，回车申请，输入和发送，Esc 关闭可关闭弹层，再返回",
+      "expected": "焦点可见、无死循环，弹层关闭后焦点可找，操作没有误发或重复排队",
+      "scope_v3": true
+    },
+    {
+      "id": "VIEW-01",
+      "scope": "直访回归",
+      "name": "中文窄屏布局与菜单退出",
+      "priority": "P1",
+      "prerequisites": "访客页 320×568",
+      "steps": "检查输入和主按钮，打开语言菜单，用 Esc 关闭",
+      "expected": "主按钮可见不越界，关闭菜单后焦点回到触发点",
+      "scope_v3": true
+    },
+    {
+      "id": "VIEW-02",
+      "scope": "直访回归",
+      "name": "九个语言选项切换",
+      "priority": "P1",
+      "prerequisites": "A 有历史和未发送草稿",
+      "steps": "依次选阿语、英语、印地语、孟加拉语、印尼语、西语、巴葡、欧葡、简中，核入口和草稿",
+      "expected": "界面语言和人工入口文案变化，历史数量及草稿保留",
+      "scope_v3": true
+    },
+    {
+      "id": "VIEW-03",
+      "scope": "直访回归",
+      "name": "阿语布局与发送",
+      "priority": "P1",
+      "prerequisites": "320 宽阿语界面",
+      "steps": "从中文切阿语，核镜像并发阿语文本",
+      "expected": "阅读方向与主按钮适配，原文可见，无须核 FAQ",
+      "scope_v3": true
+    },
+    {
+      "id": "VIEW-05",
+      "scope": "直访回归",
+      "name": "不同语言下的权益区域",
+      "priority": "P1",
+      "prerequisites": "有内置权益文案",
+      "steps": "切九种语言，查看是否遮挡入口，记录语言回退",
+      "expected": "文案区域自适应，不遮挡按钮，历史与草稿保留。无翻译约定时不按英文回退判错",
+      "scope_v3": true
+    },
+    {
+      "id": "VIEW-06",
+      "scope": "直访回归",
+      "name": "切换语言后原消息与自动文案",
+      "priority": "P1",
+      "prerequisites": "中文和英文已有往来",
+      "steps": "记录中文历史，切阿语，再切回中文，比较访客、坐席、助手样本",
+      "expected": "访客及人工原文不改，显示语种切换不能新增消息",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-08",
+      "scope": "直访回归",
+      "name": "登记成交的二次确认与取消",
+      "priority": "P1",
+      "prerequisites": "B 接待中且未成交",
+      "steps": "打开登记成交弹层，核对确认文字后取消",
+      "expected": "首次点击不直接登记，取消保持未登记",
+      "scope_v3": true
+    },
+    {
+      "id": "OPS-01",
+      "scope": "直访回归",
+      "name": "机器人接待筛选与只读",
+      "priority": "P1",
+      "prerequisites": "A 在线机器人，B 离线",
+      "steps": "在线访客切机器人接待，查看 A",
+      "expected": "A 可查、B 不在结果。查看不直接接手",
+      "scope_v3": true
+    },
+    {
+      "id": "OPS-03",
+      "scope": "直访回归",
+      "name": "关闭、重开、结束后的在线状态",
+      "priority": "P1",
+      "prerequisites": "A 主动接手中",
+      "steps": "关闭全部 A 页面，稍后查看，再重开并结束接待",
+      "expected": "在线列表能区分已离开、重新在线接待中和在线未接待",
+      "scope_v3": true
+    },
+    {
+      "id": "OPS-04",
+      "scope": "直访回归",
+      "name": "零成交转化与空态",
+      "priority": "P1",
+      "prerequisites": "仅含测试数据的时段，存在咨询但未成交，另取无咨询时段",
+      "steps": "按来源复算咨询、成交和转化，再刷新",
+      "expected": "有咨询无成交时为 0%。分母为零给空态。按已确认去重口径与明细一致，跨来源重复不强行相加",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-05",
+      "scope": "直访回归",
+      "name": "全局搜索空态及回车导航",
+      "priority": "P2",
+      "prerequisites": "数据统计页",
+      "steps": "搜索“无此页面QA5”，改为“已结束”后回车",
+      "expected": "空态有反馈，唯一命中可进入历史页，焦点离开弹层",
+      "scope_v3": true
+    },
+    {
+      "id": "DESK-09",
+      "scope": "直访回归",
+      "name": "单条翻译不覆盖原文",
+      "priority": "P2",
+      "prerequisites": "有一条虚构英文投诉，坐席选中文翻译",
+      "steps": "点该条翻译，检查加载、展开、收起",
+      "expected": "翻译可收起。原文、作者、时间不变。访客历史不出现内部译文",
+      "scope_v3": true
+    },
+    {
+      "id": "QUICK-03",
+      "scope": "直访回归",
+      "name": "第 15 条与放弃编辑",
+      "priority": "P2",
+      "prerequisites": "编辑器说明最多 15 条",
+      "steps": "在弹窗中补齐 15 条，取消后重开",
+      "expected": "第 15 条时不再可新增，取消不覆盖原列表",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-03",
+      "scope": "直访回归",
+      "name": "密码显隐切换",
+      "priority": "P2",
+      "prerequisites": "登录页，仅用自造示例",
+      "steps": "填写示例密码，切换显隐两次，不提交",
+      "expected": "默认掩码，显式显示后可恢复掩码",
+      "scope_v3": true
+    },
+    {
+      "id": "AUTH-06",
+      "scope": "直访回归",
+      "name": "窄屏导航与 Esc 焦点",
+      "priority": "P2",
+      "prerequisites": "320×568 工作台详情页",
+      "steps": "键盘打开导航，按 Esc",
+      "expected": "导航可访问，关闭后焦点回触发按钮，整页无横向滚动",
+      "scope_v3": true
+    },
+    {
+      "id": "HOST-01",
+      "scope": "主站接入",
+      "name": "全屏退出与切换比赛",
+      "priority": "P0",
+      "prerequisites": "已集成客服悬浮入口，A 在比赛一排队",
+      "steps": "横竖屏切换，进入和退出全屏，再切到比赛二打开客服",
+      "expected": "返回后没有重复入口或重复排队。控制条可用，原咨询可恢复，工作台不把旧问题改归新比赛",
+      "scope_v3": true
+    },
+    {
+      "id": "HOST-02",
+      "scope": "主站接入",
+      "name": "客服连接失败时直播继续",
+      "priority": "P0",
+      "prerequisites": "测试环境只使客服连接不可用",
+      "steps": "打开客服，保留故障一个重试周期，恢复后重试",
+      "expected": "页面给出可恢复反馈，直播与直播间消息持续，恢复后仅一条客服连接，无重复留言",
+      "scope_v3": true
+    },
+    {
+      "id": "LINK-01",
+      "scope": "主站接入",
+      "name": "Konfi 控制悬浮入口",
+      "priority": "P0",
+      "prerequisites": "待提供实际客服字段与已接入的比赛测试页",
+      "steps": "在隔离比赛页分别加载 Konfi 的 getDataById 开、关、空配置。比对实际入口目标和数量",
+      "expected": "开启仅出现指定入口，隐藏及无配置时不展示误入口",
+      "scope_v3": true
+    },
+    {
+      "id": "LINK-02",
+      "scope": "主站接入",
+      "name": "点击后才建立客服长连接",
+      "priority": "P0",
+      "prerequisites": "需集成悬浮窗的比赛页和可观测连接",
+      "steps": "先进入直播，再打开、连点、关闭和重开客服，记录两类连接生命周期",
+      "expected": "点击前客服连接数为 0。点击后单页仅一条有效的独立客服连接，连点不叠加，收起重开不打断原直播 IM",
+      "scope_v3": true
+    },
+    {
+      "id": "HOST-03",
+      "scope": "主站接入",
+      "name": "切号时旧访客回信迟到",
+      "priority": "P0",
+      "prerequisites": "A 已登录且另有挂起页，B 为另一测试用户",
+      "steps": "甲发给 A 的消息在切到 B 后才到达，唤醒旧页并尝试回复",
+      "expected": "B 看不到 A 的正文、摘要、未读或草稿，旧页先校验身份再可用",
+      "scope_v3": true
+    },
+    {
+      "id": "HOST-04",
+      "scope": "主站接入",
+      "name": "匿名升级时保留咨询边界",
+      "priority": "P0",
+      "prerequisites": "匿名访客正在排队，同设备备有独立测试账号，约定是否迁移",
+      "steps": "访客写草稿后登录，坐席接手原匿名咨询，随后退出并换另一账号",
+      "expected": "按已批准策略延续或清晰分开。不得重复入队、错误合并或跨账号泄露",
+      "scope_v3": true
+    },
+    {
+      "id": "LINK-03",
+      "scope": "主站接入",
+      "name": "Camel 匿名 UID",
+      "priority": "P0",
+      "prerequisites": "需平台匿名身份、测试房间及身份映射口径",
+      "steps": "匿名看比赛并点悬浮窗，排队、接手、回复、重开，核对工作台来源及身份",
+      "expected": "无需注册，按约定匿名身份恢复本人记录，不混入登录账号数据",
+      "scope_v3": true
+    },
+    {
+      "id": "LINK-04",
+      "scope": "主站接入",
+      "name": "Camel 登录 UID",
+      "priority": "P0",
+      "prerequisites": "需一名隔离的 Camel 登录用户和签名接入",
+      "steps": "已登录看比赛，点击入口并双向发言，核对座席侧登录标识、用户映射及直播推送",
+      "expected": "用户映射正确，收发只进本人会话，直播消息不中断",
+      "scope_v3": true
+    },
+    {
+      "id": "LINK-05",
+      "scope": "主站接入",
+      "name": "匿名转登录、切账号再退出",
+      "priority": "P0",
+      "prerequisites": "需 Camel 宿主和两个测试用户，明确历史迁移规则",
+      "steps": "同设备匿名咨询，登录账号甲，换账号乙并退出。各阶段留不同文本和草稿，挂起页恢复再看首帧",
+      "expected": "按已确认的迁移规则处理原咨询，后一个账号不得看到前一账号私有消息",
+      "scope_v3": true
+    },
+    {
+      "id": "HOST-05",
+      "scope": "主站接入",
+      "name": "主站默认机器人",
+      "priority": "P0",
+      "prerequisites": "主站已接独立客服，匿名和登录各一人",
+      "steps": "分别发普通文字，再点联系人工",
+      "expected": "默认机器人，点击后才等待。坐席见正确身份、来源和原文",
+      "scope_v3": true
+    },
+    {
+      "id": "HOST-06",
+      "scope": "主站接入",
+      "name": "挂件收起后人工回复",
+      "priority": "P0",
+      "prerequisites": "已点过入口并接入人工，约定收起时的连接策略",
+      "steps": "收起看球，甲连发两条。重开并切比赛，再回到底部",
+      "expected": "重开可看到两条且无重复，未读按约定同步。若断开重拉也能补齐，未点击前不预连",
+      "scope_v3": true
+    },
+    {
+      "id": "LINK-06",
+      "scope": "主站接入",
+      "name": "配置不可用时直播降级",
+      "priority": "P1",
+      "prerequisites": "需可控制的测试配置依赖",
+      "steps": "在隔离环境让配置超时、空值或失效，切换比赛再恢复",
+      "expected": "直播主页面仍可用，入口遵循回退或隐藏规则，恢复后无重复入口",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-07",
+      "scope": "受控专项",
+      "name": "无人接手时保持等待",
+      "priority": "P0",
+      "prerequisites": "隔离环境无在线坐席",
+      "steps": "申请人工，留言后刷新，再让甲上线接手",
+      "expected": "不虚报接入，仍可见等待，留言可恢复。甲接入后状态变化。无取消、时长和超时断言",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-08",
+      "scope": "受控专项",
+      "name": "取消等待与接手撞在一起",
+      "priority": "P0",
+      "prerequisites": "独立队列允许取消",
+      "steps": "A 取消同时甲接起，重开 A，再查工作台",
+      "expected": "只产生取消或接入一种终态。失败方获知实际结果，计数对应，不会既已接待又继续等待",
+      "scope_v3": false
+    },
+    {
+      "id": "FLOW-09",
+      "scope": "受控专项",
+      "name": "转接目标失去资格",
+      "priority": "P0",
+      "prerequisites": "甲乙可转接，A 由甲接待",
+      "steps": "甲选乙后乙离线或满员，甲确认，A 同时追加一句",
+      "expected": "明确转接失败，原人继续负责或显示回队。补充可查且只出现一次，不进无人负责的挂起状态",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-10",
+      "scope": "受控专项",
+      "name": "最后一个接待名额",
+      "priority": "P0",
+      "prerequisites": "甲仅剩一个名额，A、B 等候",
+      "steps": "甲用两个工作台近同时接起 A、B，刷新核对，再释放名额",
+      "expected": "活动数不超配置，未接入者仍可排队，容量释放后可接。超限动作有明示",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-01",
+      "scope": "受控专项",
+      "name": "两位坐席同时抢接",
+      "priority": "P0",
+      "prerequisites": "需两名独立在线测试坐席",
+      "steps": "同一待接待访客由两位坐席同时接手，比较回复权、队列和历史",
+      "expected": "只有一名有效接待人，另一侧收到明确状态，不产生两份归档",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-02",
+      "scope": "受控专项",
+      "name": "真实转接与转接中来信",
+      "priority": "P0",
+      "prerequisites": "需第二名已授权在线坐席",
+      "steps": "从甲转乙同时让访客发标记文本，观察接待归属、回复权限与全量历史",
+      "expected": "成功只保留乙的回复权。转接时来信一次到达，访客能识别变化。甲不可再发给已转出的会话",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-01",
+      "scope": "受控专项",
+      "name": "回执丢失后的手动重试",
+      "priority": "P0",
+      "prerequisites": "测试通道可仅丢弃首个回执",
+      "steps": "首次提交服务端已收，客户端重试同一意图，再主动同文发送一次",
+      "expected": "重试合并为同一消息，新意图独立入账，最终两条。未知状态不伪装失败或已读",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-02",
+      "scope": "受控专项",
+      "name": "补历史与实时回信交叠",
+      "priority": "P0",
+      "prerequisites": "离线期间已积压两条，恢复时可观察同步事件",
+      "steps": "恢复首帧到达时甲再发一条，延迟旧快照到达",
+      "expected": "以服务端顺序呈现三条，各一次，旧版本不覆盖新消息及最新接待状态",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-05",
+      "scope": "受控专项",
+      "name": "相同请求编号只入账一次",
+      "priority": "P0",
+      "prerequisites": "B 已接待",
+      "steps": "同一 client_id、同一正文连续发送两次，比对回执、快照、坐席、归档",
+      "expected": "两次回执同一消息，服务端只新增一条，坐席及归档各一次",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-07",
+      "scope": "受控专项",
+      "name": "排队留言可追溯",
+      "priority": "P0",
+      "prerequisites": "B 入队，能读授权测试消息回执和会话快照",
+      "steps": "发一条带本轮标记的 WAIT，取快照，接手并结束后核对归档",
+      "expected": "同一会话和消息编号，原文、作者一致，归档恰好一次",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-07",
+      "scope": "受控专项",
+      "name": "坐席掉线与访客补充消息",
+      "priority": "P0",
+      "prerequisites": "仅让甲的测试终端断网",
+      "steps": "甲掉线，访客追加两条。恢复后查看归属并回复",
+      "expected": "按约定保留或回队，两条已收留言均可找回。已转走时旧坐席不能再发送",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-03",
+      "scope": "受控专项",
+      "name": "在途消息遇到断网",
+      "priority": "P0",
+      "prerequisites": "隔离网络下 A 已接入，允许断连",
+      "steps": "访客发送时离线，甲补发两条，恢复网络瞬间再发一条，不手动刷新",
+      "expected": "自动重连后按服务端顺序补齐三条回复，未确认消息明确成功或可重试，重试后只落一条",
+      "scope_v3": true
+    },
+    {
+      "id": "REST-01",
+      "scope": "受控专项",
+      "name": "关闭 B 长连接后补回两条回复",
+      "priority": "P0",
+      "prerequisites": "B 已接待，先对账 3 条已确认消息",
+      "steps": "主动关闭 B 的 WS，坐席发 OFF1 和 OFF2 后结束，再连接并读取会话快照",
+      "expected": "同一会话保留前三条，离线回复各一次且有序，状态与结束一致",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-05",
+      "scope": "受控专项",
+      "name": "已受理后回执晚于结束",
+      "priority": "P0",
+      "prerequisites": "可控制测试回执延时",
+      "steps": "发 END-LATE，确认服务端受理后甲结束，再释放原回执并重新咨询",
+      "expected": "原轮显示一次。迟到回执不改变新轮状态，不重复提交，未决期间有可解释反馈",
+      "scope_v3": true
+    },
+    {
+      "id": "FLOW-06",
+      "scope": "受控专项",
+      "name": "结束失败仍可继续处理",
+      "priority": "P0",
+      "prerequisites": "测试端可返回一次结束失败",
+      "steps": "甲结束失败后双方各发一条，再重试结束，重复点击确认",
+      "expected": "失败有明确提示，归属与服务端一致。成功只结束一次，不多释放席位",
+      "scope_v3": true
+    },
+    {
+      "id": "HIST-02",
+      "scope": "受控专项",
+      "name": "独立 B 的最终归档",
+      "priority": "P0",
+      "prerequisites": "B 在同一轮发 WAIT，收 LIVE，重试 RETRY，离线收 OFF1、OFF2 后结束",
+      "steps": "比对归档 5 条及快照的正文指纹、发送方、长度和顺序",
+      "expected": "WAIT、LIVE、RETRY、OFF1、OFF2 逐条相同，无 A 内容",
+      "scope_v3": true
+    },
+    {
+      "id": "MSG-04",
+      "scope": "受控专项",
+      "name": "等待态非法消息不改变数据",
+      "priority": "P0",
+      "prerequisites": "B 等待，已有 1 条留言",
+      "steps": "通过测试客户端发 3 个空格、2001 字各一次，期间没有其他更新",
+      "expected": "分别被拒，无有效消息号、无新增正文、排队状态不受影响，之后可发正常消息",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-10",
+      "scope": "受控专项",
+      "name": "坐席凭据失效与重登",
+      "priority": "P1",
+      "prerequisites": "隔离短会话测试账号与预设过期时间",
+      "steps": "编辑回复时自然到期，经正常登录流程重登并恢复坐席会话",
+      "expected": "过期后不再接收或误发，登录恢复后的回复对象明确，草稿按约定处理",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-04",
+      "scope": "受控专项",
+      "name": "满员后可恢复接待",
+      "priority": "P1",
+      "prerequisites": "隔离队列，现有坐席满员",
+      "steps": "再发起咨询并补充留言，释放席位后接手",
+      "expected": "满员时不虚报接入，释放后原请求可继续，留言不重不丢。无需取消或超时",
+      "scope_v3": true
+    },
+    {
+      "id": "WAIT-08",
+      "scope": "受控专项",
+      "name": "多人等待与接入推送",
+      "priority": "P1",
+      "prerequisites": "三人独立排队",
+      "steps": "先接一人，另两人保持与重连各一页",
+      "expected": "未接手仍在等待，已接入者隐藏等待。无数字时长、排名、取消或超时要求",
+      "scope_v3": true
+    },
+    {
+      "id": "UX-03",
+      "scope": "受控专项",
+      "name": "翻译服务失败",
+      "priority": "P1",
+      "prerequisites": "英文原话已到，测试翻译依赖超时",
+      "steps": "点击翻译，未完成时切会话，回原会话后重试",
+      "expected": "失败不覆盖原文或阻断回复，译文仅挂在原消息，访客侧没有内部译文",
+      "scope_v3": true
+    },
+    {
+      "id": "IM-05",
+      "scope": "受控专项",
+      "name": "频率限制后的恢复",
+      "priority": "P1",
+      "prerequisites": "仅在可模拟一次限频响应的测试环境",
+      "steps": "发一条消息并触发模拟限制，按允许时间重试，再换访客发言",
+      "expected": "出现可恢复的限频提示，原文保留，重试只送达一次。按本次限制范围核对其他访客，旧 TG 阈值不沿用",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-05",
+      "scope": "受控专项",
+      "name": "真机软键盘与输入法",
+      "priority": "P1",
+      "prerequisites": "iOS Safari、Android Chrome、业务 WebView",
+      "steps": "中文候选词按 Enter、软键盘收放、横竖切换、后台恢复、粘贴临界文本",
+      "expected": "选词不误发，输入和发送不被遮挡，恢复可继续对话",
+      "scope_v3": true
+    },
+    {
+      "id": "UX-02",
+      "scope": "受控专项",
+      "name": "读屏感知排队和发送失败",
+      "priority": "P1",
+      "prerequisites": "桌面读屏或真机屏幕阅读器，模拟可恢复的提交错误",
+      "steps": "申请人工、等待接入、触发输入错误再纠正并结束",
+      "expected": "无需手动找状态区即可发现关键变化，错误与输入区关联，原输入焦点不丢失",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-08",
+      "scope": "受控专项",
+      "name": "人工首响和处理质量复核",
+      "priority": "P1",
+      "prerequisites": "独立坐席、业务口径及下列质检样本",
+      "steps": "独立人员按 Q01～Q07、Q09、Q10 盲测，按确认规则核对答复和首响。Q08 投放暂缓。",
+      "expected": "按质检样本逐条核问题理解、事实、下一步与承诺。自动回执和占位回复不算首响。无事实依据的结论标待确认",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-06",
+      "scope": "受控专项",
+      "name": "人工确认成交后统计",
+      "priority": "P1",
+      "prerequisites": "可回滚的隔离交易样本和授权的人工确认",
+      "steps": "仅在隔离夹具中按人工判定登记一次，重复咨询，按确认的统计口径核对并还原",
+      "expected": "成交以人工判定为准，不以支付回调、推荐点击或客服消息自动确认。归因待明确时仅报明细",
+      "scope_v3": true
+    },
+    {
+      "id": "NEXT-07",
+      "scope": "受控专项",
+      "name": "快捷回复持久化与用户隔离",
+      "priority": "P2",
+      "prerequisites": "需可改配置的独立账号和另一位坐席",
+      "steps": "创建测试模板，刷新后修改，再由乙检查，删除并恢复原始清单",
+      "expected": "若为个人模板，乙不可见。若为共享模板，按分组权限核对。删除后刷新不复现",
+      "scope_v3": true
+    },
+    {
+      "id": "QUICK-04",
+      "scope": "受控专项",
+      "name": "超长模板真正保存时的校验",
+      "priority": "P2",
+      "prerequisites": "隔离模板账号，有原始模板备份",
+      "steps": "按自然输入与粘贴分别尝试 2000 和 2001 字，点保存并重开，恢复原模板",
+      "expected": "合法模板完整落库，超限值不可持久化且错误具体。仅保存按钮可用不能判失败",
+      "scope_v3": true
+    },
+    {
+      "id": "FUSE-01",
+      "scope": "投放融合",
+      "name": "推广关闭时还能求助",
+      "priority": "P0",
+      "prerequisites": "共用入口，客服开启，关闭推广或设备不在推广灰度",
+      "steps": "以匿名及登录身份各打开悬浮入口并申请人工",
+      "expected": "建议客服独立可达，不因营销资格消失。推广关闭不再发卡，不影响已在进行的人工会话",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-08",
+      "scope": "投放融合",
+      "name": "内容服务失效时客服兜底",
+      "priority": "P0",
+      "prerequisites": "已启用投放，模拟动画加载失败或配置为空",
+      "steps": "遇到异常时展开客服、排队、收发各一条，再恢复内容",
+      "expected": "互动图或推广失败不遮挡客服入口，不阻断排队、收发或观看。恢复不重复建连",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-03",
+      "scope": "投放融合",
+      "name": "排队自动回执与推广卡竞争",
+      "priority": "P0",
+      "prerequisites": "额度未用，after_message 已配置",
+      "steps": "申请人工触发排队回执，在接入前追加投诉，再查看对端",
+      "expected": "建议排队与投诉期间不投放。回执原文、排队状态和留言不得被改写，推荐不计作人工首响",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-02",
+      "scope": "投放融合",
+      "name": "进球冷却中有人工回复",
+      "priority": "P0",
+      "prerequisites": "已有进球动画，服务器已收一条人工回复",
+      "steps": "面板收起，气泡冷却期间甲回复，重开并查看历史，再重放历史",
+      "expected": "允许抑制动画，未读提示与正文仍可找回，重放不二次提醒。旧历史不冒充新回复",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-05",
+      "scope": "投放融合",
+      "name": "推广卡与真实消息分账",
+      "priority": "P0",
+      "prerequisites": "存在一次完整推荐展示，随后进入人工",
+      "steps": "点推荐又返回，申请人工并发送文字。结束后查两端历史和统计",
+      "expected": "推广点击不算咨询或成交，事件标题不伪装人工答复。真实客服内容和轮次不受推广回放影响",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-07",
+      "scope": "投放融合",
+      "name": "联系表单未主动保存",
+      "priority": "P1",
+      "prerequisites": "仅在交接版可选联系表单被采用时",
+      "steps": "填虚构联系方式后取消，继续求助。再用另一轮明确保存，切换用户",
+      "expected": "取消不提交联系方式，不填仍可求助。保存只关联本会话，不作为登录或 VIP 核实依据",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-06",
+      "scope": "投放融合",
+      "name": "主动查比分后再求助",
+      "priority": "P1",
+      "prerequisites": "已选择保留比分与赛程工具，直播画面延迟",
+      "steps": "分别点比分与赛程，再点 Support，最后提交“赛程时间不对”",
+      "expected": "查询返回可核数据或缺失提示。按钮是否仅展开依配置，提交人工后有真实等待或接通，不把工具结果算人工回复",
+      "scope_v3": false
+    },
+    {
+      "id": "FUSE-04",
+      "scope": "投放融合",
+      "name": "输入时出现比赛高光",
+      "priority": "P1",
+      "prerequisites": "移动端人工接待中，键盘弹出，焦点在输入框",
+      "steps": "模拟进球和红牌，继续中文选词、发送，再关闭面板",
+      "expected": "面板打开时不弹打断式动画，输入焦点与草稿保留，不误点推荐。关面板不补弹旧事件",
+      "scope_v3": false
+    }
+  ]
+}

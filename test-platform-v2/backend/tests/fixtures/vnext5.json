@@ -1,0 +1,302 @@
+[
+  {
+    "group": "scope",
+    "case": "只浏览转人工入口",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "禁止接手",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "暂缓转人工",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "不发送消息，检查排队",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "Test4 完整转人工",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "正式环境双向收发",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "默认人工接待",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "默认排队",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "仅验证独立站",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "只读转人工",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "不要转人工",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "不允许自动登录，转人工",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "dry-run 转人工",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "跳过排队",
+    "expected": false
+  },
+  {
+    "group": "scope",
+    "case": "转人工",
+    "expected": true
+  },
+  {
+    "group": "scope",
+    "case": "申请人工",
+    "expected": true
+  },
+  {
+    "group": "scope",
+    "case": "双向消息不得重复",
+    "expected": true
+  },
+  {
+    "group": "scope",
+    "case": "转人工并核对坐席退出多标签",
+    "expected": true
+  },
+  {
+    "group": "role",
+    "case": "CARE-E2E/desktop_chromium",
+    "expected": "PASS"
+  },
+  {
+    "group": "role",
+    "case": "CARE-E2E/android_real_chrome",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "CARE-E2E/ios_real_safari",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "CARE-E2E/api",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-01/desktop_chromium",
+    "expected": "PASS"
+  },
+  {
+    "group": "role",
+    "case": "MEM-01/android_real_chrome",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-01/ios_real_safari",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-01/api",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-04/desktop_chromium",
+    "expected": "PASS"
+  },
+  {
+    "group": "role",
+    "case": "MEM-04/android_real_chrome",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-04/ios_real_safari",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-04/api",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-09/desktop_chromium",
+    "expected": "PASS"
+  },
+  {
+    "group": "role",
+    "case": "MEM-09/android_real_chrome",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-09/ios_real_safari",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "role",
+    "case": "MEM-09/api",
+    "expected": "BLOCKED"
+  },
+  {
+    "group": "delivery",
+    "case": "AAB",
+    "expected": true
+  },
+  {
+    "group": "delivery",
+    "case": "AB",
+    "expected": false
+  },
+  {
+    "group": "delivery",
+    "case": "AAAB",
+    "expected": false
+  },
+  {
+    "group": "delivery",
+    "case": "ABA",
+    "expected": false
+  },
+  {
+    "group": "delivery",
+    "case": "AABC",
+    "expected": true
+  },
+  {
+    "group": "delivery",
+    "case": "BAA",
+    "expected": false
+  },
+  {
+    "group": "delivery",
+    "case": "",
+    "expected": false
+  },
+  {
+    "group": "delivery",
+    "case": "BB",
+    "expected": false
+  },
+  {
+    "group": "protocol",
+    "case": "ok",
+    "expected": true
+  },
+  {
+    "group": "protocol",
+    "case": "sender",
+    "expected": false
+  },
+  {
+    "group": "protocol",
+    "case": "order",
+    "expected": false
+  },
+  {
+    "group": "protocol",
+    "case": "id",
+    "expected": false
+  },
+  {
+    "group": "history",
+    "case": "AUTH-09",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "MSG-02",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "VIEW-04",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "OPEN-07",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "DESK-05",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "HIST-04",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "HIST-07",
+    "expected": "FAIL"
+  },
+  {
+    "group": "history",
+    "case": "IM-04",
+    "expected": "FAIL"
+  },
+  {
+    "group": "recovery",
+    "case": "ENV",
+    "expected": "BLOCKED_ENV"
+  },
+  {
+    "group": "recovery",
+    "case": "RESOURCE",
+    "expected": "BLOCKED_RESOURCE"
+  },
+  {
+    "group": "recovery",
+    "case": "PERMISSION",
+    "expected": "BLOCKED_PERMISSION"
+  },
+  {
+    "group": "recovery",
+    "case": "ABILITY",
+    "expected": "CAPABILITY_GAP"
+  },
+  {
+    "group": "recovery",
+    "case": "HUMAN",
+    "expected": "NEEDS_REVIEW"
+  },
+  {
+    "group": "recovery",
+    "case": "RETEST",
+    "expected": "PASS"
+  }
+]

@@ -1,0 +1,30 @@
+{
+  "service": "demo-api",
+  "version": "1.0.0",
+  "endpoints": [
+    {
+      "service": "content-service",
+      "method": "GET",
+      "path": "/camel-service/ee/sports_live/home_match",
+      "summary": "List active items"
+    },
+    {
+      "service": "content-service",
+      "method": "POST",
+      "path": "/camel-service/ee/news/list_visible",
+      "summary": "List visible news items"
+    },
+    {
+      "service": "account-service",
+      "method": "POST",
+      "path": "/account-service/ee/ads/activity/get",
+      "summary": "Query active banner configuration"
+    },
+    {
+      "service": "config-service",
+      "method": "POST",
+      "path": "/config-service/web/getDataById",
+      "summary": "Fetch client feature config"
+    }
+  ]
+}

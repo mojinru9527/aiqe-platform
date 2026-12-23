@@ -1,0 +1,75 @@
+/* ═══════════════════════════════════════════
+   Semantic Tokens — 产品语义色
+   表达产品层级含义，业务代码唯一允许直接使用的色值变量
+   ═══════════════════════════════════════════ */
+
+:root {
+  /* ── 画布与表面 ── */
+  --color-canvas: var(--background);
+  --color-surface: var(--card);
+  --color-surface-elevated: var(--popover);
+  --color-surface-overlay: color-mix(in srgb, var(--popover) 88%, transparent);
+
+  /* ── 文本 ── */
+  --color-text: var(--foreground);
+  --color-text-secondary: var(--muted-foreground);
+  --color-text-muted: var(--muted-foreground);
+  --color-text-inverse: var(--primary-foreground);
+
+  /* ── 主操作 ── */
+  --color-action-primary: var(--primary);
+  --color-action-primary-hover: color-mix(in srgb, var(--primary) 86%, var(--foreground));
+  --color-action-primary-text: var(--primary-foreground);
+  --color-action-danger: var(--destructive);
+  --color-action-danger-text: var(--destructive-foreground);
+
+  /* ── 状态 ── */
+  --status-success-base: oklch(0.62 0.17 150);
+  --status-warning-base: oklch(0.68 0.15 75);
+  --status-info-base: oklch(0.60 0.15 245);
+  --color-status-neutral: var(--muted-foreground);
+  --color-status-neutral-bg: var(--muted);
+  --color-status-success: color-mix(in srgb, var(--status-success-base) 35%, var(--foreground));
+  --color-status-success-solid: var(--status-success-base);
+  --color-status-success-bg: color-mix(in srgb, var(--status-success-base) 10%, transparent);
+  --color-status-success-border: color-mix(in srgb, var(--status-success-base) 24%, transparent);
+  --color-status-warning: color-mix(in srgb, var(--status-warning-base) 35%, var(--foreground));
+  --color-status-warning-solid: var(--status-warning-base);
+  --color-status-warning-bg: color-mix(in srgb, var(--status-warning-base) 10%, transparent);
+  --color-status-warning-border: color-mix(in srgb, var(--status-warning-base) 24%, transparent);
+  --color-status-danger: color-mix(in srgb, var(--destructive) 58%, var(--foreground));
+  --color-status-danger-solid: var(--destructive);
+  --color-status-danger-bg: color-mix(in srgb, var(--destructive) 10%, transparent);
+  --color-status-danger-border: color-mix(in srgb, var(--destructive) 24%, transparent);
+  --color-status-danger-glow: color-mix(in srgb, var(--destructive) 40%, transparent);
+  --color-status-info: color-mix(in srgb, var(--status-info-base) 35%, var(--foreground));
+  --color-status-info-solid: var(--status-info-base);
+  --color-status-info-bg: color-mix(in srgb, var(--status-info-base) 10%, transparent);
+  --color-status-info-border: color-mix(in srgb, var(--status-info-base) 24%, transparent);
+  --color-status-accent: color-mix(in srgb, var(--primary) 35%, var(--foreground));
+  --color-status-accent-solid: var(--primary);
+  --color-status-accent-bg: color-mix(in srgb, var(--primary) 10%, transparent);
+  --color-status-accent-border: color-mix(in srgb, var(--primary) 24%, transparent);
+
+  /* ── 边界 ── */
+  --color-border-subtle: color-mix(in srgb, var(--border) 68%, transparent);
+  --color-border-default: var(--border);
+  --color-border-strong: color-mix(in srgb, var(--border) 72%, var(--foreground));
+  --color-border-focus: var(--ring);
+
+  /* ── 交互反馈 ── */
+  --color-hover: var(--accent);
+  --color-hover-text: var(--accent-foreground);
+  --color-pressed: color-mix(in srgb, var(--accent) 82%, var(--foreground));
+  --color-selected: color-mix(in srgb, var(--primary) 10%, transparent);
+  --color-focus-ring: var(--ring);
+
+  /* ── 覆盖与特殊 ── */
+  --color-overlay-scrim: rgb(0 0 0 / 48%);
+  --color-progress-track: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --color-glass-bg: var(--glass-bg, var(--card));
+  --color-glass-border: var(--glass-border, var(--border));
+  --color-glass-blur: blur(18px);
+  --color-glass-blur-heavy: blur(32px);
+  --shadow-inspector: -8px 0 32px rgb(0 0 0 / 40%);
+}

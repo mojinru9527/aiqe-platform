@@ -1,0 +1,190 @@
+suite_id: sports-channels-and-basketball
+name: 篮球微服务、比赛详情扩展与核心频道巡检（L0 自动运行）
+description: >
+  覆盖新探明独立微服务 basketball-service（篮球首页赛事接口）、足球比赛详情实时态/赔率/情报文章/赛前分析四大接口，
+  以及用户端真实核心频道路由（/basketball、/tips、/match-replay、/match-replay/basketball）的浏览器可用性与零报错巡检。
+category: regression
+risk_level: L0
+environment: test
+tags:
+  - l0
+  - auto-l0
+  - basketball
+  - channels
+  - match-detail
+  - live-test5
+
+steps:
+  - id: R01
+    title: 动态挑选本轮足球赛事用于详情扩展核验
+    kind: resolve
+    platform: api
+    risk_level: L0
+    resolver_name: live_football_match
+    oracle_ref: "动态挑选进行中/当日赛事，拒绝硬编码死 matchId"
+
+  - id: BASK-01
+    title: 篮球独立微服务首页赛事接口契约核验
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/basketball-service/ee/sports_live/home_match"
+    method: GET
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "basketball-service 首页接口返回 200"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应体完整无截断"
+      - kind: json_path_exists
+        path: data
+        oracle_ref: "返回标准 data 结构（living_group / hot_group）"
+
+  - id: MATCH-01
+    title: 足球比赛实时详情接口（detail_live）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/football/match/detail_live"
+    method: GET
+    params:
+      matchId: "${vars.match_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "比赛详情实时态接口 HTTP 200"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应体完整"
+
+  - id: MATCH-02
+    title: 足球比赛赔率汇总接口（forecast/queryOddsSummaryByMatchId）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/forecast/queryOddsSummaryByMatchId"
+    method: GET
+    params:
+      matchId: "${vars.match_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "赔率汇总接口 HTTP 200"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应体完整"
+
+  - id: MATCH-03
+    title: 足球比赛实时赔率接口（forecast/realtime/odds）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/forecast/realtime/odds"
+    method: GET
+    params:
+      matchId: "${vars.match_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "实时赔率接口 HTTP 200"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应体完整"
+
+  - id: MATCH-04
+    title: 足球比赛赛前分析接口（analysis）
+    kind: http
+    platform: api
+    risk_level: L0
+    url: "${env.api_url}/camel-service/ee/sports_live/football/match/analysis"
+    method: GET
+    params:
+      matchId: "${vars.match_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "赛前分析接口 HTTP 200"
+      - kind: body_not_truncated
+        expected: true
+        oracle_ref: "响应体完整"
+
+  - id: WEB-BASK-01
+    title: 用户端篮球频道页面（/basketball）加载与渲染巡检
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/basketball"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "篮球频道路由返回 200"
+      - kind: no_console_errors
+        expected: true
+        oracle_ref: "页面无未捕获 Console 异常"
+      - kind: no_http_errors
+        expected: true
+        oracle_ref: "页面主请求无 4xx/5xx 报错"
+
+  - id: WEB-TIPS-01
+    title: 用户端赛事推荐频道（/tips）加载与渲染巡检
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/tips"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "Tips 频道路由返回 200"
+      - kind: no_console_errors
+        expected: true
+        oracle_ref: "页面无未捕获 Console 异常"
+      - kind: no_http_errors
+        expected: true
+        oracle_ref: "页面主请求无 4xx/5xx 报错"
+
+  - id: WEB-REPLAY-01
+    title: 用户端足球录像回放频道（/match-replay）巡检
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/match-replay"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "录像回放页返回 200"
+      - kind: no_console_errors
+        expected: true
+        oracle_ref: "页面无未捕获 Console 异常"
+      - kind: no_http_errors
+        expected: true
+        oracle_ref: "页面主请求无 4xx/5xx 报错"
+
+  - id: WEB-REPLAY-BASK-01
+    title: 用户端篮球录像回放频道（/match-replay/basketball）巡检
+    kind: browser
+    platform: web
+    risk_level: L0
+    url: "${env.web_url}/match-replay/basketball"
+    viewport:
+      width: 1440
+      height: 900
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "篮球录像回放页返回 200"
+      - kind: no_console_errors
+        expected: true
+        oracle_ref: "页面无未捕获 Console 异常"
+      - kind: no_http_errors
+        expected: true
+        oracle_ref: "页面主请求无 4xx/5xx 报错"

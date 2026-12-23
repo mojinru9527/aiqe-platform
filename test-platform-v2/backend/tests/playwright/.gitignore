@@ -1,0 +1,9 @@
+node_modules/
+specs/generated/
+artifacts/
+playwright-report/
+report.json
+*.zip
+*.webm
+
+generated/

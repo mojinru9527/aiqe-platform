@@ -1,0 +1,16 @@
+suite_id: halftime-ad-recovery
+name: 中场广告关闭后多设备恢复
+description: 只读核对已生效配置、管理员关闭事件与各端最后广告帧、直播首帧、时钟推进和回前台结果。
+category: cross_end
+risk_level: L0
+environment: test
+tags: [cross-end, halftime, read-only, requires-event]
+steps:
+  - id: HALF
+    title: 核对中场广告关闭与各端直播画面恢复
+    kind: cross_end_check
+    platform: cross_end
+    oracle_ref: "CT-ADS-HALF · 关闭后各端恢复直播"
+    patrol_config:
+      verification: halftime_recovery
+      entity_type: halftime_ad

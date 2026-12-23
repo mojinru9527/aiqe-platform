@@ -1,0 +1,10 @@
+{
+  "canonical_new_writes_100_percent": true,
+  "legacy_new_writes_zero_full_cycle": true,
+  "historical_mapping_complete": true,
+  "legacy_urls_readonly_or_redirect": true,
+  "architecture_guard_green": true,
+  "project_isolation_runner_concurrency_artifact_security_green": true,
+  "rollback_restore_drill_success": true,
+  "product_qa_architecture_signoff": true
+}

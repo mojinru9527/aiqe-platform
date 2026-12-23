@@ -1,0 +1,80 @@
+suite_id: l1-feedback-validation
+name: L1 受控写操作：用户反馈边界校验与受控提交清理
+description: >
+  验证反馈接口 0 字/超 500 字边界拒绝，以及带 [AUTO-QA] 隔离标记的受控提交与清理回滚。
+category: regression
+risk_level: L1
+environment: test
+tags:
+  - l1
+  - controlled-write
+  - feedback
+  - boundary
+  - local-mock-only
+
+steps:
+  - id: L1-FB-01
+    expect_rejection: true
+    title: 反馈内容为空（0 字边界）应被业务契约拒绝
+    kind: http
+    platform: api
+    risk_level: L1
+    auth_profile: user_test
+    url: "${env.api_url}/account-service/ee/feedback/submit"
+    method: POST
+    json_body:
+      issueType: "Other"
+      content: ""
+    assertions:
+      - kind: status_in
+        expected: [400, 422]
+        oracle_ref: "M9 反馈表单 0 字边界校验"
+      - kind: json_path_not_empty
+        path: msg
+        oracle_ref: "必须返回可读校验提示"
+
+  - id: L1-FB-02
+    title: 受控提交 [AUTO-QA] 隔离测试反馈并记录反馈 ID
+    kind: http
+    platform: api
+    risk_level: L1
+    auth_profile: user_test
+    url: "${env.api_url}/account-service/ee/feedback/submit"
+    method: POST
+    json_body:
+      issueType: "Other"
+      content: "[AUTO-QA] Automated boundary smoke verification"
+    extract:
+      feedback_id: "data.id"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "M9 反馈提交成功"
+      - kind: json_path_exists
+        path: data.id
+        oracle_ref: "返回反馈 ID 以便回滚清理"
+
+teardown_steps:
+  - id: L1-FB-CLEANUP
+    restore:
+      mutation: L1-FB-02
+      key: feedback_id
+      created: true
+      url: "${env.api_url}/account-service/ee/feedback/list_qa"
+    title: 撤回/归档 [AUTO-QA] 测试反馈记录
+    kind: http
+    platform: api
+    risk_level: L1
+    auth_profile: user_test
+    url: "${env.api_url}/account-service/ee/feedback/archive"
+    method: POST
+    json_body:
+      id: "${vars.feedback_id}"
+    assertions:
+      - kind: status_in
+        expected: [200]
+        oracle_ref: "测试数据回滚成功"
+      - kind: json_path_eq
+        path: code
+        expected: 0
+        oracle_ref: "清理业务码为 0"
