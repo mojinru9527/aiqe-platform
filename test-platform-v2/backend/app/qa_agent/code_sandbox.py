@@ -483,6 +483,55 @@ def _build_subprocess_harness(
         except Exception:
             pass
 
+        try:
+            import websockets as _ws
+            _orig_ws_connect = getattr(_ws, "connect", None)
+            if callable(_orig_ws_connect):
+                def _guarded_ws_connect(uri, *args, **kwargs):
+                    _check_sandbox_url(str(uri))
+                    return _orig_ws_connect(uri, *args, **kwargs)
+                _ws.connect = _guarded_ws_connect
+        except Exception:
+            pass
+
+        try:
+            from playwright.sync_api import BrowserContext as _SyncCtx
+            _orig_sync_new_page = _SyncCtx.new_page
+
+            def _guarded_sync_new_page(self, *args, **kwargs):
+                page = _orig_sync_new_page(self, *args, **kwargs)
+                def _route_handler(route):
+                    try:
+                        _check_sandbox_url(str(route.request.url))
+                        route.continue_()
+                    except Exception:
+                        route.abort("blockedbyclient")
+                page.route("**/*", _route_handler)
+                return page
+
+            _SyncCtx.new_page = _guarded_sync_new_page
+        except Exception:
+            pass
+
+        try:
+            from playwright.async_api import BrowserContext as _AsyncCtx
+            _orig_async_new_page = _AsyncCtx.new_page
+
+            async def _guarded_async_new_page(self, *args, **kwargs):
+                page = await _orig_async_new_page(self, *args, **kwargs)
+                async def _async_route_handler(route):
+                    try:
+                        _check_sandbox_url(str(route.request.url))
+                        await route.continue_()
+                    except Exception:
+                        await route.abort("blockedbyclient")
+                await page.route("**/*", _async_route_handler)
+                return page
+
+            _AsyncCtx.new_page = _guarded_async_new_page
+        except Exception:
+            pass
+
         def emit_trace(
             step_id: str,
             *,

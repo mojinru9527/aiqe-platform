@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
+from app.core.exceptions import APIException
+from app.qa_agent import governance_store
 from app.qa_agent.adversarial_playbooks import match_adversarial_playbooks
+from app.qa_agent.code_sandbox import build_guard_from_pack
 from app.qa_agent.defect_ledger import (
     build_historical_retest_queue,
     list_defect_ledger,
@@ -24,6 +27,7 @@ from app.qa_agent.dual_attribution import (
     ReferenceProbeSnapshot,
     TargetMetricsSnapshot,
     attribute_load_or_ratelimit,
+    run_live_dual_attribution_probe,
 )
 from app.qa_agent.eval_revision import (
     EvalSuiteRevision,
@@ -31,6 +35,7 @@ from app.qa_agent.eval_revision import (
     generate_eval_suite,
     select_execution_scope,
 )
+from app.qa_agent.pack_loader import discover_packs
 from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 from app.schemas.common import R
 
@@ -42,6 +47,7 @@ _execute = require_permission("mission:execute")
 class EvalGenerateIn(BaseModel):
     pack_slug: str = Field(min_length=1, max_length=80)
     version_code: str = Field(min_length=1, max_length=64)
+    version_id: str | None = Field(default=None, max_length=36)
     requirements: str | list[dict[str, Any]]
     changed_files: list[str] = Field(default_factory=list)
     selected_playbooks: list[str] | None = None
@@ -55,6 +61,25 @@ class EvalDiffIn(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     selected_playbooks: list[str] | None = None
     execution_mode: Literal["incremental", "full"] = "incremental"
+    version_id: str | None = Field(default=None, max_length=36)
+
+
+class EvalRevisionUpdateIn(BaseModel):
+    title: str | None = Field(default=None, max_length=240)
+    cases: list[dict[str, Any]] | None = None
+
+
+class LiveDualAttributionIn(BaseModel):
+    target_url: str = Field(min_length=8, max_length=500)
+    reference_url: str = Field(default="", max_length=500)
+    pack_slug: str = Field(default="", max_length=80)
+    environment: str = Field(default="test", max_length=32)
+    method: Literal["GET", "HEAD"] = "GET"
+    ramp_steps: list[int] = Field(default_factory=lambda: [1, 2, 4])
+    max_total_requests: int = Field(default=12, ge=1, le=30)
+    expected_429_window: int | None = Field(default=None, ge=1)
+    target_p95_budget_ms: float = Field(default=1500.0, gt=0)
+    reference_p95_healthy_ms: float = Field(default=800.0, gt=0)
 
 
 class RootCauseDrilldownIn(BaseModel):
@@ -113,12 +138,23 @@ def generate_eval_revision(
         historical_retest_cases=hist_cases,
         title=body.title,
     )
-    return R.ok(rev.model_dump(mode="json"))
+    persisted = governance_store.save_eval_revision(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=body.pack_slug,
+        version_code=body.version_code,
+        version_id=body.version_id,
+        revision_dict=rev.model_dump(mode="json"),
+    )
+    return R.ok(persisted)
 
 
 @router.post("/eval-revisions/diff", response_model=R[dict])
-def diff_eval_revision(body: EvalDiffIn, current: CurrentUser = Depends(_execute)):
-    _ = current
+def diff_eval_revision(
+    body: EvalDiffIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
     prev = EvalSuiteRevision.model_validate(body.previous_revision)
     nxt = diff_eval_revisions(
         prev,
@@ -126,8 +162,49 @@ def diff_eval_revision(body: EvalDiffIn, current: CurrentUser = Depends(_execute
         changed_files=body.changed_files,
         selected_playbooks=body.selected_playbooks,
     )
+    persisted = governance_store.save_eval_revision(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=nxt.pack_slug,
+        version_code=nxt.version_code,
+        version_id=body.version_id,
+        revision_dict=nxt.model_dump(mode="json"),
+    )
     scope = select_execution_scope(nxt, mode=body.execution_mode)
-    return R.ok({"revision": nxt.model_dump(mode="json"), "execution_scope": scope})
+    return R.ok({"revision": persisted, "execution_scope": scope})
+
+
+@router.get("/eval-revisions/latest", response_model=R[dict | None])
+def get_latest_eval_revision(
+    pack_slug: str = Query(min_length=1, max_length=80),
+    version_code: str | None = Query(default=None, max_length=64),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    latest = governance_store.get_latest_eval_revision(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+        version_code=version_code,
+    )
+    return R.ok(latest)
+
+
+@router.put("/eval-revisions/{revision_id}", response_model=R[dict])
+def update_eval_revision(
+    revision_id: str,
+    body: EvalRevisionUpdateIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    updated = governance_store.update_eval_revision_cases(
+        db,
+        project_id=current.project_id or 0,
+        revision_id=revision_id,
+        cases=body.cases,
+        title=body.title,
+    )
+    return R.ok(updated)
 
 
 @router.post("/diagnostics/root-cause", response_model=R[dict])
@@ -192,3 +269,31 @@ def run_dual_attribution(body: DualAttributionIn, current: CurrentUser = Depends
         reference_p95_healthy_ms=body.reference_p95_healthy_ms,
     )
     return R.ok(report.model_dump(mode="json"))
+
+
+@router.post("/diagnostics/dual-attribution/live", response_model=R[dict])
+def run_live_dual_attribution(body: LiveDualAttributionIn, current: CurrentUser = Depends(_execute)):
+    _ = current
+    guard = None
+    if body.pack_slug:
+        pack = discover_packs().get(body.pack_slug)
+        if pack is None:
+            raise APIException(code=404, msg=f"PACK_NOT_FOUND: 未找到项目配置包 {body.pack_slug}", http_status=404)
+        guard = build_guard_from_pack(pack, body.environment)
+    try:
+        result = run_live_dual_attribution_probe(
+            target_url=body.target_url,
+            reference_url=body.reference_url,
+            method=body.method,
+            ramp_steps=body.ramp_steps,
+            max_total_requests=body.max_total_requests,
+            expected_429_window=body.expected_429_window,
+            target_p95_budget_ms=body.target_p95_budget_ms,
+            reference_p95_healthy_ms=body.reference_p95_healthy_ms,
+            guard=guard,
+        )
+    except PermissionError as exc:
+        raise APIException(code=403, msg=str(exc), http_status=403) from exc
+    except ValueError as exc:
+        raise APIException(code=400, msg=str(exc), http_status=400) from exc
+    return R.ok(result)

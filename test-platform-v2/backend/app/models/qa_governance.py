@@ -136,3 +136,20 @@ class QaKnowledgeFeedbackLog(Base):
     payload_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
     applied_by: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     applied_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class QaEvalRevision(Base):
+    """Durable store for versioned evaluation suites (Rev 1 -> Rev 2) & inline user edits."""
+
+    __tablename__ = "qa_eval_revisions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    project_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    pack_slug: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
+    version_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    version_code: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    title: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    revision_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)

@@ -11,7 +11,11 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import APIException
 from app.qa_agent import governance_store
 from app.qa_agent.change_impact import analyze_change_impact
-from app.qa_agent.code_sandbox import RunTraceStep
+from app.qa_agent.code_sandbox import (
+    CodeActSandboxRunner,
+    RunTraceStep,
+    build_guard_from_pack,
+)
 from app.qa_agent.orchestrator import (
     OrchestrationSession,
     apply_clarifications,
@@ -270,14 +274,147 @@ def apply_session_feedback(
 ) -> dict[str, Any]:
     if db is None:
         raise APIException(code=500, msg="DB_SESSION_REQUIRED", http_status=500)
+    sess_pack = ""
+    try:
+        sess_pack = _load_session(project_id, session_id, db=db).pack_slug
+    except APIException:
+        sess_pack = ""
+    enriched: list[dict[str, Any]] = []
+    for raw in items:
+        entry = dict(raw)
+        payload = dict(entry.get("payload") or {}) if isinstance(entry.get("payload"), dict) else {}
+        if sess_pack and not payload.get("pack_slug"):
+            payload["pack_slug"] = sess_pack
+        entry["payload"] = payload
+        enriched.append(entry)
     return governance_store.record_knowledge_feedback(
         db,
         project_id=project_id,
         session_id=session_id,
-        items=items,
+        items=enriched,
         applied_by=applied_by,
         version_id=version_id,
     )
+
+
+def get_session_feedback_candidates(
+    *,
+    project_id: int,
+    session_id: str,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """Derive dynamic knowledge flywheel candidates from a session's real execution findings & traces."""
+    session = _load_session(project_id, session_id, db=db)
+    report = session.report if isinstance(session.report, dict) else {}
+    items: list[dict[str, Any]] = []
+
+    for idx, finding in enumerate(report.get("findings") or [], start=1):
+        if not isinstance(finding, dict):
+            continue
+        title = str(finding.get("summary") or finding.get("reason") or f"异常规则 #{idx}")[:180]
+        items.append(
+            {
+                "candidate_id": f"rule-{idx}",
+                "item_type": "rule",
+                "title": f"沉淀回归断言：{title}",
+                "detail": str(finding.get("root_cause") or finding.get("fix_suggestion") or finding.get("reason") or ""),
+                "payload": {
+                    "pack_slug": session.pack_slug,
+                    "source": "session_finding",
+                    "fingerprint": finding.get("fingerprint", ""),
+                    "severity": finding.get("severity", "P1"),
+                    "fix_suggestion": finding.get("fix_suggestion", ""),
+                },
+            }
+        )
+
+    resilience = report.get("resilience") if isinstance(report.get("resilience"), dict) else {}
+    for idx, heal in enumerate(resilience.get("self_heal_events") or [], start=1):
+        if not isinstance(heal, dict):
+            continue
+        old_sel = str(heal.get("original_selector") or heal.get("old_selector") or "old")
+        new_sel = str(heal.get("healed_selector") or heal.get("new_selector") or "new")
+        items.append(
+            {
+                "candidate_id": f"elem-{idx}",
+                "item_type": "element",
+                "title": f"写回自愈选择器：{old_sel} -> {new_sel}"[:180],
+                "detail": str(heal.get("reason") or "运行时自愈命中更稳定定位器"),
+                "payload": {
+                    "pack_slug": session.pack_slug,
+                    "source": "self_heal",
+                    "old_selector": old_sel,
+                    "new_selector": new_sel,
+                },
+            }
+        )
+
+    for idx, row in enumerate(report.get("sub_goal_results") or [], start=1):
+        if not isinstance(row, dict) or row.get("outcome") != "PASS":
+            continue
+        items.append(
+            {
+                "candidate_id": f"auto-{idx}",
+                "item_type": "automation",
+                "title": f"固化核心巡检：{row.get('title') or row.get('target_ref') or idx}"[:180],
+                "detail": f"模式={row.get('mode', '')}，环境={session.environment}，可加入版本必跑冒烟集",
+                "payload": {
+                    "pack_slug": session.pack_slug,
+                    "source": "passed_sub_goal",
+                    "target_ref": row.get("target_ref", ""),
+                    "mode": row.get("mode", ""),
+                },
+            }
+        )
+
+    return {
+        "session_id": session.session_id,
+        "pack_slug": session.pack_slug,
+        "total": len(items),
+        "items": items[:15],
+    }
+
+
+def cancel_session(
+    *,
+    project_id: int,
+    session_id: str,
+    reason: str = "用户手动终止执行",
+    db: Session | None = None,
+) -> dict[str, Any]:
+    session = _load_session(project_id, session_id, db=db)
+    updated = session.model_copy(deep=True)
+    updated.state = "CANCELLED"
+    if isinstance(updated.report, dict):
+        updated.report = {**updated.report, "cancelled_reason": reason}
+    else:
+        updated.report = {"cancelled_reason": reason, "release_verdict": "NEEDS_INFO"}
+    _save_session(project_id, updated, db=db)
+    return updated.model_dump(mode="json")
+
+
+def run_session_sandbox_probe(
+    *,
+    project_id: int,
+    session_id: str,
+    code: str,
+    timeout_seconds: int = 30,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """Execute an AST-audited Code-Act probe bound to the session's pack/environment guard."""
+    session = _load_session(project_id, session_id, db=db)
+    pack = _resolve_pack(session.pack_slug)
+    guard = build_guard_from_pack(pack, session.environment)
+    runner = CodeActSandboxRunner(guard, timeout_seconds=timeout_seconds)
+    result = runner.run(code, run_id=f"{session.session_id}-probe")
+    if db is not None and result.trace_steps:
+        governance_store.append_run_traces(
+            db,
+            project_id=project_id,
+            session_id=session.session_id,
+            steps=result.trace_steps,
+        )
+    return result.model_dump(mode="json")
 
 
 def get_repro_pack(*, project_id: int, session_id: str, db: Session | None = None) -> dict[str, Any]:

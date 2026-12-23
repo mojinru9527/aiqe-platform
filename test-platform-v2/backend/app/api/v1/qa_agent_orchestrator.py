@@ -63,6 +63,15 @@ class SessionFeedbackIn(BaseModel):
     items: list[KnowledgeFeedbackItemIn] = Field(min_length=1, max_length=50)
 
 
+class SessionCancelIn(BaseModel):
+    reason: str = Field(default="用户手动终止执行", max_length=300)
+
+
+class SandboxProbeIn(BaseModel):
+    code: str = Field(min_length=4, max_length=16000)
+    timeout_seconds: int = Field(default=30, ge=1, le=120)
+
+
 @router.post("/impact-analysis", response_model=R[dict])
 def analyze_orchestration_impact(body: ChangeImpactIn, current: CurrentUser = Depends(_execute)):
     res = orchestrator_service.analyze_pack_change_impact(
@@ -247,6 +256,53 @@ def get_orchestration_repro_pack(
     current: CurrentUser = Depends(_read),
 ):
     res = orchestrator_service.get_repro_pack(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+        db=db,
+    )
+    return R.ok(res)
+
+
+@router.post("/{session_id}/cancel", response_model=R[dict])
+def cancel_orchestration(
+    session_id: str,
+    body: SessionCancelIn | None = None,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    res = orchestrator_service.cancel_session(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+        reason=(body.reason if body else "用户手动终止执行"),
+        db=db,
+    )
+    return R.ok(res)
+
+
+@router.post("/{session_id}/sandbox-probe", response_model=R[dict])
+def run_orchestration_sandbox_probe(
+    session_id: str,
+    body: SandboxProbeIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    res = orchestrator_service.run_session_sandbox_probe(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+        code=body.code,
+        timeout_seconds=body.timeout_seconds,
+        db=db,
+    )
+    return R.ok(res)
+
+
+@router.get("/{session_id}/feedback-candidates", response_model=R[dict])
+def list_orchestration_feedback_candidates(
+    session_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = orchestrator_service.get_session_feedback_candidates(
         project_id=current.project_id or 0,
         session_id=session_id,
         db=db,

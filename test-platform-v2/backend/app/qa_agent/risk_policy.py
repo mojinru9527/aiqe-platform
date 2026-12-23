@@ -130,11 +130,18 @@ def evaluate_autonomy(
                 allowed_origins.add(orig)
 
     has_write_step = False
+    write_auth_profiles: list[str] = []
+    prod_canary_enabled = bool(
+        is_prod and env_profile is not None and env_profile.prod_write_mode == "CONTROLLED_CANARY"
+    )
     for step in [*suite.steps, *suite.teardown_steps]:
         method = (step.method or "GET").upper()
         if step.auth_profile:
             profile = pack.auth_profiles.get(step.auth_profile)
-            if profile is None or env_name not in profile.environments or is_prod:
+            canary_profile_allowed = bool(
+                prod_canary_enabled and profile is not None and profile.canary_owned and env_name in profile.environments
+            )
+            if profile is None or env_name not in profile.environments or (is_prod and not canary_profile_allowed):
                 blocked.append(f"AUTH_SCOPE_MISMATCH: {step.id} 认证角色不适用于当前环境")
             elif env_profile:
                 base = env_profile.admin_url if profile.kind == "cookie_state" else env_profile.api_url
@@ -178,9 +185,18 @@ def evaluate_autonomy(
             if step.kind == "http" and method in _WRITE_METHODS:
                 if method != "POST" or not _is_read_post_allowed(resolved, boundary.allowed_read_post_paths):
                     has_write_step = True
+                    write_auth_profiles.append(step.auth_profile or "")
 
-    if is_prod and has_write_step and pack.risk_policy.forbid_prod_writes:
-        blocked.append("PROD_WRITE_FORBIDDEN: Write operations are strictly prohibited against production")
+    if is_prod and has_write_step:
+        if prod_canary_enabled:
+            if not suite.teardown_steps:
+                blocked.append("PROD_CANARY_TEARDOWN_REQUIRED: CONTROLLED_CANARY suites must declare teardown steps")
+            if not write_auth_profiles or not all(
+                (p := pack.auth_profiles.get(ap)) is not None and p.canary_owned for ap in write_auth_profiles
+            ):
+                blocked.append("PROD_CANARY_ACTOR_REQUIRED: all production canary write steps must use canary_owned auth_profile")
+        elif pack.risk_policy.forbid_prod_writes:
+            blocked.append("PROD_WRITE_FORBIDDEN: Write operations are strictly prohibited against production")
 
     risk_level = compute_effective_risk(pack, suite, env_name)
     if risk_level == "L1" and has_write_step and pack.risk_policy.l1_require_teardown:

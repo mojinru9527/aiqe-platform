@@ -14,6 +14,7 @@ from app.models.qa_agent import (  # noqa: F401
 )
 from app.models.qa_governance import (  # noqa: F401
     QaDefectLedger,
+    QaEvalRevision,
     QaHealPatchReview,
     QaKnowledgeFeedbackLog,
     QaOrchestrationSessionRecord,
