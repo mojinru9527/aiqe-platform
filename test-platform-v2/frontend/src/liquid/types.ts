@@ -1,6 +1,7 @@
 export interface OnboardingDiscoverResult {
   target_url: string
   origin: string
+  discovery_mode?: 'static_html' | 'playwright_spa'
   reachable: boolean
   http_status: number
   latency_ms: number
@@ -92,6 +93,7 @@ export interface EvalCaseRow {
 }
 
 export interface EvalSuiteRevisionData {
+  revision_id?: string
   pack_slug: string
   version_code: string
   revision: number
@@ -140,4 +142,42 @@ export interface HealProposalRecord {
   confidence: number
   reviewer: string
   review_note: string
+}
+
+export interface KnowledgeFeedbackEntry {
+  id: string
+  version_id: string | null
+  session_id: string
+  pack_slug: string
+  item_type: 'rule' | 'automation' | 'element'
+  title: string
+  payload: Record<string, unknown>
+  applied_by: string
+  applied_at: string | null
+}
+
+export interface FeedbackCandidateItem {
+  candidate_id: string
+  item_type: 'rule' | 'automation' | 'element'
+  title: string
+  detail: string
+  payload: Record<string, unknown>
+}
+
+export interface AutomationPrefsData {
+  pack_slug: string
+  required_suite_ids: string[]
+  alert_channel: 'webhook' | 'feishu' | 'dingtalk' | 'slack'
+  alert_webhook: string
+  notify_on_fail_only: boolean
+}
+
+export interface SandboxProbeResultData {
+  run_id: string
+  outcome: 'PASS' | 'FAIL' | 'BLOCKED' | 'TIMEOUT'
+  duration_ms: number
+  stdout: string
+  stderr: string
+  blocked_reason: string
+  trace_steps: RunTraceStepItem[]
 }

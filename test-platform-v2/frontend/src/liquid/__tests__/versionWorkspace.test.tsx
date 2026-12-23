@@ -5,11 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import VersionWorkspacePage from '../pages/VersionWorkspacePage'
 import { useLiquidStore } from '../store'
 
+const mockUpdateEnv = vi.fn().mockResolvedValue({ id: 2, prod_write_mode: 'CONTROLLED_CANARY' })
 vi.mock('@/api/environment', () => ({
   fetchEnvironments: vi.fn().mockResolvedValue([
-    { id: 1, name: 'Test 测试环境', env_type: 'test', base_url: 'https://test.example.org', is_production: false },
-    { id: 2, name: 'Prod 生产环境', env_type: 'prod', base_url: 'https://www.example.org', is_production: true },
+    { id: 1, name: 'Test 测试环境', env_type: 'test', base_url: 'https://test.example.org', is_production: false, prod_write_mode: 'STRICT_READONLY' },
+    { id: 2, name: 'Prod 生产环境', env_type: 'prod', base_url: 'https://www.example.org', is_production: true, prod_write_mode: 'STRICT_READONLY' },
   ]),
+  updateEnvironment: (...args: unknown[]) => mockUpdateEnv(...args),
 }))
 
 const mockSignoff = vi.fn().mockResolvedValue({
@@ -24,7 +26,22 @@ const mockSignoff = vi.fn().mockResolvedValue({
   fed_back_count: 3,
 })
 
-const mockFeedback = vi.fn().mockResolvedValue({ applied_count: 3, items: [] })
+const mockFeedback = vi.fn().mockResolvedValue({ applied_count: 1, items: [] })
+const mockUpdateRevision = vi.fn().mockImplementation((_id: string, body: { cases: unknown[] }) =>
+  Promise.resolve({
+    revision_id: 'rev-db-1',
+    pack_slug: 'demo-webapp',
+    version_code: 'v2.6.0',
+    revision: 1,
+    title: 'v2.6.0 Rev 1',
+    selected_playbooks: ['security_baseline'],
+    cases: body.cases,
+    coverage: { total_points: 1, covered_points: 1, coverage_rate: 1.0, uncovered_point_ids: [] },
+    diff_summary: { ADDED: 1 },
+    revision_proof: 'e'.repeat(64),
+  }),
+)
+const mockCancelSession = vi.fn().mockResolvedValue({ session_id: 'orch-persisted-1', state: 'CANCELLED' })
 
 vi.mock('../api', () => ({
   listReleaseVersions: vi.fn().mockResolvedValue({
@@ -59,6 +76,32 @@ vi.mock('../api', () => ({
     plan_digest: 'a'.repeat(64),
   }),
   executeOrchestrateSession: vi.fn().mockResolvedValue({ session_id: 'orch-persisted-1', state: 'REPORT' }),
+  cancelOrchestrateSession: (...args: unknown[]) => mockCancelSession(...args),
+  runSandboxProbe: vi.fn().mockResolvedValue({
+    run_id: 'probe-1',
+    outcome: 'PASS',
+    duration_ms: 42,
+    stdout: 'sandbox probe ok',
+    stderr: '',
+    blocked_reason: '',
+    trace_steps: [],
+  }),
+  getFeedbackCandidates: vi.fn().mockResolvedValue({
+    session_id: 'orch-persisted-1',
+    pack_slug: 'demo-webapp',
+    total: 1,
+    items: [
+      {
+        candidate_id: 'rule-1',
+        item_type: 'rule',
+        title: '沉淀回归断言：配置保存必须校验 ETag',
+        detail: '缺少 ETag 响应头',
+        payload: { source: 'session_finding' },
+      },
+    ],
+  }),
+  getLatestEvalRevision: vi.fn().mockResolvedValue(null),
+  updateEvalRevision: (...args: unknown[]) => mockUpdateRevision(...args),
   getOrchestrateTrace: vi.fn().mockResolvedValue({
     session_id: 'orch-persisted-1',
     total_steps: 1,
@@ -107,6 +150,7 @@ vi.mock('../api', () => ({
     ],
   }),
   generateEvalRevision: vi.fn().mockResolvedValue({
+    revision_id: 'rev-db-1',
     pack_slug: 'demo-webapp',
     version_code: 'v2.6.0',
     revision: 1,
@@ -210,27 +254,37 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
     renderPage()
     await waitFor(() => expect(screen.getByText('检查配置保存接口乐观锁响应头', { exact: false })).toBeTruthy())
 
-    // Switch to prod and verify dual-mode banner
+    // Switch to prod and verify dual-mode banner + DB persistence
     fireEvent.change(screen.getByLabelText('切换目标环境'), { target: { value: 'prod' } })
     expect(screen.getByText(/生产严格只读保护模式/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText('生产双档模式切换'), { target: { value: 'CONTROLLED_CANARY' } })
-    expect(screen.getByText(/生产受控金丝雀写模式/)).toBeTruthy()
+    await waitFor(() => expect(mockUpdateEnv).toHaveBeenCalledWith(2, { prod_write_mode: 'CONTROLLED_CANARY' }))
 
-    // Generate Rev 1 -> compute Rev 2 diff
+    // Generate Rev 1 -> inline edit case -> compute Rev 2 diff
     fireEvent.click(screen.getByText('生成结构化评测集'))
     await waitFor(() => expect(screen.getByText('Rev 1')).toBeTruthy())
+    fireEvent.click(screen.getByLabelText('编辑用例-FUNC-REQ-01'))
+    fireEvent.change(screen.getByLabelText('编辑预期-FUNC-REQ-01'), { target: { value: '返回 200 且带 ETag' } })
+    fireEvent.click(screen.getByText('持久化保存'))
+    await waitFor(() => expect(mockUpdateRevision).toHaveBeenCalledTimes(1))
+
     fireEvent.click(screen.getByText('生成 Rev 2 增量 Diff'))
     await waitFor(() => expect(screen.getByText('STALE_NEED_RETEST')).toBeTruthy())
   })
 
-  it('drills into root cause, submits knowledge flywheel feedback, and signs CONDITIONAL_GO', async () => {
+  it('drills into root cause, cancels session, submits dynamic flywheel feedback, and signs CONDITIONAL_GO', async () => {
     renderPage()
     await waitFor(() => expect(screen.getByText(/#1 SG-01/)).toBeTruthy())
+    expect(screen.getByAltText('步骤 SG-01 截屏缩略图')).toBeTruthy()
 
     fireEvent.click(screen.getByText(/#1 SG-01/))
     fireEvent.click(screen.getByText('根因下钻'))
     await waitFor(() => expect(screen.getByText('MISSING_OPTIMISTIC_LOCK')).toBeTruthy())
 
+    fireEvent.click(screen.getByText('终止执行'))
+    await waitFor(() => expect(mockCancelSession).toHaveBeenCalledTimes(1))
+
+    await waitFor(() => expect(screen.getByText(/沉淀回归断言/)).toBeTruthy())
     fireEvent.click(screen.getByText('一键反哺入库'))
     await waitFor(() => expect(mockFeedback).toHaveBeenCalledTimes(1))
 

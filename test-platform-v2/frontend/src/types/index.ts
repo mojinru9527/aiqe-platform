@@ -553,6 +553,7 @@ export interface Environment {
   base_url: string
   description: string
   is_production?: boolean
+  prod_write_mode?: 'STRICT_READONLY' | 'CONTROLLED_CANARY'
   access_type?: 'public' | 'internal' | string
   execution_mode?: 'on_platform' | 'runner' | string
   runner_key?: string

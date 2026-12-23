@@ -1,12 +1,15 @@
 import { useState } from 'react'
-import { Activity, Camera, Play, Square } from 'lucide-react'
+import { Activity, Play, Square, Terminal } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  cancelOrchestrateSession,
   createOrchestratePlan,
   executeOrchestrateSession,
   type RunTraceStepItem,
 } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
+import { SandboxProbeModal } from './SandboxProbeModal'
+import { ScreenshotFilmstrip } from './ScreenshotFilmstrip'
 import { useLiquidStore } from '../store'
 
 interface Props {
@@ -41,10 +44,29 @@ export function WhiteboxTracePanel({
   const [instruction, setInstruction] = useState('只读验证本版本核心主链路、安全响应头与首屏图片加载')
   const [clients, setClients] = useState<string[]>(['desktop_chromium'])
   const [running, setRunning] = useState(false)
-  const [stopped, setStopped] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
+  const [probeOpen, setProbeOpen] = useState(false)
 
   const toggleClient = (c: string) => {
     setClients((prev) => (prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c]))
+  }
+
+  const handleCancel = async () => {
+    if (!activeSessionId) {
+      setRunning(false)
+      return
+    }
+    setCancelling(true)
+    try {
+      await cancelOrchestrateSession(activeSessionId, '用户在白盒控制台手动终止执行')
+      toast.success(`会话 ${activeSessionId} 已标记终止`)
+      onSessionUpdated(activeSessionId)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '终止会话失败')
+    } finally {
+      setCancelling(false)
+      setRunning(false)
+    }
   }
 
   const handlePlanAndRun = async () => {
@@ -53,7 +75,6 @@ export function WhiteboxTracePanel({
       return
     }
     setRunning(true)
-    setStopped(false)
     try {
       const planned = await createOrchestratePlan({
         pack_slug: activePackSlug,
@@ -129,11 +150,15 @@ export function WhiteboxTracePanel({
           onChange={(e) => setInstruction(e.target.value)}
           className="glass-sub w-full rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none"
         />
-        <div className="flex items-center justify-end gap-2">
-          {running && (
-            <GlassButton variant="danger" size="sm" onClick={() => setStopped(true)}>
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <GlassButton size="sm" disabled={!activeSessionId} onClick={() => setProbeOpen(true)}>
+            <Terminal className="size-3.5" aria-hidden="true" />
+            <span>Code-Act 沙盒探针</span>
+          </GlassButton>
+          {(running || activeSessionId) && (
+            <GlassButton variant="danger" size="sm" disabled={cancelling || !activeSessionId} onClick={() => void handleCancel()}>
               <Square className="size-3" aria-hidden="true" />
-              <span>{stopped ? '正在终止…' : '终止执行'}</span>
+              <span>{cancelling ? '终止中…' : '终止执行'}</span>
             </GlassButton>
           )}
           <GlassButton variant="primary" size="sm" disabled={running} onClick={() => void handlePlanAndRun()}>
@@ -143,27 +168,7 @@ export function WhiteboxTracePanel({
         </div>
       </div>
 
-      {screenshotSteps.length > 0 && (
-        <div className="glass-sub space-y-1.5 rounded-2xl p-3">
-          <div className="flex items-center gap-1.5 font-semibold">
-            <Camera className="size-3.5" aria-hidden="true" />
-            <span>截屏回放 Filmstrip（{screenshotSteps.length} 帧）</span>
-          </div>
-          <div className="flex gap-2 overflow-x-auto pb-1">
-            {screenshotSteps.map((st) => (
-              <button
-                key={st.id}
-                type="button"
-                onClick={() => onSelectStep(st)}
-                className="glass-pill shrink-0 rounded-xl px-3 py-2 text-left"
-              >
-                <div className="font-mono font-semibold">{st.step_id}</div>
-                <div className="lg-muted max-w-[160px] truncate">{st.screenshot_path}</div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
+      <ScreenshotFilmstrip steps={screenshotSteps} onSelectStep={onSelectStep} />
 
       <div className="space-y-2">
         {traces.length === 0 ? (
@@ -197,6 +202,12 @@ export function WhiteboxTracePanel({
           })
         )}
       </div>
+      <SandboxProbeModal
+        open={probeOpen}
+        sessionId={activeSessionId}
+        onClose={() => setProbeOpen(false)}
+        onCompleted={() => activeSessionId && onSessionUpdated(activeSessionId)}
+      />
     </GlassPanel>
   )
 }

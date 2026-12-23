@@ -2,32 +2,57 @@ import client from '@/api/client'
 import type { ProdWriteMode } from './store'
 import type {
   AdversarialPlaybookItem,
+  AutomationPrefsData,
   DefectLedgerEntry,
+  EvalCaseRow,
   EvalSuiteRevisionData,
+  FeedbackCandidateItem,
   HealProposalRecord,
+  KnowledgeFeedbackEntry,
   OnboardingDiscoverResult,
   OnboardingPreflightResult,
   ReleaseVersionItem,
   RootCauseCardData,
   RunTraceStepItem,
+  SandboxProbeResultData,
 } from './types'
 
 export type {
   AdversarialPlaybookItem,
+  AutomationPrefsData,
   DefectLedgerEntry,
   EvalCaseRow,
   EvalSuiteRevisionData,
+  FeedbackCandidateItem,
   HealProposalRecord,
+  KnowledgeFeedbackEntry,
   OnboardingDiscoverResult,
   OnboardingPreflightResult,
   PreflightCheckItem,
   ReleaseVersionItem,
   RootCauseCardData,
   RunTraceStepItem,
+  SandboxProbeResultData,
 } from './types'
 
-export const discoverOnboarding = (body: { target_url: string; api_url?: string; admin_url?: string }) =>
-  client.post<unknown, OnboardingDiscoverResult>('/qa-agent/onboarding/discover', body)
+export const discoverOnboarding = (body: {
+  target_url: string
+  api_url?: string
+  admin_url?: string
+  use_browser?: boolean
+}) => client.post<unknown, OnboardingDiscoverResult>('/qa-agent/onboarding/discover', body)
+
+export const saveOnboardingRules = (body: {
+  pack_slug: string
+  rules: Array<{ title: string; detail?: string; payload?: Record<string, unknown> } | string>
+}) => client.post<unknown, { applied_count: number; items: KnowledgeFeedbackEntry[] }>('/qa-agent/onboarding/rules', body)
+
+export const listKnowledgeFeedback = (params?: {
+  pack_slug?: string
+  version_id?: string
+  item_type?: 'rule' | 'automation' | 'element'
+}) =>
+  client.get<unknown, { total: number; items: KnowledgeFeedbackEntry[] }>('/qa-agent/knowledge-feedback', { params })
 
 export const runOnboardingPreflight = (body: {
   pack_slug?: string
@@ -66,6 +91,17 @@ export const createOrchestratePlan = (body: {
 
 export const executeOrchestrateSession = (sessionId: string, body: { plan_digest: string; human_confirmed: boolean }) =>
   client.post<unknown, Record<string, unknown>>(`/qa-agent/orchestrate/${sessionId}/execute`, body)
+
+export const cancelOrchestrateSession = (sessionId: string, reason = '用户手动终止执行') =>
+  client.post<unknown, Record<string, unknown>>(`/qa-agent/orchestrate/${sessionId}/cancel`, { reason })
+
+export const runSandboxProbe = (sessionId: string, body: { code: string; timeout_seconds?: number }) =>
+  client.post<unknown, SandboxProbeResultData>(`/qa-agent/orchestrate/${sessionId}/sandbox-probe`, body)
+
+export const getFeedbackCandidates = (sessionId: string) =>
+  client.get<unknown, { session_id: string; pack_slug: string; total: number; items: FeedbackCandidateItem[] }>(
+    `/qa-agent/orchestrate/${sessionId}/feedback-candidates`,
+  )
 
 export const getOrchestrateTrace = (sessionId: string) =>
   client.get<unknown, { session_id: string; total_steps: number; steps: RunTraceStepItem[] }>(
@@ -115,11 +151,26 @@ export const diffEvalRevision = (body: {
   new_requirements: string | Array<Record<string, unknown>>
   changed_files?: string[]
   execution_mode?: 'incremental' | 'full'
+  version_id?: string
 }) =>
   client.post<unknown, { revision: EvalSuiteRevisionData; execution_scope: Record<string, unknown> }>(
     '/qa-agent/eval-revisions/diff',
     body,
   )
+
+export const getLatestEvalRevision = (pack_slug: string, version_code?: string) =>
+  client.get<unknown, EvalSuiteRevisionData | null>('/qa-agent/eval-revisions/latest', {
+    params: { pack_slug, ...(version_code ? { version_code } : {}) },
+  })
+
+export const updateEvalRevision = (revisionId: string, body: { title?: string; cases?: EvalCaseRow[] }) =>
+  client.put<unknown, EvalSuiteRevisionData>(`/qa-agent/eval-revisions/${revisionId}`, body)
+
+export const getAutomationPrefs = (packSlug: string) =>
+  client.get<unknown, AutomationPrefsData>(`/qa-agent/packs/${packSlug}/automation-prefs`)
+
+export const saveAutomationPrefs = (packSlug: string, body: Omit<AutomationPrefsData, 'pack_slug'>) =>
+  client.put<unknown, AutomationPrefsData>(`/qa-agent/packs/${packSlug}/automation-prefs`, body)
 
 export const runRootCauseDrilldown = (body: {
   case_id: string

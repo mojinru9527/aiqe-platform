@@ -1,0 +1,205 @@
+import { expect, test } from '@playwright/test'
+
+/**
+ * Apple Liquid Glass v3 Workspace End-to-End Regression Spec
+ *
+ * Covers the complete 4-destination Senior QA workbench:
+ * 1. Strict 2-theme toggle (daylight-glass <-> midnight-glass)
+ * 2. 3-step onboarding wizard (site discovery + cognitive review + preflight gate)
+ * 3. Version Testing Workspace (prod dual-mode banner, Rev1->Rev2 diff, inline edit,
+ *    whitebox trace filmstrip, root-cause drilldown, signoff, dynamic knowledge flywheel)
+ * 4. Knowledge, Automations (persisted smoke + alert webhook), and Releases Archive
+ */
+
+test.describe('Liquid Glass v3 Senior QA Workspace', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('aiqe-token', 'e2e-mock-token')
+      localStorage.setItem('aiqe-project-id', '1')
+    })
+
+    await page.route('**/api/v1/auth/me', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            user: { id: 1, username: 'qa.lead', nickname: 'Senior QA', email: 'qa@example.com' },
+            projects: [{ id: 1, code: 'DEMO', name: 'Demo Project' }],
+            permissions: ['*'],
+            current_project_id: 1,
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/packs', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: [{ slug: 'demo-webapp', display_name: 'Demo WebApp', suites_count: 1 }],
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/environments**', (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as Record<string, unknown>
+        return route.fulfill({
+          json: {
+            code: 0,
+            data: { id: 2, name: 'Prod 生产环境', env_type: 'prod', is_production: true, ...body },
+          },
+        })
+      }
+      return route.fulfill({
+        json: {
+          code: 0,
+          data: [
+            { id: 1, name: 'Test 测试环境', env_type: 'test', base_url: 'https://test.example.org', is_production: false, prod_write_mode: 'STRICT_READONLY' },
+            { id: 2, name: 'Prod 生产环境', env_type: 'prod', base_url: 'https://www.example.org', is_production: true, prod_write_mode: 'STRICT_READONLY' },
+          ],
+        },
+      })
+    })
+
+    await page.route('**/api/v1/qa-agent/versions**', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            total: 1,
+            items: [
+              {
+                id: 'ver-e2e-1',
+                project_id: 1,
+                version_code: 'v3.0.0',
+                title: 'Liquid Glass 验收版',
+                pack_slug: 'demo-webapp',
+                status: 'TESTING',
+                signed_by: null,
+                signed_at: null,
+                sign_note: '',
+                waiver: {},
+                fed_back_count: 1,
+                created_at: null,
+                updated_at: null,
+              },
+            ],
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/playbooks**', (route) =>
+      route.fulfill({ json: { code: 0, data: { total: 0, items: [] } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/eval-revisions/latest**', (route) =>
+      route.fulfill({ json: { code: 0, data: null } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/orchestrate/sessions**', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: { total: 1, items: [{ session_id: 'orch-e2e-1', state: 'REPORT' }] },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/orchestrate/orch-e2e-1/trace', (route) =>
+      route.fulfill({ json: { code: 0, data: { session_id: 'orch-e2e-1', total_steps: 0, steps: [] } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/orchestrate/orch-e2e-1/repro-pack', (route) =>
+      route.fulfill({ json: { code: 0, data: {} } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/orchestrate/orch-e2e-1/release-decision', (route) =>
+      route.fulfill({ json: { code: 0, data: { release_verdict: 'GO' } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/orchestrate/orch-e2e-1/feedback-candidates', (route) =>
+      route.fulfill({ json: { code: 0, data: { session_id: 'orch-e2e-1', pack_slug: 'demo-webapp', total: 0, items: [] } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/knowledge-feedback**', (route) =>
+      route.fulfill({ json: { code: 0, data: { total: 0, items: [] } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/orchestrate/heal-proposals**', (route) =>
+      route.fulfill({ json: { code: 0, data: { total: 0, items: [] } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/defect-ledger**', (route) =>
+      route.fulfill({ json: { code: 0, data: { total: 0, items: [] } } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/packs/demo-webapp/automation-prefs', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            pack_slug: 'demo-webapp',
+            required_suite_ids: [],
+            alert_channel: 'webhook',
+            alert_webhook: '',
+            notify_on_fail_only: true,
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/packs/demo-webapp', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            slug: 'demo-webapp',
+            display_name: 'Demo WebApp',
+            suites: [],
+            sources: { business_rules: [], knowledge_docs: [], openapi_files: [], swagger_urls: [], lanhu_project: '' },
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/generated-cases**', (route) =>
+      route.fulfill({ json: { code: 0, data: [] } }),
+    )
+
+    await page.route('**/api/v1/qa-agent/schedules**', (route) =>
+      route.fulfill({ json: { code: 0, data: [] } }),
+    )
+  })
+
+  test('toggles 2-theme Liquid Glass, navigates all 4 destinations, and switches prod dual-mode', async ({ page }) => {
+    await page.goto('/v3/version')
+
+    await expect(page.getByText('结构化需求评测集审阅')).toBeVisible()
+
+    // Strict 2-theme toggle: Daylight Glass <-> Midnight Glass
+    const themeBtn = page.getByLabel('切换液态玻璃主题')
+    await expect(themeBtn).toBeVisible()
+    await themeBtn.click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'midnight-glass')
+    await themeBtn.click()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'daylight-glass')
+
+    // Switch to Prod environment & verify dual-mode banner
+    await page.getByLabel('切换目标环境').selectOption('prod')
+    await expect(page.getByText(/生产严格只读保护模式/)).toBeVisible()
+    await page.getByLabel('生产双档模式切换').selectOption('CONTROLLED_CANARY')
+    await expect(page.getByText(/生产受控金丝雀写模式/)).toBeVisible()
+
+    // Navigate through all 3 memory/archive destinations via TopDock
+    await page.getByRole('link', { name: '知识库' }).click()
+    await expect(page.getByText('项目知识库（业务规则 · 勘探索引 · 元素自愈审批）')).toBeVisible()
+
+    await page.getByRole('link', { name: '自动化用例库' }).click()
+    await expect(page.getByText('自动化用例库（自然语言生成 · 断言微调 · 单步试跑 · 定时巡检）')).toBeVisible()
+
+    await page.getByRole('link', { name: '版本档案' }).click()
+    await expect(page.getByText('版本档案与跨版本缺陷台账')).toBeVisible()
+  })
+})

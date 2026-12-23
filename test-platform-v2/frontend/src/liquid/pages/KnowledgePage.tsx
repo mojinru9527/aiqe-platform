@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { fetchQaPackDetail } from '@/api/qaAgent'
-import { listHealProposals, reviewHealProposal } from '../api'
+import { listHealProposals, listKnowledgeFeedback, reviewHealProposal } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -23,6 +23,12 @@ export default function KnowledgePage() {
     retry: false,
   })
 
+  const { data: feedbackData } = useQuery({
+    queryKey: ['liquid-knowledge-feedback', activePackSlug],
+    queryFn: () => listKnowledgeFeedback({ pack_slug: activePackSlug }),
+    retry: false,
+  })
+
   const reviewMutation = useMutation({
     mutationFn: ({ id, decision }: { id: string; decision: 'APPROVED' | 'REJECTED' }) =>
       reviewHealProposal(id, decision, decision === 'APPROVED' ? '已人工确认选择器有效' : '已驳回'),
@@ -33,7 +39,25 @@ export default function KnowledgePage() {
     onError: (err: Error) => toast.error(err.message || '审批失败'),
   })
 
-  const rules = packDetail?.sources?.business_rules || []
+  const packRules = (packDetail?.sources?.business_rules || []).map((r) => ({
+    id: r.id,
+    title: r.title,
+    detail: r.detail,
+    sourceLabel: '初始导入',
+    tone: 'neutral' as const,
+  }))
+  const persistedRules = (feedbackData?.items || []).map((fb) => {
+    const src = String(fb.payload?.source || '')
+    const isOnboarding = src === 'onboarding_review'
+    return {
+      id: `fb-${fb.id}`,
+      title: fb.title,
+      detail: String(fb.payload?.detail || `由 ${fb.applied_by} 反哺入库 (${fb.item_type})`),
+      sourceLabel: isOnboarding ? '认知校对' : '评测反哺',
+      tone: isOnboarding ? ('accent' as const) : ('success' as const),
+    }
+  })
+  const rules = [...persistedRules, ...packRules]
   const docs = packDetail?.sources?.knowledge_docs || []
   const openapis = [...(packDetail?.sources?.openapi_files || []), ...(packDetail?.sources?.swagger_urls || [])]
   const proposals = healData?.items || []
@@ -87,20 +111,15 @@ export default function KnowledgePage() {
             <div className="glass-sub rounded-2xl p-3 lg-muted">暂无业务规则，可在版本测试完成后一键反哺沉淀。</div>
           ) : (
             <div className="space-y-2">
-              {rules.map((r) => {
-                const isFeedback = r.id.startsWith('fb') || r.detail.includes('反哺')
-                return (
-                  <div key={r.id} className="glass-sub space-y-1 rounded-2xl p-3">
-                    <div className="flex items-center justify-between gap-2 font-semibold">
-                      <span>{r.title}</span>
-                      <GlassBadge tone={isFeedback ? 'success' : 'neutral'}>
-                        {isFeedback ? '评测反哺' : '初始导入'}
-                      </GlassBadge>
-                    </div>
-                    <p className="lg-muted">{r.detail}</p>
+              {rules.map((r) => (
+                <div key={r.id} className="glass-sub space-y-1 rounded-2xl p-3">
+                  <div className="flex items-center justify-between gap-2 font-semibold">
+                    <span>{r.title}</span>
+                    <GlassBadge tone={r.tone}>{r.sourceLabel}</GlassBadge>
                   </div>
-                )
-              })}
+                  <p className="lg-muted">{r.detail}</p>
+                </div>
+              ))}
             </div>
           )}
         </GlassPanel>

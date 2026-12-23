@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, Bot, Clock, Play, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
@@ -12,6 +12,8 @@ import {
   sandboxRunCompiledCase,
   toggleQaSchedule,
 } from '@/api/qaAgent'
+import { getAutomationPrefs, saveAutomationPrefs } from '../api'
+import { AlertWebhookBar } from '../components/AlertWebhookBar'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -20,7 +22,10 @@ export default function AutomationsPage() {
   const { activePackSlug, activeEnvName } = useLiquidStore()
   const [goal, setGoal] = useState('')
   const [yamlDrafts, setYamlDrafts] = useState<Record<string, string>>({})
-  const [requiredIds, setRequiredIds] = useState<Record<string, boolean>>({})
+  const [requiredIds, setRequiredIds] = useState<string[]>([])
+  const [alertChannel, setAlertChannel] = useState<'webhook' | 'feishu' | 'dingtalk' | 'slack'>('webhook')
+  const [alertWebhook, setAlertWebhook] = useState('')
+  const [notifyFailOnly, setNotifyFailOnly] = useState(true)
 
   const { data: packDetail } = useQuery({
     queryKey: ['liquid-pack-detail', activePackSlug],
@@ -28,26 +33,55 @@ export default function AutomationsPage() {
     enabled: Boolean(activePackSlug),
     retry: false,
   })
-
   const { data: compiled = [] } = useQuery({
     queryKey: ['liquid-compiled', activePackSlug],
     queryFn: ({ signal }) => fetchCompiledCases(activePackSlug, signal),
     retry: false,
   })
-
   const { data: schedules = [] } = useQuery({
     queryKey: ['liquid-schedules', activePackSlug],
     queryFn: ({ signal }) => fetchQaSchedules(activePackSlug, signal),
     retry: false,
   })
+  const { data: prefs } = useQuery({
+    queryKey: ['liquid-automation-prefs', activePackSlug],
+    queryFn: () => getAutomationPrefs(activePackSlug),
+    enabled: Boolean(activePackSlug),
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (!prefs) return
+    setRequiredIds(prefs.required_suite_ids || [])
+    setAlertChannel(prefs.alert_channel || 'webhook')
+    setAlertWebhook(prefs.alert_webhook || '')
+    setNotifyFailOnly(prefs.notify_on_fail_only ?? true)
+  }, [prefs])
+
+  const savePrefsMutation = useMutation({
+    mutationFn: (nextIds?: string[]) =>
+      saveAutomationPrefs(activePackSlug, {
+        required_suite_ids: nextIds ?? requiredIds,
+        alert_channel: alertChannel,
+        alert_webhook: alertWebhook,
+        notify_on_fail_only: notifyFailOnly,
+      }),
+    onSuccess: (saved) => {
+      setRequiredIds(saved.required_suite_ids)
+      void queryClient.invalidateQueries({ queryKey: ['liquid-automation-prefs', activePackSlug] })
+      toast.success('冒烟必跑与群告警配置已持久化入库')
+    },
+    onError: (err: Error) => toast.error(err.message || '保存巡检配置失败'),
+  })
+
+  const toggleRequiredSuite = (suiteId: string) => {
+    const next = requiredIds.includes(suiteId) ? requiredIds.filter((x) => x !== suiteId) : [...requiredIds, suiteId]
+    setRequiredIds(next)
+    savePrefsMutation.mutate(next)
+  }
 
   const compileMutation = useMutation({
-    mutationFn: () =>
-      compileQaCase({
-        pack_slug: activePackSlug,
-        goal: goal.trim(),
-        allow_deterministic_fallback: true,
-      }),
+    mutationFn: () => compileQaCase({ pack_slug: activePackSlug, goal: goal.trim(), allow_deterministic_fallback: true }),
     onSuccess: (created) => {
       setGoal('')
       void queryClient.invalidateQueries({ queryKey: ['liquid-compiled', activePackSlug] })
@@ -57,8 +91,7 @@ export default function AutomationsPage() {
   })
 
   const trialMutation = useMutation({
-    mutationFn: ({ caseId, yaml }: { caseId: string; yaml?: string }) =>
-      sandboxRunCompiledCase(caseId, yaml),
+    mutationFn: ({ caseId, yaml }: { caseId: string; yaml?: string }) => sandboxRunCompiledCase(caseId, yaml),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['liquid-compiled', activePackSlug] })
       toast.success(`单步试跑完成：${res.run.outcome}`)
@@ -77,12 +110,7 @@ export default function AutomationsPage() {
     mutationFn: async (suiteId: string) => {
       const existing = schedules.find((s) => s.suite_id === suiteId)
       if (existing) return toggleQaSchedule(existing.id, !existing.enabled)
-      return createQaSchedule({
-        pack_slug: activePackSlug,
-        suite_id: suiteId,
-        environment: activeEnvName || 'test',
-        interval_minutes: 60,
-      })
+      return createQaSchedule({ pack_slug: activePackSlug, suite_id: suiteId, environment: activeEnvName || 'test', interval_minutes: 60 })
     },
     onSuccess: (sched) => {
       void queryClient.invalidateQueries({ queryKey: ['liquid-schedules', activePackSlug] })
@@ -112,15 +140,22 @@ export default function AutomationsPage() {
             onChange={(e) => setGoal(e.target.value)}
             className="glass-sub min-w-[260px] flex-1 rounded-full px-4 py-2 text-xs focus:outline-none"
           />
-          <GlassButton
-            variant="primary"
-            disabled={!goal.trim() || compileMutation.isPending}
-            onClick={() => compileMutation.mutate()}
-          >
+          <GlassButton variant="primary" disabled={!goal.trim() || compileMutation.isPending} onClick={() => compileMutation.mutate()}>
             <Sparkles className="size-3.5" aria-hidden="true" />
             <span>{compileMutation.isPending ? '生成中…' : '自然语言生成自动化用例'}</span>
           </GlassButton>
         </div>
+
+        <AlertWebhookBar
+          channel={alertChannel}
+          webhook={alertWebhook}
+          notifyFailOnly={notifyFailOnly}
+          saving={savePrefsMutation.isPending}
+          onChannelChange={setAlertChannel}
+          onWebhookChange={setAlertWebhook}
+          onNotifyFailOnlyChange={setNotifyFailOnly}
+          onSave={() => savePrefsMutation.mutate(undefined)}
+        />
       </GlassPanel>
 
       {compiled.length > 0 && (
@@ -144,12 +179,7 @@ export default function AutomationsPage() {
                     style={{ background: 'var(--lg-code-bg)' }}
                   />
                   <div className="flex justify-end">
-                    <GlassButton
-                      variant="primary"
-                      size="sm"
-                      disabled={trialMutation.isPending}
-                      onClick={() => trialMutation.mutate({ caseId: c.id, yaml: draft })}
-                    >
+                    <GlassButton variant="primary" size="sm" disabled={trialMutation.isPending} onClick={() => trialMutation.mutate({ caseId: c.id, yaml: draft })}>
                       <Play className="size-3" aria-hidden="true" />
                       <span>单步沙箱试跑</span>
                     </GlassButton>
@@ -164,7 +194,7 @@ export default function AutomationsPage() {
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {suites.map((suite) => {
           const sched = schedules.find((s) => s.suite_id === suite.suite_id)
-          const required = requiredIds[suite.suite_id] ?? suite.tags.includes('smoke')
+          const required = requiredIds.includes(suite.suite_id)
           return (
             <GlassPanel key={suite.suite_id} className="space-y-3 p-4">
               <div className="flex items-start justify-between gap-2">
@@ -177,11 +207,7 @@ export default function AutomationsPage() {
               <p className="lg-muted">{suite.description || '标准确定性回归套件'}</p>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--lg-border-outer)' }}>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
-                  <input
-                    type="checkbox"
-                    checked={required}
-                    onChange={() => setRequiredIds((prev) => ({ ...prev, [suite.suite_id]: !required }))}
-                  />
+                  <input type="checkbox" checked={required} onChange={() => toggleRequiredSuite(suite.suite_id)} />
                   <span>版本必跑冒烟</span>
                 </label>
                 <div className="flex items-center gap-1.5">

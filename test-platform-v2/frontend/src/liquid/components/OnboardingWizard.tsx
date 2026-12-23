@@ -5,6 +5,7 @@ import {
   createReleaseVersion,
   discoverOnboarding,
   runOnboardingPreflight,
+  saveOnboardingRules,
   type OnboardingDiscoverResult,
   type OnboardingPreflightResult,
 } from '../api'
@@ -35,6 +36,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const [accountSlots, setAccountSlots] = useState('STAGE_USER_A,STAGE_USER_B')
 
   const [discovering, setDiscovering] = useState(false)
+  const [useBrowser, setUseBrowser] = useState(true)
   const [discoverRes, setDiscoverRes] = useState<OnboardingDiscoverResult | null>(null)
   const [rules, setRules] = useState<DraftRule[]>(DEFAULT_RULES)
   const [preflighting, setPreflighting] = useState(false)
@@ -44,9 +46,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const handleDiscover = async () => {
     setDiscovering(true)
     try {
-      const res = await discoverOnboarding({ target_url: pcUrl, api_url: apiUrl })
+      const res = await discoverOnboarding({ target_url: pcUrl, api_url: apiUrl, use_browser: useBrowser })
       setDiscoverRes(res)
-      toast.success(`自动勘探完成：发现 ${res.discovered_routes.length} 个路由与 ${res.discovered_controls.length} 个控件`)
+      toast.success(`自动勘探完成（${res.discovery_mode || 'static_html'}）：发现 ${res.discovered_routes.length} 个路由与 ${res.discovered_controls.length} 个控件`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '自动勘探失败')
     } finally {
@@ -78,13 +80,16 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const handleFinish = async () => {
     setFinishing(true)
     try {
-      const created = await createReleaseVersion({
-        version_code: versionCode.trim() || 'v1.0.0',
-        title: `${versionCode.trim()} · ${projectName.trim()}`,
-        pack_slug: activePackSlug,
-      })
+      const validRules = rules.filter((r) => r.text.trim())
+      if (validRules.length > 0) {
+        await saveOnboardingRules({
+          pack_slug: activePackSlug,
+          rules: validRules.map((r) => ({ title: r.text.trim(), detail: r.redline ? '红线规则（接入认知校对）' : '常规业务规则（接入认知校对）', payload: { redline: r.redline } })),
+        })
+      }
+      const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: `${versionCode.trim()} · ${projectName.trim()}`, pack_slug: activePackSlug })
       setActiveVersionId(created.id)
-      toast.success(`版本 ${created.version_code} 已创建并就绪`)
+      toast.success(`已持久化 ${validRules.length} 条认知规则，版本 ${created.version_code} 就绪`)
       onComplete()
     } catch {
       onComplete()
@@ -150,6 +155,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
                   <span>零文档自动勘探测试环境（Site Discovery）</span>
                 </div>
                 <p className="lg-muted">自动探测核心路由、交互控件选择器与 XHR 接口清单，无需手动整理文档。</p>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+                  <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} />
+                  <span>启用无头浏览器深度渲染 SPA 路由与实时 XHR</span>
+                </label>
               </div>
               <GlassButton variant="primary" onClick={() => void handleDiscover()} disabled={discovering}>
                 <Compass className="size-3.5" aria-hidden="true" />
