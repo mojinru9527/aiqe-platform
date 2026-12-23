@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Check, Compass, Rocket, Search, Shield, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   createReleaseVersion,
@@ -97,7 +98,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
       <GlassPanel className="space-y-5 p-6 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <GlassBadge tone="accent">✨ 资深测试 3 步无痛接入新项目</GlassBadge>
+            <GlassBadge tone="accent">
+              <Sparkles className="size-3.5" aria-hidden="true" />
+              <span>资深测试 3 步无痛接入新项目</span>
+            </GlassBadge>
             <h1 className="text-xl font-bold tracking-tight">接入多端环境、自动勘探或导入资料、体检全绿即开测</h1>
           </div>
           <GlassButton size="sm" onClick={onComplete}>返回工作台</GlassButton>
@@ -109,8 +113,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
             const tone = step === n ? 'var(--lg-accent-soft)' : step > n ? 'var(--lg-success-soft)' : 'var(--lg-surface-subtle)'
             const color = step === n ? 'var(--lg-accent)' : step > n ? 'var(--lg-success)' : 'var(--lg-muted)'
             return (
-              <div key={title} className="rounded-xl px-3 py-2 text-center font-semibold" style={{ background: tone, color }}>
-                {step > n ? '✓ ' : ''}{title}
+              <div key={title} className="inline-flex items-center justify-center gap-1 rounded-xl px-3 py-2 text-center font-semibold" style={{ background: tone, color }}>
+                {step > n && <Check className="size-3.5" aria-hidden="true" />}
+                <span>{title}</span>
               </div>
             )
           })}
@@ -124,14 +129,14 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
               <label className="block space-y-1"><span className="font-medium">Web PC 测试地址</span><input value={pcUrl} onChange={(e) => setPcUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
               <label className="block space-y-1"><span className="font-medium">H5 / 移动端地址</span><input value={h5Url} onChange={(e) => setH5Url(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
               <label className="block space-y-1"><span className="font-medium">API Base URL</span><input value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">生产地址（默认 🔒 严格只读锁）</span><input value={prodUrl} onChange={(e) => setProdUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">生产地址（默认严格只读锁）</span><input value={prodUrl} onChange={(e) => setProdUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
             </div>
             <label className="block space-y-1">
-              <span className="font-medium">👥 测试账号凭证槽位（逗号分隔环境变量句柄，绝不落明文密码）</span>
+              <span className="font-medium">测试账号凭证槽位（逗号分隔环境变量句柄，绝不落明文密码）</span>
               <input value={accountSlots} onChange={(e) => setAccountSlots(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
             </label>
             <div className="flex justify-end">
-              <GlassButton variant="primary" onClick={() => setStep(2)}>下一步：自动勘探 / 导入资料 →</GlassButton>
+              <GlassButton variant="primary" onClick={() => setStep(2)}>下一步：自动勘探 / 导入资料</GlassButton>
             </div>
           </div>
         )}
@@ -140,22 +145,26 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
           <div className="space-y-4">
             <div className="glass-sub flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4" style={{ borderColor: 'var(--lg-accent)' }}>
               <div className="max-w-xl space-y-1">
-                <div className="text-sm font-bold" style={{ color: 'var(--lg-accent)' }}>🕷️ 零文档自动勘探测试环境（Site Discovery）</div>
+                <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--lg-accent)' }}>
+                  <Compass className="size-4" aria-hidden="true" />
+                  <span>零文档自动勘探测试环境（Site Discovery）</span>
+                </div>
                 <p className="lg-muted">自动探测核心路由、交互控件选择器与 XHR 接口清单，无需手动整理文档。</p>
               </div>
               <GlassButton variant="primary" onClick={() => void handleDiscover()} disabled={discovering}>
-                {discovering ? '勘探中…' : '🕷️ 一键自动勘探环境'}
+                <Compass className="size-3.5" aria-hidden="true" />
+                <span>{discovering ? '勘探中…' : '一键自动勘探环境'}</span>
               </GlassButton>
             </div>
             {discoverRes && (
               <div className="glass-sub rounded-2xl p-3 font-medium" style={{ background: 'var(--lg-success-soft)', color: 'var(--lg-success)' }}>
-                ✓ 勘探完成（HTTP {discoverRes.http_status} · {discoverRes.latency_ms}ms）：发现 {discoverRes.discovered_routes.length} 个路由、
+                勘探完成（HTTP {discoverRes.http_status} · {discoverRes.latency_ms}ms）：发现 {discoverRes.discovered_routes.length} 个路由、
                 {discoverRes.discovered_controls.length} 个控件、{discoverRes.discovered_xhr_endpoints.length} 个 XHR 接口。
               </div>
             )}
             <div className="flex items-center justify-between">
-              <GlassButton onClick={() => setStep(1)}>← 上一步</GlassButton>
-              <GlassButton variant="primary" onClick={() => setStep(3)}>下一步：AI 认知校对与一键体检 →</GlassButton>
+              <GlassButton onClick={() => setStep(1)}>上一步</GlassButton>
+              <GlassButton variant="primary" onClick={() => setStep(3)}>下一步：AI 认知校对与一键体检</GlassButton>
             </div>
           </div>
         )}
@@ -163,7 +172,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
         {step === 3 && (
           <div className="space-y-4">
             <div className="glass-sub space-y-2 rounded-2xl p-4">
-              <div className="font-bold">🧐 AI 认知校对（可随时纠偏或切换红线）</div>
+              <div className="font-bold">AI 认知校对（可随时纠偏或切换红线）</div>
               {rules.map((r, idx) => (
                 <div key={r.id} className="glass-pill flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
                   <input
@@ -177,9 +186,12 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
                       size="sm"
                       onClick={() => setRules((prev) => prev.map((it) => (it.id === r.id ? { ...it, redline: !it.redline } : it)))}
                     >
-                      {r.redline ? '🛡️ 红线' : '常规规则'}
+                      {r.redline && <Shield className="size-3" aria-hidden="true" />}
+                      <span>{r.redline ? '红线' : '常规规则'}</span>
                     </GlassButton>
-                    <GlassButton size="sm" onClick={() => setRules((prev) => prev.filter((it) => it.id !== r.id))}>✕</GlassButton>
+                    <GlassButton size="sm" aria-label="删除规则" onClick={() => setRules((prev) => prev.filter((it) => it.id !== r.id))}>
+                      <X className="size-3.5" aria-hidden="true" />
+                    </GlassButton>
                   </div>
                 </div>
               ))}
@@ -188,11 +200,12 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
             <div className="glass-sub space-y-3 rounded-2xl p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="font-bold">🔍 接入前四项一键体检（Preflight）</div>
+                  <div className="font-bold">接入前四项一键体检（Preflight）</div>
                   <div className="lg-muted">校验多端可达、账号凭证槽位、安全红线与 LLM 连通性。</div>
                 </div>
                 <GlassButton variant="primary" onClick={() => void handlePreflight()} disabled={preflighting}>
-                  {preflighting ? '体检中…' : '🔍 立即运行一键体检'}
+                  <Search className="size-3.5" aria-hidden="true" />
+                  <span>{preflighting ? '体检中…' : '立即运行一键体检'}</span>
                 </GlassButton>
               </div>
               {preflightRes && (
@@ -201,7 +214,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
                     <div key={c.key} className="glass-pill flex items-center justify-between gap-2 rounded-xl px-3 py-2">
                       <span className="font-semibold">{c.title}</span>
                       <GlassBadge tone={c.ok ? 'success' : c.severity === 'BLOCKER' ? 'danger' : 'warning'}>
-                        {c.ok ? '✓ PASS' : c.severity}
+                        {c.ok ? 'PASS' : c.severity}
                       </GlassBadge>
                     </div>
                   ))}
@@ -210,9 +223,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
             </div>
 
             <div className="flex items-center justify-between">
-              <GlassButton onClick={() => setStep(2)}>← 上一步</GlassButton>
+              <GlassButton onClick={() => setStep(2)}>上一步</GlassButton>
               <GlassButton variant="success" disabled={!preflightRes?.ok || finishing} onClick={() => void handleFinish()}>
-                {finishing ? '创建版本中…' : '🚀 体检通过 · 进入版本测试工作台 →'}
+                <Rocket className="size-3.5" aria-hidden="true" />
+                <span>{finishing ? '创建版本中…' : '体检通过 · 进入版本测试工作台'}</span>
               </GlassButton>
             </div>
           </div>

@@ -183,10 +183,10 @@ export const router = createBrowserRouter([
     ),
     children: [
       { index: true, element: <Navigate to="/v3/version" replace /> },
-      { path: 'version', element: <PageLoader><LiquidFoundationHome sectionTitle="🚀 版本测试工作台" /></PageLoader> },
-      { path: 'knowledge', element: <PageLoader><LiquidFoundationHome sectionTitle="🧠 项目知识库" /></PageLoader> },
-      { path: 'automations', element: <PageLoader><LiquidFoundationHome sectionTitle="🤖 自动化用例库" /></PageLoader> },
-      { path: 'releases', element: <PageLoader><LiquidFoundationHome sectionTitle="📅 版本档案与缺陷账本" /></PageLoader> },
+      { path: 'version', element: <PageLoader><LiquidFoundationHome sectionTitle="版本测试工作台" /></PageLoader> },
+      { path: 'knowledge', element: <PageLoader><LiquidFoundationHome sectionTitle="项目知识库" /></PageLoader> },
+      { path: 'automations', element: <PageLoader><LiquidFoundationHome sectionTitle="自动化用例库" /></PageLoader> },
+      { path: 'releases', element: <PageLoader><LiquidFoundationHome sectionTitle="版本档案与缺陷账本" /></PageLoader> },
     ],
   },
   {

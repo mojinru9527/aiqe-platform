@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { Globe, Plus } from 'lucide-react'
 import { listReleaseVersions } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
@@ -26,10 +27,12 @@ export default function FoundationHome({ sectionTitle = '版本测试工作台' 
         </div>
         <div className="flex flex-wrap gap-2">
           <GlassButton variant="primary" onClick={() => setOnboardingOpen(true)}>
-            + 3 步导入新项目与一键体检
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span>3 步导入新项目与一键体检</span>
           </GlassButton>
           <GlassButton onClick={() => openSettings('envs')}>
-            🌐 管理目标环境与生产双档策略
+            <Globe className="size-3.5" aria-hidden="true" />
+            <span>管理目标环境与生产双档策略</span>
           </GlassButton>
         </div>
       </GlassPanel>

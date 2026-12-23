@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Lock, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   createEnvironment,
@@ -27,7 +28,7 @@ export function EnvironmentManager() {
   const { activePackSlug, prodWriteModes, setProdWriteMode } = useLiquidStore()
   const [form, setForm] = useState<EnvFormState>(EMPTY_FORM)
   const [editing, setEditing] = useState(false)
-  const [probeStatus, setProbeStatus] = useState<Record<string, string>>({})
+  const [probeStatus, setProbeStatus] = useState<Record<string, { ok: boolean; label: string }>>({})
 
   const { data: envs = [], isLoading } = useQuery({
     queryKey: ['liquid-environments'],
@@ -71,7 +72,7 @@ export function EnvironmentManager() {
 
   const testConnectivity = async (env: Environment) => {
     const key = String(env.id)
-    setProbeStatus((prev) => ({ ...prev, [key]: '检测中…' }))
+    setProbeStatus((prev) => ({ ...prev, [key]: { ok: true, label: '检测中…' } }))
     try {
       const res = await runOnboardingPreflight({
         pack_slug: activePackSlug,
@@ -79,9 +80,9 @@ export function EnvironmentManager() {
         urls: env.base_url ? { web_url: env.base_url } : undefined,
         denied_paths: ['/pay', '/withdraw', '/refund'],
       })
-      setProbeStatus((prev) => ({ ...prev, [key]: res.ok ? '✓ 可达' : `✕ ${res.status}` }))
+      setProbeStatus((prev) => ({ ...prev, [key]: { ok: res.ok, label: res.ok ? '可达' : res.status } }))
     } catch {
-      setProbeStatus((prev) => ({ ...prev, [key]: '✕ 连通异常' }))
+      setProbeStatus((prev) => ({ ...prev, [key]: { ok: false, label: '连通异常' } }))
     }
   }
 
@@ -117,7 +118,8 @@ export function EnvironmentManager() {
             setEditing((v) => !v)
           }}
         >
-          {editing ? '收起表单' : '+ 新增环境'}
+          <Plus className="size-3.5" aria-hidden="true" />
+          <span>{editing ? '收起表单' : '新增环境'}</span>
         </GlassButton>
       </div>
 
@@ -161,26 +163,24 @@ export function EnvironmentManager() {
       {isLoading ? (
         <div className="glass-sub rounded-2xl p-4 text-center lg-muted">正在加载目标环境…</div>
       ) : envs.length === 0 ? (
-        <div className="glass-sub rounded-2xl p-4 text-center lg-muted">暂无已配置环境，请点击右上角「+ 新增环境」。</div>
+        <div className="glass-sub rounded-2xl p-4 text-center lg-muted">暂无已配置环境，请点击右上角新增环境。</div>
       ) : (
         <div className="space-y-2">
           {envs.map((env) => {
             const isProd = Boolean(env.is_production || env.env_type === 'prod')
             const modeKey = `${activePackSlug}:${env.id}`
             const prodMode: ProdWriteMode = prodWriteModes[modeKey] || 'STRICT_READONLY'
+            const probe = probeStatus[String(env.id)]
             return (
               <div key={env.id} className="glass-sub space-y-2 rounded-2xl p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="font-semibold">{env.name}</span>
                     <GlassBadge tone={isProd ? 'warning' : 'success'}>
-                      {isProd ? '🔒 生产环境' : env.env_type || 'test'}
+                      {isProd && <Lock className="size-3" aria-hidden="true" />}
+                      <span>{isProd ? '生产环境' : env.env_type || 'test'}</span>
                     </GlassBadge>
-                    {probeStatus[String(env.id)] && (
-                      <GlassBadge tone={probeStatus[String(env.id)].startsWith('✓') ? 'success' : 'danger'}>
-                        {probeStatus[String(env.id)]}
-                      </GlassBadge>
-                    )}
+                    {probe && <GlassBadge tone={probe.ok ? 'success' : 'danger'}>{probe.label}</GlassBadge>}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <GlassButton size="sm" onClick={() => void testConnectivity(env)}>测连通</GlassButton>
@@ -190,7 +190,10 @@ export function EnvironmentManager() {
                 </div>
                 <div className="font-mono lg-muted">{env.base_url || '未配置 URL'}</div>
                 {isProd && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-2" style={{ background: 'var(--lg-warning-soft)' }}>
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-2"
+                    style={{ background: 'var(--lg-warning-soft)' }}
+                  >
                     <span className="font-medium" style={{ color: 'var(--lg-warning)' }}>生产写策略：</span>
                     <select
                       aria-label={`生产写策略-${env.name}`}
@@ -198,8 +201,8 @@ export function EnvironmentManager() {
                       onChange={(e) => setProdWriteMode(modeKey, e.target.value as ProdWriteMode)}
                       className="glass-pill rounded-full px-2.5 py-1 text-xs font-medium"
                     >
-                      <option value="STRICT_READONLY">🔒 STRICT_READONLY（严格只读）</option>
-                      <option value="CONTROLLED_CANARY">🧪 CONTROLLED_CANARY（金丝雀受控写+0残留）</option>
+                      <option value="STRICT_READONLY">STRICT_READONLY（严格只读）</option>
+                      <option value="CONTROLLED_CANARY">CONTROLLED_CANARY（金丝雀受控写+0残留）</option>
                     </select>
                   </div>
                 )}

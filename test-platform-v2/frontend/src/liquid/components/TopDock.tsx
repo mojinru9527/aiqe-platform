@@ -1,13 +1,14 @@
+import { Bot, Brain, Calendar, Moon, Plus, Rocket, Settings, Sun } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router'
 import type { QaPackSummary } from '@/api/qaAgent'
 import { GlassButton } from '../primitives'
 import { useLiquidStore } from '../store'
 
 const NAV_TABS = [
-  { path: '/v3/version', label: '🚀 版本测试' },
-  { path: '/v3/knowledge', label: '🧠 项目知识库' },
-  { path: '/v3/automations', label: '🤖 自动化用例' },
-  { path: '/v3/releases', label: '📅 版本档案' },
+  { path: '/v3/version', label: '版本测试', Icon: Rocket },
+  { path: '/v3/knowledge', label: '项目知识库', Icon: Brain },
+  { path: '/v3/automations', label: '自动化用例', Icon: Bot },
+  { path: '/v3/releases', label: '版本档案', Icon: Calendar },
 ] as const
 
 export function TopDock({ packs }: { packs: QaPackSummary[] }) {
@@ -57,11 +58,11 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               style={{ color: 'var(--lg-text)' }}
             >
               {packs.length === 0 ? (
-                <option value={activePackSlug}>📦 {activePackSlug}</option>
+                <option value={activePackSlug}>{activePackSlug}</option>
               ) : (
                 packs.map((p) => (
                   <option key={p.slug} value={p.slug}>
-                    📦 {p.display_name}
+                    {p.display_name}
                   </option>
                 ))
               )}
@@ -71,7 +72,8 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               onClick={() => setOnboardingOpen(!onboardingOpen)}
               style={{ color: 'var(--lg-accent)' }}
             >
-              + 导入新项目
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span>导入新项目</span>
             </GlassButton>
           </div>
         </div>
@@ -80,24 +82,25 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
           aria-label="主工作区"
           className="glass-sub flex items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full p-1"
         >
-          {NAV_TABS.map((tab) => {
-            const active = !onboardingOpen && location.pathname.startsWith(tab.path)
+          {NAV_TABS.map(({ path, label, Icon }) => {
+            const active = !onboardingOpen && location.pathname.startsWith(path)
             return (
               <button
-                key={tab.path}
+                key={path}
                 type="button"
                 onClick={() => {
                   setOnboardingOpen(false)
-                  navigate(tab.path)
+                  navigate(path)
                 }}
-                className="rounded-full px-3.5 py-1.5 text-xs font-medium transition-all"
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
                 style={{
                   background: active ? 'var(--lg-surface-strong)' : 'transparent',
                   color: active ? 'var(--lg-text)' : 'var(--lg-muted)',
                   boxShadow: active ? 'var(--lg-shadow-sm)' : 'none',
                 }}
               >
-                {tab.label}
+                <Icon className="size-3.5" aria-hidden="true" />
+                <span>{label}</span>
               </button>
             )
           })}
@@ -105,14 +108,15 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
 
         <div className="flex items-center gap-2">
           <GlassButton size="sm" onClick={() => openSettings('envs')} title="目标环境 / AI 模型 / 账号池 / 安全红线">
-            ⚙️ 项目设置
+            <Settings className="size-3.5" aria-hidden="true" />
+            <span>项目设置</span>
           </GlassButton>
-          <GlassButton
-            size="sm"
-            onClick={toggleTheme}
-            aria-label="切换液态玻璃主题"
-          >
-            <span>{theme === 'daylight' ? '☀️' : '🌙'}</span>
+          <GlassButton size="sm" onClick={toggleTheme} aria-label="切换液态玻璃主题">
+            {theme === 'daylight' ? (
+              <Sun className="size-3.5" aria-hidden="true" />
+            ) : (
+              <Moon className="size-3.5" aria-hidden="true" />
+            )}
             <span>{theme === 'daylight' ? '白昼玻璃' : '暗夜玻璃'}</span>
           </GlassButton>
         </div>

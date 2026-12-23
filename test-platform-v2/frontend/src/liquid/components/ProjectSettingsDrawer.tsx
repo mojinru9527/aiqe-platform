@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Bot, Globe, Lock, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { fetchAiProviders, testAiProviderConnection } from '@/api/aiConfig'
 import type { QaPackSummary } from '@/api/qaAgent'
@@ -7,11 +8,11 @@ import { GlassBadge, GlassButton, GlassDrawer } from '../primitives'
 import { useLiquidStore, type SettingsTab } from '../store'
 import { EnvironmentManager } from './EnvironmentManager'
 
-const TABS: Array<{ id: SettingsTab; label: string }> = [
-  { id: 'envs', label: '🌐 目标环境管理' },
-  { id: 'llm', label: '🤖 AI 模型' },
-  { id: 'accounts', label: '👥 账号角色池' },
-  { id: 'safety', label: '🔒 安全红线' },
+const TABS = [
+  { id: 'envs' as SettingsTab, label: '目标环境管理', Icon: Globe },
+  { id: 'llm' as SettingsTab, label: 'AI 模型', Icon: Bot },
+  { id: 'accounts' as SettingsTab, label: '账号角色池', Icon: Users },
+  { id: 'safety' as SettingsTab, label: '安全红线', Icon: Lock },
 ]
 
 export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSummary }) {
@@ -40,25 +41,26 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
   return (
     <GlassDrawer
       open={settingsOpen}
-      title="⚙️ 项目设置（收口面板）"
+      title="项目设置（收口面板）"
       subtitle="目标环境 · AI 模型 · 多端账号池 · 安全红线"
       onClose={closeSettings}
     >
       <div className="flex flex-wrap gap-1.5">
-        {TABS.map((t) => {
-          const active = settingsTab === t.id
+        {TABS.map(({ id, label, Icon }) => {
+          const active = settingsTab === id
           return (
             <button
-              key={t.id}
+              key={id}
               type="button"
-              onClick={() => setSettingsTab(t.id)}
-              className="rounded-full px-3 py-1.5 text-xs font-medium transition-all"
+              onClick={() => setSettingsTab(id)}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium transition-colors"
               style={{
                 background: active ? 'var(--lg-accent-soft)' : 'var(--lg-surface-subtle)',
                 color: active ? 'var(--lg-accent)' : 'var(--lg-muted)',
               }}
             >
-              {t.label}
+              <Icon className="size-3.5" aria-hidden="true" />
+              <span>{label}</span>
             </button>
           )
         })}
@@ -99,7 +101,10 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
 
       {settingsTab === 'accounts' && (
         <div className="glass-sub space-y-2 rounded-2xl p-4">
-          <div className="font-semibold">👥 账号角色池（仅存环境变量句柄，绝不落明文密码）</div>
+          <div className="flex items-center gap-1.5 font-semibold">
+            <Users className="size-4" aria-hidden="true" />
+            <span>账号角色池（仅存环境变量句柄，绝不落明文密码）</span>
+          </div>
           <p className="lg-muted">
             当前配置包：<span className="font-mono">{activePack?.slug || '未选择'}</span>。支持声明{' '}
             <code className="font-mono">canary_owned: true</code> 专用于生产金丝雀受控写入。
@@ -114,7 +119,10 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
 
       {settingsTab === 'safety' && (
         <div className="glass-sub space-y-2.5 rounded-2xl p-4">
-          <div className="font-semibold">🔒 平台永久安全红线（Fail-Closed 硬锁）</div>
+          <div className="flex items-center gap-1.5 font-semibold">
+            <Lock className="size-4" aria-hidden="true" />
+            <span>平台永久安全红线（Fail-Closed 硬锁）</span>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {(activePack?.target_boundary?.denied_paths || ['/pay', '/withdraw', '/refund', '/drop']).map((path) => (
               <GlassBadge key={path} tone="danger">{path}</GlassBadge>

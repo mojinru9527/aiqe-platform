@@ -110,16 +110,16 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
     render(wrap(<OnboardingWizard onComplete={onComplete} />))
 
     // Step 1 -> Step 2
-    fireEvent.click(screen.getByText('下一步：自动勘探 / 导入资料 →'))
-    fireEvent.click(screen.getByText('🕷️ 一键自动勘探环境'))
+    fireEvent.click(screen.getByText('下一步：自动勘探 / 导入资料'))
+    fireEvent.click(screen.getByText('一键自动勘探环境'))
     await waitFor(() => expect(screen.getByText(/发现 1 个路由/)).toBeTruthy())
 
     // Step 2 -> Step 3
-    fireEvent.click(screen.getByText('下一步：AI 认知校对与一键体检 →'))
-    const finishBtn = screen.getByText(/体检通过 · 进入版本测试工作台/) as HTMLButtonElement
+    fireEvent.click(screen.getByText('下一步：AI 认知校对与一键体检'))
+    const finishBtn = screen.getByRole('button', { name: /体检通过 · 进入版本测试工作台/ }) as HTMLButtonElement
     expect(finishBtn.disabled).toBe(true)
 
-    fireEvent.click(screen.getByText('🔍 立即运行一键体检'))
+    fireEvent.click(screen.getByText('立即运行一键体检'))
     await waitFor(() => expect(finishBtn.disabled).toBe(false))
 
     fireEvent.click(finishBtn)
@@ -147,7 +147,7 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
   it('renders EnvironmentManager add form cleanly', async () => {
     render(wrap(<EnvironmentManager />))
     await waitFor(() => expect(screen.getByText('Test 测试环境')).toBeTruthy())
-    fireEvent.click(screen.getByText('+ 新增环境'))
+    fireEvent.click(screen.getByText('新增环境'))
     expect(screen.getByLabelText('环境名称')).toBeTruthy()
   })
 })
