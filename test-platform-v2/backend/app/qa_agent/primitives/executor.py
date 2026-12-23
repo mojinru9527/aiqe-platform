@@ -6,9 +6,11 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.qa_agent.pack_loader import stable_digest, validate_pack_security
+from app.qa_agent.resilience import CircuitBreaker, run_with_flaky_discrimination
 from app.qa_agent.schema import ProjectPackConfig, ScenarioActionSpec, ScenarioSpec
 
 PrimitiveHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+_MUTATING_PRIMITIVES = frozenset({"fault_inject", "multi_actor_race", "verify_teardown"})
 
 
 class PackV2ScenarioExecutor:
@@ -28,6 +30,8 @@ class PackV2ScenarioExecutor:
         batch_hash: str,
         client_target: str = "desktop_chromium",
         human_confirmed: bool = False,
+        circuit_breaker: CircuitBreaker | None = None,
+        max_retries: int = 0,
     ) -> dict[str, Any]:
         violations = validate_pack_security(pack)
         if violations:
@@ -76,6 +80,8 @@ class PackV2ScenarioExecutor:
 
         step_results: list[dict[str, Any]] = []
         teardown_results: list[dict[str, Any]] = []
+        self_heal_events: list[dict[str, Any]] = []
+        flaky_events: list[dict[str, Any]] = []
         state: dict[str, Any] = {}
 
         async def _run_step(step: ScenarioActionSpec) -> dict[str, Any]:
@@ -121,18 +127,54 @@ class PackV2ScenarioExecutor:
             outcome = res.get("outcome", "BLOCKED")
             if outcome not in ("PASS", "FAIL", "BLOCKED"):
                 outcome = "BLOCKED"
+            evidence = dict(res.get("evidence") or {})
+            if isinstance(res.get("self_heal"), dict) and "self_heal" not in evidence:
+                evidence["self_heal"] = res["self_heal"]
             return {
                 "step_id": step.id,
                 "primitive": step.primitive,
                 "outcome": outcome,
                 "reason": str(res.get("reason") or ""),
-                "evidence": res.get("evidence") or {},
+                "evidence": evidence,
             }
 
         try:
             for step in scenario.steps:
-                row = await _run_step(step)
+                is_mutating = bool(scenario.risk_level != "L0" or step.primitive in _MUTATING_PRIMITIVES)
+                if circuit_breaker is not None or max_retries > 0:
+                    row = await run_with_flaky_discrimination(
+                        lambda _attempt, _s=step: _run_step(_s),
+                        step_id=step.id,
+                        max_retries=max_retries,
+                        is_mutating=is_mutating,
+                        circuit_breaker=circuit_breaker,
+                    )
+                    row.setdefault("primitive", step.primitive)
+                    row.setdefault("evidence", {})
+                else:
+                    row = await _run_step(step)
                 step_results.append(row)
+                ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+                if isinstance(ev.get("self_heal"), dict):
+                    self_heal_events.append(
+                        {
+                            "step_id": step.id,
+                            "client_target": client_target,
+                            **ev["self_heal"],
+                        }
+                    )
+                if row.get("classification") == "FLAKY" or row.get("flaky") is True:
+                    flaky_events.append(
+                        {
+                            "step_id": step.id,
+                            "primitive": step.primitive,
+                            "client_target": client_target,
+                            "attempts": row.get("attempts", 2),
+                            "flaky_reason": row.get("flaky_reason", ""),
+                            "classification": "FLAKY",
+                            "review_required": True,
+                        }
+                    )
                 if row["outcome"] == "FAIL":
                     break
         finally:
@@ -157,6 +199,12 @@ class PackV2ScenarioExecutor:
             "teardown_verified": not teardown_failed,
             "steps": step_results,
             "teardown": teardown_results,
+            "resilience": {
+                "self_heal_events": self_heal_events,
+                "flaky_events": flaky_events,
+                "circuit_breaker": circuit_breaker.snapshot() if circuit_breaker is not None else None,
+                "review_required": bool(self_heal_events or flaky_events),
+            },
         }
         payload["proof"] = stable_digest(payload)
         return payload

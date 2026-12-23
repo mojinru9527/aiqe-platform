@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -19,6 +19,8 @@ from pydantic import BaseModel, Field
 
 from app.qa_agent.pack_loader import stable_digest, validate_pack_security
 from app.qa_agent.primitives.executor import PackV2ScenarioExecutor
+from app.qa_agent.repro_pack import build_fullstack_repro_pack, compute_defect_fingerprint
+from app.qa_agent.resilience import CircuitBreaker, run_with_flaky_discrimination
 from app.qa_agent.risk_policy import compute_effective_risk
 from app.qa_agent.schema import ProjectPackConfig, RiskLevel
 
@@ -384,6 +386,42 @@ def apply_clarifications(
     return updated
 
 
+def _collect_resilience_and_telemetry(
+    res: dict[str, Any],
+    *,
+    self_heal_events: list[dict[str, Any]],
+    flaky_events: list[dict[str, Any]],
+    network_events: list[dict[str, Any]],
+    console_errors: list[Any],
+    ws_frames: list[dict[str, Any]],
+) -> None:
+    if not isinstance(res, dict):
+        return
+    clients = res.get("clients") if isinstance(res.get("clients"), dict) else None
+    containers = list(clients.values()) if clients else [res]
+    for container in containers:
+        if not isinstance(container, dict):
+            continue
+        rs = container.get("resilience") if isinstance(container.get("resilience"), dict) else {}
+        self_heal_events.extend(rs.get("self_heal_events") or [])
+        flaky_events.extend(rs.get("flaky_events") or [])
+        if isinstance(container.get("self_heal"), dict):
+            self_heal_events.append(container["self_heal"])
+        if container.get("classification") == "FLAKY" or container.get("flaky") is True:
+            flaky_events.append(
+                {
+                    "step_id": container.get("step_id", ""),
+                    "attempts": container.get("attempts", 2),
+                    "flaky_reason": container.get("flaky_reason", ""),
+                    "classification": "FLAKY",
+                    "review_required": True,
+                }
+            )
+        network_events.extend(container.get("network_events") or [])
+        console_errors.extend(container.get("console_errors") or [])
+        ws_frames.extend(container.get("ws_frames") or [])
+
+
 async def execute_frozen_plan(
     pack: ProjectPackConfig,
     session: OrchestrationSession,
@@ -393,6 +431,10 @@ async def execute_frozen_plan(
     suite_runner: Callable[[ProjectPackConfig, SubGoalSpec], Awaitable[dict[str, Any]]] | None = None,
     react_runner: Callable[[ProjectPackConfig, SubGoalSpec], Awaitable[dict[str, Any]]] | None = None,
     human_confirmed: bool = False,
+    circuit_breaker: CircuitBreaker | None = None,
+    max_retries: int = 0,
+    existing_fingerprints: Iterable[str] = (),
+    known_secrets: Iterable[str] = (),
 ) -> OrchestrationSession:
     """Execute a frozen plan fail-closed and transition through EXECUTE -> TRIAGE -> REPORT."""
     if session.state != "PLAN_FROZEN" or not session.plan_digest:
@@ -408,8 +450,47 @@ async def execute_frozen_plan(
     running.state = "EXECUTE"
     sub_results: list[dict[str, Any]] = []
     findings: list[dict[str, Any]] = []
+    self_heal_events: list[dict[str, Any]] = []
+    flaky_events: list[dict[str, Any]] = []
+    network_events: list[dict[str, Any]] = []
+    console_errors: list[Any] = []
+    ws_frames: list[dict[str, Any]] = []
 
     for goal in running.sub_goals:
+        if circuit_breaker is not None and circuit_breaker.is_open():
+            cb_res = circuit_breaker.short_circuit_response(goal.sub_goal_id)
+            row = {
+                "sub_goal_id": goal.sub_goal_id,
+                "title": goal.title,
+                "mode": goal.mode,
+                "target_ref": goal.target_ref,
+                "risk_level": goal.risk_level,
+                "client_targets": list(goal.client_targets),
+                "outcome": "BLOCKED",
+                "reason": cb_res["reason"],
+                "teardown_verified": True,
+                "evidence": cb_res,
+            }
+            sub_results.append(row)
+            findings.append(
+                {
+                    "sub_goal_id": goal.sub_goal_id,
+                    "target_ref": goal.target_ref,
+                    "severity": "P1",
+                    "outcome": "BLOCKED",
+                    "reason": row["reason"],
+                    "summary": f"{goal.title}: {row['reason']}",
+                    "fingerprint": compute_defect_fingerprint(
+                        pack_slug=running.pack_slug,
+                        target_ref=goal.target_ref,
+                        sub_goal_id=goal.sub_goal_id,
+                        outcome="BLOCKED",
+                        reason=row["reason"],
+                    ),
+                }
+            )
+            continue
+
         if goal.risk_level == "L2" and not human_confirmed:
             sub_results.append(
                 {
@@ -419,6 +500,7 @@ async def execute_frozen_plan(
                     "target_ref": goal.target_ref,
                     "outcome": "BLOCKED",
                     "reason": "L2_HUMAN_CONFIRM_REQUIRED",
+                    "teardown_verified": True,
                     "evidence": {},
                 }
             )
@@ -437,6 +519,8 @@ async def execute_frozen_plan(
                         batch_hash=running.plan_digest,
                         client_target=client,
                         human_confirmed=human_confirmed,
+                        circuit_breaker=circuit_breaker,
+                        max_retries=max_retries,
                     )
                 c_outcomes = [r.get("outcome", "BLOCKED") for r in per_client.values()]
                 c_teardown = all(r.get("teardown_verified") is True for r in per_client.values())
@@ -448,6 +532,14 @@ async def execute_frozen_plan(
                     else "BLOCKED"
                 )
                 first_reason = next((r.get("reason") for r in per_client.values() if r.get("reason")), "")
+                if not first_reason:
+                    for client_res in per_client.values():
+                        for st in client_res.get("steps") or []:
+                            if st.get("outcome") != "PASS" and st.get("reason"):
+                                first_reason = str(st["reason"])
+                                break
+                        if first_reason:
+                            break
                 res = {
                     "outcome": agg_outcome,
                     "reason": first_reason,
@@ -457,13 +549,38 @@ async def execute_frozen_plan(
         elif goal.mode == "declarative_suite":
             if suite_runner is None:
                 res = {"outcome": "BLOCKED", "reason": "suite_runner_not_bound"}
+            elif circuit_breaker is not None or max_retries > 0:
+                res = await run_with_flaky_discrimination(
+                    lambda _attempt, _g=goal: suite_runner(pack, _g),
+                    step_id=goal.sub_goal_id,
+                    max_retries=max_retries,
+                    is_mutating=(goal.risk_level != "L0"),
+                    circuit_breaker=circuit_breaker,
+                )
             else:
                 res = await suite_runner(pack, goal)
         else:
             if react_runner is None:
                 res = {"outcome": "BLOCKED", "reason": "react_runner_not_bound"}
+            elif circuit_breaker is not None or max_retries > 0:
+                res = await run_with_flaky_discrimination(
+                    lambda _attempt, _g=goal: react_runner(pack, _g),
+                    step_id=goal.sub_goal_id,
+                    max_retries=max_retries,
+                    is_mutating=(goal.risk_level != "L0"),
+                    circuit_breaker=circuit_breaker,
+                )
             else:
                 res = await react_runner(pack, goal)
+
+        _collect_resilience_and_telemetry(
+            res,
+            self_heal_events=self_heal_events,
+            flaky_events=flaky_events,
+            network_events=network_events,
+            console_errors=console_errors,
+            ws_frames=ws_frames,
+        )
 
         outcome = res.get("outcome", "BLOCKED")
         if outcome not in ("PASS", "FAIL", "BLOCKED"):
@@ -490,15 +607,24 @@ async def execute_frozen_plan(
             findings.append(
                 {
                     "sub_goal_id": goal.sub_goal_id,
+                    "target_ref": goal.target_ref,
                     "severity": "P0" if outcome == "FAIL" else "P1",
                     "outcome": outcome,
+                    "reason": row["reason"] or outcome,
                     "summary": f"{goal.title}: {row['reason'] or outcome}",
+                    "fingerprint": compute_defect_fingerprint(
+                        pack_slug=running.pack_slug,
+                        target_ref=goal.target_ref,
+                        sub_goal_id=goal.sub_goal_id,
+                        outcome=outcome,
+                        reason=row["reason"] or outcome,
+                    ),
                 }
             )
 
     running.state = "TRIAGE"
     outcomes = [r["outcome"] for r in sub_results]
-    any_teardown_failed = any(r["teardown_verified"] is False for r in sub_results)
+    any_teardown_failed = any(r.get("teardown_verified") is False for r in sub_results)
     if "FAIL" in outcomes:
         verdict: ReleaseVerdict = "NO_GO"
     elif not outcomes or any(o != "PASS" for o in outcomes) or any_teardown_failed:
@@ -506,7 +632,25 @@ async def execute_frozen_plan(
     else:
         verdict = "GO"
 
-    report_body = {
+    advisories: list[str] = []
+    if self_heal_events:
+        advisories.append(
+            f"{len(self_heal_events)} selector(s) self-healed at runtime (SELF_HEALED_PENDING_REVIEW)"
+        )
+    if flaky_events:
+        advisories.append(f"{len(flaky_events)} step(s) classified FLAKY after retry")
+    if circuit_breaker is not None and circuit_breaker.is_open():
+        advisories.append(f"Circuit breaker tripped: {circuit_breaker.tripped_reason}")
+
+    resilience_summary = {
+        "self_heal_events": self_heal_events,
+        "flaky_events": flaky_events,
+        "circuit_breaker": circuit_breaker.snapshot() if circuit_breaker is not None else None,
+        "review_required": bool(self_heal_events or flaky_events),
+        "advisories": advisories,
+    }
+
+    report_body: dict[str, Any] = {
         "session_id": running.session_id,
         "pack_slug": running.pack_slug,
         "environment": running.environment,
@@ -519,8 +663,21 @@ async def execute_frozen_plan(
             "blocked": sum(1 for o in outcomes if o == "BLOCKED"),
         },
         "findings": findings,
+        "resilience": resilience_summary,
         "sub_goal_results": sub_results,
     }
+    report_body["repro_pack"] = build_fullstack_repro_pack(
+        report_body,
+        target_url=env.web_url if env else "",
+        network_events=network_events,
+        console_errors=console_errors,
+        ws_frames=ws_frames,
+        self_heal_events=self_heal_events,
+        flaky_events=flaky_events,
+        circuit_breaker_state=resilience_summary["circuit_breaker"],
+        existing_fingerprints=existing_fingerprints,
+        known_secrets=known_secrets,
+    )
     report_body["report_proof"] = stable_digest(report_body)
     running.report = report_body
     running.state = "REPORT"

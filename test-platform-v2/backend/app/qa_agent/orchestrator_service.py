@@ -15,6 +15,8 @@ from app.qa_agent.orchestrator import (
 )
 from app.qa_agent.pack_loader import discover_packs
 from app.qa_agent.primitives.executor import PackV2ScenarioExecutor
+from app.qa_agent.repro_pack import build_fullstack_repro_pack
+from app.qa_agent.resilience import CircuitBreaker
 from app.qa_agent.schema import ProjectPackConfig
 
 _STORE_LOCK = Lock()
@@ -93,6 +95,21 @@ def get_session(*, project_id: int, session_id: str) -> dict[str, Any]:
     return _load_session(project_id, session_id).model_dump(mode="json")
 
 
+def get_repro_pack(*, project_id: int, session_id: str) -> dict[str, Any]:
+    """Return the sealed, redacted full-stack repro pack for a completed orchestration session."""
+    session = _load_session(project_id, session_id)
+    if not session.report:
+        raise APIException(
+            code=409,
+            msg=f"REPRO_PACK_NOT_READY: 会话 {session_id} 尚未完成执行",
+            http_status=409,
+        )
+    repro = session.report.get("repro_pack")
+    if isinstance(repro, dict):
+        return repro
+    return build_fullstack_repro_pack(session.report)
+
+
 def run_frozen_session(
     *,
     project_id: int,
@@ -102,6 +119,9 @@ def run_frozen_session(
     scenario_executor: PackV2ScenarioExecutor | None = None,
     suite_runner: Any = None,
     react_runner: Any = None,
+    circuit_breaker: CircuitBreaker | None = None,
+    max_retries: int = 0,
+    existing_fingerprints: list[str] | None = None,
 ) -> dict[str, Any]:
     session = _load_session(project_id, session_id)
     pack = _resolve_pack(session.pack_slug)
@@ -115,6 +135,9 @@ def run_frozen_session(
                 suite_runner=suite_runner,
                 react_runner=react_runner,
                 human_confirmed=human_confirmed,
+                circuit_breaker=circuit_breaker,
+                max_retries=max_retries,
+                existing_fingerprints=existing_fingerprints or (),
             )
         )
     except PermissionError as exc:

@@ -1,5 +1,5 @@
 {
-  "count": 478,
+  "count": 479,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1088,6 +1088,10 @@
     {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/execute",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/repro-pack",
+      "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/packs",
