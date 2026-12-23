@@ -1,0 +1,45 @@
+pages:
+  home:
+    url_key: web_url
+    route: /
+    ready_selector: "main, #app"
+    controls:
+      primary_nav:
+        selector: "header nav"
+        role: navigation
+      support_entry:
+        selector: "button[data-testid='support-entry']"
+        fallbacks:
+          - "button:has-text('Support')"
+        role: button
+        label_pattern: "^(Online support|Support|在线客服)$"
+  news_feed:
+    url_key: web_url
+    route: /q/news
+    ready_selector: "main"
+    controls:
+      category_tab_primary:
+        selector: "[data-testid='category-tab-primary']"
+        fallbacks:
+          - "button[role='tab']"
+        role: tab
+      article_card:
+        selector: "a[href*='/news/detail/']"
+        role: link
+  support_widget:
+    url_key: web_url
+    route: /customer-service
+    iframe_selector: "iframe[data-testid='support-frame']"
+    controls:
+      composer:
+        selector: "textarea:not(:disabled)"
+        role: textbox
+      send_button:
+        selector: "button[type='submit']"
+        fallbacks:
+          - "button[aria-label='Send']"
+        role: button
+      handoff_button:
+        selector: "button[data-testid='request-human']"
+        label_pattern: "^(Talk to an agent|联系人工客服)$"
+        role: button

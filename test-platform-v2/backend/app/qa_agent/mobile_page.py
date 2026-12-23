@@ -12,7 +12,13 @@ from contextvars import ContextVar
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.core.target_env import care_entry_url, care_portal_root, care_support_prefix, target_web_url
+from app.core.target_env import (
+    care_entry_url,
+    care_portal_root,
+    care_portal_url,
+    care_support_prefix,
+    target_web_url,
+)
 
 
 care_observer: ContextVar[Callable[..., Awaitable[None]] | None] = ContextVar("care_observer", default=None)
@@ -202,19 +208,30 @@ READ_PAGE = r"""(() => {
      user_agent:navigator.userAgent,active_sport:sport,
      matches:[...document.links].filter(a=>a.origin===location.origin &&
        a.pathname.startsWith(sport==='basketball'?'/basketball/game/':'/football/match-')).length},
-   care:location.origin==='https://care.example.test'?{
+   care:location.origin==='__CARE_ORIGIN_INIT__'?{
      resumed:!!localStorage.getItem('care-activated'),
      handoff:[...document.querySelectorAll('button')].some(b=>visible(b)&&!b.disabled&&
        (/^(?:联系)?人工客服$|talk to an agent|live agent|human (agent|support)/i.test(b.innerText.trim())
         || /contact (customer service|support)/i.test(b.innerText))),
      input:[...document.querySelectorAll('textarea')].find(b=>visible(b)&&!b.disabled)?.maxLength,
      bot:/VIP\s*(助手|Assistant)/i.test(document.body.innerText),
-     uiVariant:document.body.innerText.includes('Camel 支持')?'support':"other"
+     uiVariant:/(?:支持|support|在线客服)/i.test(document.body.innerText)?'support':"other"
    }:null,
    news:{path:location.pathname,locale:document.documentElement.lang,sport,ids,
          titles:links.map(a=>(a.querySelector('.news-items-title,h3,h2')?.innerText||'').trim().slice(0,500)),
          placeholders:ids.filter((id,i)=>/this is title/i.test(links[i].innerText))}});
 })()"""
+
+_INITIAL_CARE_ORIGIN = care_portal_url()
+READ_PAGE = READ_PAGE.replace("'__CARE_ORIGIN_INIT__'", json.dumps(_INITIAL_CARE_ORIGIN), 1)
+
+
+def read_page_script() -> str:
+    """Return READ_PAGE bound to the active runtime care portal origin."""
+    current = care_portal_url()
+    if current == _INITIAL_CARE_ORIGIN:
+        return READ_PAGE
+    return READ_PAGE.replace(json.dumps(_INITIAL_CARE_ORIGIN), json.dumps(current), 1)
 
 Evaluate = Callable[[str], Awaitable[Any]]
 Screenshot = Callable[[dict], Awaitable[bytes]]
@@ -254,7 +271,7 @@ async def capture(
             stable = False
             timed_out = False
             while True:
-                page = json.loads(await evaluate(READ_PAGE))
+                page = json.loads(await evaluate(read_page_script()))
                 if not same_origin(page["final_url"], target) or not page.get("visible"):
                     raise RuntimeError("目标站点未在前台显示")
                 state = page.pop("news")
@@ -310,10 +327,9 @@ async def capture(
                         "observation_timed_out": timed_out,
                     }
                 )
+            entry_target = care_entry_url()
             try:
-                if (page.get("care") or {}).get(
-                    "resumed"
-                ) or target == "https://app.example.test/customer-service":
+                if (page.get("care") or {}).get("resumed") or target == entry_target:
                     png = b""
                 else:
                     png = first_png if not stable and first_png is not None else await screenshot(layout)
@@ -331,7 +347,7 @@ async def capture(
             break
     observer = care_observer.get()
     if observer and target in {
-        "https://care.example.test/",
-        "https://app.example.test/customer-service",
+        care_portal_root(),
+        care_entry_url(),
     }:
         await observer(obs, evaluate, screenshot)

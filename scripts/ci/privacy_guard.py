@@ -35,13 +35,13 @@ FORBIDDEN_PATH_PREFIXES = (
 FORBIDDEN_EXTENSIONS = (".tgz", ".xmind", ".docx", ".ovpn", ".pem", ".key")
 
 FORBIDDEN_NAME_PATTERNS = (
-    re.compile(r"^sso_.*\.(?:png|jpg|jpeg|html|htm)$", re.I),
-    re.compile(r"knowledge_source_snapshot_.*\.csv$", re.I),
+    re.compile(r"^sso_.*\.(?:png|jpg|jpeg|html|htm)$", re.IGNORECASE),
+    re.compile(r"knowledge_source_snapshot_.*\.csv$", re.IGNORECASE),
 )
 
 # Encoded via char-joined fragments only to avoid self-matching, while still readable for maintainers.
 FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("internal_elelive_domain", re.compile(r"\belelive\.(?:cn|net|tv)\b", re.I)),
+    ("internal_elelive_domain", re.compile(r"\belelive\.(?:cn|net|tv)\b", re.IGNORECASE)),
     (
         "internal_business_domain",
         re.compile(
@@ -49,7 +49,7 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"goals365\.live|camellofutbol\.com|bball\.is|camellive\.(?:is|com)|"
             r"swiftbugs\.cn|xinyuwadao\.com|cameltv-test-platform1\.vercel\.app|"
             r"test-platform\.up\.railway\.app)\b",
-            re.I,
+            re.IGNORECASE,
         ),
     ),
     (
@@ -57,10 +57,23 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(?:2602997810@qq\.com|mojinru9527@gmail\.com|camelsportstv@gmail\.com|"
             r"camellivefeedback@gmail\.com)\b",
-            re.I,
+            re.IGNORECASE,
         ),
     ),
-    ("private_customer_brand", re.compile(r"(?:未来娃屿|futurewayu)", re.I)),
+    ("private_customer_brand", re.compile(r"(?:未来娃屿|futurewayu)", re.IGNORECASE)),
+)
+
+# Tier-2 Decoupling Boundary: platform-generic core modules must stay 100% free of business-specific
+# brand strings, selectors, or product names so new business projects never couple into platform core.
+DECOUPLED_CORE_PREFIXES = (
+    "test-platform-v2/backend/app/qa_agent/primitives/",
+    "test-platform-v2/backend/app/core/target_env.py",
+    "test-platform-v2/backend/app/seed.py",
+    "test-platform-v2/backend/app/services/mail_service.py",
+)
+DECOUPLED_FORBIDDEN_PATTERN = re.compile(
+    r"(?:cameltv|camellive|camel\s*支持|newsSportTab|grouped-match-item-live|Test5\s*客服)",
+    re.IGNORECASE,
 )
 
 TEXT_SUFFIXES = {
@@ -121,6 +134,10 @@ def run_guard() -> list[str]:
             m = pat.search(text)
             if m:
                 violations.append(f"[{label.upper()}] {norm} -> matched forbidden pattern")
+        if any(norm.startswith(prefix) for prefix in DECOUPLED_CORE_PREFIXES) and DECOUPLED_FORBIDDEN_PATTERN.search(
+            text
+        ):
+            violations.append(f"[DECOUPLING_BOUNDARY] {norm} -> business coupling string detected in core")
     return violations
 
 

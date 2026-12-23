@@ -11,17 +11,25 @@ from typing import Any
 import yaml
 
 from app.qa_agent.schema import (
+    ActorSpec,
     AuthProfile,
     EnvironmentProfile,
+    OracleRuleSpec,
     ProjectPackConfig,
     ResolverSpec,
     RiskPolicyConfig,
+    ScenarioSpec,
     SourceConfig,
     SuiteSpec,
     TargetBoundaryConfig,
+    UiControlSpec,
+    UiPageSpec,
 )
 
 _VAR_PATTERN = re.compile(r"\$\{([A-Za-z0-9_.:-]+)\}")
+_RAW_SECRET_HINT_RE = re.compile(
+    r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|-----BEGIN [A-Z ]+PRIVATE KEY-----)"
+)
 
 
 def repo_packs_root() -> Path:
@@ -91,7 +99,7 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
     environments: dict[str, EnvironmentProfile] = {}
     for env_key, env_val in (project_raw.get("environments") or {}).items():
         if isinstance(env_val, dict):
-            environments[env_key] = EnvironmentProfile(name=env_key, **env_val)
+            environments[env_key] = EnvironmentProfile(**{"name": env_key, **env_val})
 
     auth_profiles: dict[str, AuthProfile] = {}
     for key, val in (auth_raw.get("profiles") or auth_raw or {}).items():
@@ -114,10 +122,55 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
             suite = SuiteSpec.model_validate(suite_raw)
             suites[suite.suite_id] = suite
 
-    return ProjectPackConfig(
+    ui_map_raw = _load_yaml_file(pack_dir / "ui_map.yaml")
+    ui_map: dict[str, UiPageSpec] = {}
+    for page_id, page_val in (ui_map_raw.get("pages") or ui_map_raw or {}).items():
+        if not isinstance(page_val, dict):
+            continue
+        controls: dict[str, UiControlSpec] = {}
+        for ctrl_id, ctrl_val in (page_val.get("controls") or {}).items():
+            if isinstance(ctrl_val, str):
+                controls[ctrl_id] = UiControlSpec(selector=ctrl_val)
+            elif isinstance(ctrl_val, dict):
+                controls[ctrl_id] = UiControlSpec.model_validate(ctrl_val)
+        ui_map[page_id] = UiPageSpec(
+            page_id=str(page_val.get("page_id") or page_id),
+            url_key=str(page_val.get("url_key") or "web_url"),
+            route=str(page_val.get("route") or "/"),
+            ready_selector=str(page_val.get("ready_selector") or ""),
+            iframe_selector=str(page_val.get("iframe_selector") or ""),
+            controls=controls,
+        )
+
+    actors_raw = _load_yaml_file(pack_dir / "actors.yaml")
+    actors: dict[str, ActorSpec] = {}
+    for actor_id, actor_val in (actors_raw.get("actors") or actors_raw or {}).items():
+        if isinstance(actor_val, dict):
+            actors[actor_id] = ActorSpec.model_validate({"actor_id": actor_id, **actor_val})
+
+    oracles_raw = _load_yaml_file(pack_dir / "oracles.yaml")
+    oracles: dict[str, OracleRuleSpec] = {}
+    for oracle_id, oracle_val in (oracles_raw.get("oracles") or oracles_raw or {}).items():
+        if isinstance(oracle_val, dict):
+            oracles[oracle_id] = OracleRuleSpec.model_validate({"oracle_id": oracle_id, **oracle_val})
+
+    scenarios: dict[str, ScenarioSpec] = {}
+    scenarios_dir = pack_dir / "scenarios"
+    if scenarios_dir.is_dir():
+        for sc_file in sorted(list(scenarios_dir.glob("*.yaml")) + list(scenarios_dir.glob("*.yml"))):
+            sc_raw = _load_yaml_file(sc_file)
+            if not sc_raw:
+                continue
+            sc_raw.setdefault("scenario_id", sc_file.stem)
+            sc = ScenarioSpec.model_validate(sc_raw)
+            scenarios[sc.scenario_id] = sc
+
+    has_v2 = bool(ui_map or actors or oracles or scenarios or project_raw.get("pack_version") == "v2")
+    pack = ProjectPackConfig(
         slug=str(project_raw.get("slug") or pack_dir.name),
         display_name=str(project_raw.get("display_name") or pack_dir.name),
         description=str(project_raw.get("description") or ""),
+        pack_version="v2" if has_v2 else "v1",
         platforms=list(project_raw.get("platforms") or ["api", "web", "admin"]),
         environments=environments,
         target_boundary=TargetBoundaryConfig.model_validate(project_raw.get("target_boundary") or {}),
@@ -126,8 +179,32 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
         resolvers=resolvers,
         sources=SourceConfig.model_validate(sources_raw or {}),
         suites=suites,
+        ui_map=ui_map,
+        actors=actors,
+        oracles=oracles,
+        scenarios=scenarios,
         pack_dir=str(pack_dir),
     )
+    violations = validate_pack_security(pack)
+    if violations:
+        raise ValueError("Pack security validation failed: " + "; ".join(violations))
+    return pack
+
+
+def validate_pack_security(pack: ProjectPackConfig) -> list[str]:
+    """Fail-closed check ensuring Pack v1/v2 manifests contain no raw credentials or prod write scenarios."""
+    violations: list[str] = []
+    serialized = json.dumps(pack.model_dump(mode="json"), ensure_ascii=False)
+    if _RAW_SECRET_HINT_RE.search(serialized):
+        violations.append("raw credential/private key detected in pack manifest")
+    for actor in pack.actors.values():
+        if actor.clean_fallback_secret_ref and not actor.clean_fallback_secret_ref.startswith("${SECRET:"):
+            violations.append(f"actor {actor.actor_id} clean_fallback_secret_ref must use ${{SECRET:...}} handle")
+    for sc in pack.scenarios.values():
+        env = pack.environments.get(sc.environment)
+        if env and env.is_production and (sc.risk_level != "L0" or sc.fault_modes):
+            violations.append(f"scenario {sc.scenario_id} forbids mutating/fault actions on production environment")
+    return violations
 
 
 def discover_packs(packs_root: Path | None = None) -> dict[str, ProjectPackConfig]:

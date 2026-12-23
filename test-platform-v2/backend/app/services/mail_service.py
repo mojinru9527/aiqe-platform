@@ -55,13 +55,19 @@ def send_password_reset_email(to_addr: str, reset_url: str) -> bool:
     if not (to_addr and reset_url and settings.smtp_host and (settings.smtp_from or settings.smtp_user)):
         return False
 
+    import os
+
+    platform_name = (
+        os.environ.get("AIQE_PLATFORM_NAME", "AIQE Evaluation Platform").strip()
+        or "AIQE Evaluation Platform"
+    )
     body = (
-        "你在 CamelTv 测试平台发起了密码重置。\n\n"
+        f"你在 {platform_name} 发起了密码重置。\n\n"
         f"请在 30 分钟内打开以下链接设置新密码：\n{reset_url}\n\n"
         "如果这不是你的操作，请忽略本邮件，现有密码不会改变。"
     )
     msg = MIMEText(body, "plain", "utf-8")
-    msg["Subject"] = "CamelTv 测试平台 — 密码重置"
+    msg["Subject"] = f"{platform_name} — 密码重置"
     msg["From"] = settings.smtp_from or settings.smtp_user
     msg["To"] = to_addr
 
