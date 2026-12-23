@@ -121,6 +121,18 @@ def visit(client, es, resume=False):
     ]
     if client != WEB:
         checks.append(check("实机", True if proof.get("real_device") is True else None, True))
+    from app.services.eval.care_contract import companion_receipt_metadata
+
+    companion = companion_receipt_metadata(
+        "CARE-UI",
+        {
+            "default_assistant_visible": facts.get("bot"),
+            "handoff_entry_visible": facts.get("handoff"),
+            "input_maxlength": facts.get("input"),
+            "resumed_session": bool(facts.get("resumed")),
+            "ui_variant": facts.get("uiVariant"),
+        },
+    )
     return result(
         client,
         checks,
@@ -134,6 +146,7 @@ def visit(client, es, resume=False):
             "observed_at": datetime.now(UTC).isoformat(),
             "errors": observed.get("console_errors", [])[:10],
             "resources": observed.get("failed_requests", [])[:10],
+            **companion,
         },
     )
 

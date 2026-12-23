@@ -258,7 +258,7 @@ async def drive(driver, by, obs, *, usb=None, mcp_tap=None):
     if usb is not None:
         from app.qa_agent.safari_fault import attach_isolated
 
-        attach_isolated(evaluate)
+        attach_isolated(evaluate, support_frame=support_frame)
         evaluate.tap_field = tap_field  # type: ignore[attr-defined]
 
     async def no_capture(layout):
@@ -268,6 +268,12 @@ async def drive(driver, by, obs, *, usb=None, mcp_tap=None):
 
     if usb is not None:
         evaluate.background_cycle = safari_background(driver)  # type: ignore[attr-defined]
+        if mcp_tap and hasattr(mcp_tap, "app_background_cycle"):
+            evaluate.app_background_cycle = lambda ev: mcp_tap.app_background_cycle(  # type: ignore[attr-defined]
+                lambda: ev(f"location.href==={ENTRY!r}&&document.visibilityState==='visible'")
+            )
+        if mcp_tap and hasattr(mcp_tap, "native_ime_probe"):
+            evaluate.native_ime_probe = mcp_tap.native_ime_probe  # type: ignore[attr-defined]
     evaluate.previous_tab = lambda tag: safari_tab(driver, tap_support, support_frame, tag)  # type: ignore[attr-defined]
     evaluate.tap_support = tap_support  # type: ignore[attr-defined]
     evaluate.support_frame = support_frame  # type: ignore[attr-defined]

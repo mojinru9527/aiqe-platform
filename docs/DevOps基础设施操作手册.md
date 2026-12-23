@@ -30,7 +30,7 @@ related:
 ### 1.1 新建项目
 
 1. **您操作**：登录 [railway.app](https://railway.app)（GitHub 登录）→ `New Project` → `Deploy from GitHub repo`。
-2. 选择 `mojinru9527/cameltv-test-platform`，Railway 会创建服务。
+2. 选择 `mojinru9527/aiqe-platform`，Railway 会创建服务。
 
 ### 1.2 关键设置（build failed 的修复点）
 
@@ -85,7 +85,7 @@ HTTP 200 即成功，把 URL 发回。
 
 1. 无需新账号：GitHub 账号自带 `ghcr.io` 容器仓库。
 2. **我负责**：在仓库添加 workflow（push 到 main 时构建后端镜像并推送
-   `ghcr.io/mojinru9527/cameltv-test-platform/backend:<sha>`），使用内置
+   `ghcr.io/mojinru9527/aiqe-platform/backend:<sha>`），使用内置
    `GITHUB_TOKEN`，无需您生成密钥。
 3. **您操作（可选）**：GitHub → Settings → Packages → 将 `cameltv-test-platform`
    包可见性设为仓库内可用（或 public）。

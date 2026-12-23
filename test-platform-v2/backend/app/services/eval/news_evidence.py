@@ -77,6 +77,65 @@ def _check_order(actual: list, expected: list, *, reference_ok: bool, mixed: boo
     return check
 
 
+def audit_visible_images(view: dict) -> dict:
+    """Bind per-image outcomes and separate not_loaded, failed, and timed_out states."""
+    items = view.get("visible_images")
+    timed_out_flag = view.get("observation_timed_out") is True
+    if not isinstance(items, list):
+        pending = view.get("pending_visible_images")
+        if pending == 0:
+            return {
+                "bound": False,
+                "total_visible": 0,
+                "loaded": 0,
+                "failed": 0,
+                "not_loaded": 0,
+                "timed_out": 0,
+                "observation_timed_out": timed_out_flag,
+                "verdict": True,
+            }
+        return {
+            "bound": False,
+            "total_visible": pending if isinstance(pending, int) and pending > 0 else 0,
+            "loaded": 0,
+            "failed": 0,
+            "not_loaded": 0 if timed_out_flag else (pending if isinstance(pending, int) and pending > 0 else 0),
+            "timed_out": pending if timed_out_flag and isinstance(pending, int) and pending > 0 else 0,
+            "observation_timed_out": timed_out_flag,
+            "verdict": None,
+        }
+    counts = {"loaded": 0, "failed": 0, "not_loaded": 0, "timed_out": 0}
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        st = entry.get("status")
+        if st == "pending":
+            st = "timed_out" if timed_out_flag else "not_loaded"
+        if st in counts:
+            counts[st] += 1
+        elif entry.get("complete") is True and (entry.get("natural_width") or 0) > 0:
+            counts["loaded"] += 1
+        elif entry.get("complete") is True:
+            counts["failed"] += 1
+        else:
+            counts["timed_out" if timed_out_flag else "not_loaded"] += 1
+    if counts["failed"] > 0:
+        verdict = False
+    elif counts["timed_out"] > 0 or counts["not_loaded"] > 0:
+        verdict = None
+    elif view.get("pending_visible_images") not in (None, 0):
+        verdict = None
+    else:
+        verdict = True
+    return {
+        "bound": True,
+        "total_visible": len(items),
+        **counts,
+        "observation_timed_out": timed_out_flag or counts["timed_out"] > 0,
+        "verdict": verdict,
+    }
+
+
 def _view_check(view: dict, phase: str, ref: dict, other: dict, node: str, shots: dict) -> tuple[list[dict], dict]:
     ids = [unquote(v) for v in view.get("ids", [])]
     expected = _ids(ref)
@@ -85,6 +144,7 @@ def _view_check(view: dict, phase: str, ref: dict, other: dict, node: str, shots
     other_ok = all(a["status"] == "PASS" for a in _api_checks(other, other_phase, node))
     mixed = [i for i in ids if i in wrong]
     valid = all(a["status"] == "PASS" for a in _api_checks(ref, phase, node))
+    img_audit = audit_visible_images(view)
     assertions = [
         evidence.check("采集阶段", view.get("phase"), phase),
         evidence.check("资讯路径", view.get("path"), "/q/news"),
@@ -97,7 +157,7 @@ def _view_check(view: dict, phase: str, ref: dict, other: dict, node: str, shots
         ),
         evidence.check("导航可见", view.get("nav_visible"), True),
         evidence.check("缺失样式", view.get("missing_stylesheets"), 0),
-        evidence.check("可见图片完成", True if view.get("pending_visible_images") == 0 else None, True),
+        evidence.check("可见图片完成", img_audit["verdict"], True),
         evidence.check("稿件唯一", len(ids) == len(set(ids)) if ids else None, True),
         evidence.check("跨球类稿件数", len(mixed) if ids and wrong and valid and other_ok else None, 0),
         _check_order(ids, expected, reference_ok=valid, mixed=bool(mixed) and other_ok),
@@ -109,6 +169,8 @@ def _view_check(view: dict, phase: str, ref: dict, other: dict, node: str, shots
         mixed=mixed,
         placeholders=[unquote(s) for s in view.get("placeholders", [])],
         observed_ms=view.get("observed_ms"),
+        image_audit=img_audit,
+        visible_images=view.get("visible_images") or [],
         status=evidence.aggregate([a["status"] for a in assertions]),
     )
 

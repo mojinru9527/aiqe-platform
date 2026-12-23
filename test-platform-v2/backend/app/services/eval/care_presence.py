@@ -10,6 +10,31 @@ from app.services.eval.care_journey import button, field, messages, send, settle
 from app.services.eval.care_seats import can_reply
 
 
+def stale_notice_audit(transfer_check, *, switch_check=None, notification_channel=None):
+    """Aggregate transfer and optional logout/switch stale-notice checks without conflating channels."""
+    channel = notification_channel if isinstance(notification_channel, dict) else {}
+    transfer_ok = (
+        transfer_check.get("still_owner") is True
+        and transfer_check.get("blocked") is True
+        and transfer_check.get("hidden") is True
+        and (transfer_check.get("selected") is True or transfer_check.get("denied") is True)
+    )
+    switch_ok = None
+    if isinstance(switch_check, dict):
+        switch_ok = (
+            switch_check.get("reauthenticated") is True
+            and switch_check.get("blocked") is True
+            and switch_check.get("hidden") is True
+        )
+    return {
+        "transfer_permission_revoked": transfer_ok,
+        "switch_permission_revoked": switch_ok,
+        "system_notification_verified": channel.get("system_notification_verified") is True,
+        "dom_toast_clicked": channel.get("dom_toast_clicked") is True,
+        "channel": channel.get("channel", "none"),
+    }
+
+
 async def stale_notice(lab, a, b):
     async with sessions(lab, a, b) as create, tab(a) as other:
         guest, tag, _key = await create(a, "notice")
@@ -38,7 +63,7 @@ async def stale_notice(lab, a, b):
             except PlaywrightTimeout:
                 return None
 
-        from app.services.eval.care_notifications import notices
+        from app.services.eval.care_notifications import classify_notice_channel, notices
 
         async with notices([a.staff, other.staff], note) as read:
             waiter = asyncio.create_task(capture())
@@ -49,15 +74,22 @@ async def stale_notice(lab, a, b):
                 if not waiter.done():
                     waiter.cancel()
                 await asyncio.gather(waiter, return_exceptions=True)
+            if hasattr(read, "mark"):
+                await read.mark("before_transfer")
             delivery = await read()
         if (await settled(lambda: messages(guest), note)).count(note) != 1:
             raise ValueError("notice source not bound")
         if not handle or not await handle.is_visible():
+            channel = classify_notice_channel(delivery, dom_toast_clicked=False)
             observe(
                 lab,
                 "NTF-02",
                 {},
-                details={"notification_probe": delivery, "visitor_ack": True},
+                details={
+                    "notification_probe": delivery,
+                    "notification_channel": channel,
+                    "visitor_ack": True,
+                },
                 reason="已观测浏览器通知请求，缺少可验证的系统点击"
                 if delivery["matched"]
                 else "两个标签均已定位到另一访客，未捕获绑定本轮原文的可点击提醒",
@@ -83,6 +115,11 @@ async def stale_notice(lab, a, b):
         hidden = note not in await other.staff.locator("body").inner_text()
         await b.guard(tag)
         still_owner = await active(b, tag)
+        channel = classify_notice_channel(delivery, dom_toast_clicked=True)
+        audit = stale_notice_audit(
+            dict(still_owner=still_owner, selected=selected, denied=denied, blocked=blocked, hidden=hidden),
+            notification_channel=channel,
+        )
         observe(
             lab,
             "NTF-02",
@@ -91,7 +128,13 @@ async def stale_notice(lab, a, b):
                 无旧权限=count(int(blocked)) if selected or denied else None,
                 无私聊泄露=count(int(not hidden), 0) if denied or selected else None,
             ),
-            details={"bound_notice": True, "transfer_confirmed": still_owner, "notification_probe": delivery},
+            details={
+                "bound_notice": True,
+                "transfer_confirmed": still_owner,
+                "notification_probe": delivery,
+                "notification_channel": channel,
+                "permission_audit": audit,
+            },
         )
         await b.end(tag)
 

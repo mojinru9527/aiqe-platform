@@ -26,7 +26,7 @@ async def read_previous(frame, tap, script):
     """Keep a first-frame leak visible even if a later refresh would mask it."""
     for i in range(12):
         value = await frame(script)
-        if isinstance(value, list) and len(value) == 3 and any(value):
+        if isinstance(value, list) and len(value) in (3, 4) and any(value):
             return value
         if value is None and i == 2:
             # The application can close the old widget when A logs out.
@@ -41,19 +41,27 @@ async def safari_tab(driver, tap, frame, tag):
     origin = await driver.get_current_window_handle()
     if not origin:
         raise ValueError("missing original tab")
+    before_handles = None
+    get_handles = getattr(driver, "get_window_handles", None)
+    if callable(get_handles):
+        before_handles = set(await get_handles())
     created = None
     try:
         await driver.switch_to.new_window("tab")
         created = await driver.get_current_window_handle()
-        if not created or created == origin:
+        if not created or created == origin or (before_handles is not None and created in before_handles):
             raise ValueError("no independent tab")
         await driver.get(ENTRY)
         await bind(tap, frame, tag)
         await driver.switch_to.window(origin)
 
         async def read(script):
+            if before_handles is not None and await driver.get_current_window_handle() != origin:
+                raise ValueError("origin tab lost before reading stale tab")
             await driver.switch_to.window(created)
             try:
+                if before_handles is not None and await driver.get_current_window_handle() != created:
+                    raise ValueError("stale tab handle mismatch")
                 return await read_previous(frame, tap, script)
             finally:
                 await driver.switch_to.window(origin)

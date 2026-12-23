@@ -110,6 +110,72 @@ def preview_labels(controls):
     return sorted(found)
 
 
+def request_target_language(payload):
+    """Extract the actual target language code sent in a POST /translat* request payload."""
+    if not isinstance(payload, dict):
+        return None
+    fields = ("targetLanguage", "target_language", "targetLang", "target_lang", "target", "targetLocale", "to")
+    codes = {str(payload[k]).strip().lower().replace("_", "-") for k in fields if payload.get(k)}
+    if len(codes) != 1:
+        return None
+    code = next(iter(codes))
+    for k, value in PAIRS.items():
+        if value[0].lower() == code:
+            return {"code": value[0], "label": TRANSLATION["plan"][k][2].split(" · ")[0]}
+    return {"code": code, "label": None}
+
+
+def translation_correspondence(
+    *,
+    code,
+    expected_label,
+    sent_target,
+    response_targets,
+    visible_targets,
+    source,
+    incoming,
+    draft,
+    preview,
+    received,
+):
+    """Build explicit source -> incoming -> draft -> preview -> received correspondence for TR-13."""
+    sent_label = (sent_target or {}).get("label")
+    sent_code = (sent_target or {}).get("code")
+    target_confirmed = (
+        visible_targets == [expected_label]
+        or (sent_code is not None and sent_code.lower() == code.lower() and sent_label == expected_label)
+        or (response_targets == [expected_label])
+    )
+    source_once = isinstance(received, list) and received.count(source) == 1
+    preview_once = bool(preview) and isinstance(received, list) and received.count(preview) == 1
+    exact_pair = bool(preview) and received == [source, preview]
+    internal_leaked = (
+        (isinstance(received, list) and any(t in received for t in (incoming, draft) if t))
+        or bool(re.search(r"[\u4e00-\u9fff]", preview or ""))
+    )
+    return {
+        "expected_code": code,
+        "expected_label": expected_label,
+        "sent_target_code": sent_code,
+        "sent_target_label": sent_label,
+        "response_targets": list(response_targets or []),
+        "visible_targets": list(visible_targets or []),
+        "target_language_confirmed": bool(target_confirmed),
+        "source_present_once": source_once,
+        "incoming_zh_present": bool(re.search(r"[\u4e00-\u9fff]", incoming or "")),
+        "preview_received_once": preview_once,
+        "received_exact_pair": exact_pair,
+        "internal_zh_leaked": internal_leaked,
+        "complete": bool(
+            target_confirmed
+            and source_once
+            and bool(re.search(r"[\u4e00-\u9fff]", incoming or ""))
+            and exact_pair
+            and not internal_leaked
+        ),
+    }
+
+
 def response_language(data, preview):
     """A response must contain this exact preview. Source and generic language codes are insufficient."""
     if not preview or not isinstance(data, dict):
@@ -210,13 +276,22 @@ async def roundtrip(lab, key, page, chat, tag, member):
             == 1
         )
     wire = []
+    sent_target = None
     if len(replies) == 1:
+        try:
+            req_json = replies[0].request.post_data_json
+            sent_target = request_target_language(req_json)
+        except Exception:
+            sent_target = None
         try:
             wire = response_language(await replies[0].json(), preview)
         except (ValueError, RuntimeError) as exc:
             # Keep only the visible language evidence, never the response or preview.
             logging.getLogger(__name__).warning("Translation response unavailable (%s)", type(exc).__name__)
-    visible = sorted(set(visible + wire))
+    extra_targets = list(wire)
+    if sent_target and sent_target.get("label"):
+        extra_targets.append(sent_target["label"])
+    visible = sorted(set(visible + extra_targets))
     details = {
         "translation": dict(
             language=code,
@@ -226,6 +301,7 @@ async def roundtrip(lab, key, page, chat, tag, member):
             incoming=incoming,
             preview=preview,
             targets=visible,
+            sent_target=sent_target,
             response_targets=wire,
             generic_portuguese=generic_pt,
         )
@@ -273,11 +349,25 @@ async def roundtrip(lab, key, page, chat, tag, member):
     restored = await settled(lambda: current(chat), preview)
     if received is None or restored is None:
         raise ValueError("unbound transcript")
+    filtered_received = [v for v in received if v in (original, preview)]
+    filtered_restored = [v for v in restored if v in (original, preview)]
     details["translation"].update(
         delivered=received.count(preview),
         reloaded=restored.count(preview),
-        received=[v for v in received if v in (original, preview)],
-        restored=[v for v in restored if v in (original, preview)],
+        received=filtered_received,
+        restored=filtered_restored,
+        correspondence=translation_correspondence(
+            code=code,
+            expected_label=label,
+            sent_target=sent_target,
+            response_targets=wire,
+            visible_targets=visible,
+            source=original,
+            incoming=incoming,
+            draft=draft,
+            preview=preview,
+            received=filtered_received,
+        ),
     )
     conflicts = semantic_conflicts(key, incoming, preview)
     details["translation"]["conflicts"] = conflicts

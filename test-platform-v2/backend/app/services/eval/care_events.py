@@ -172,6 +172,11 @@ def checked(key, device, expected):
         if key == "MC-10":
             return device.get("logout_before_delivery") is True and device.get("guest_receipt") is True
         if key == "MC-15":
+            mech = device.get("offline_mechanism")
+            if mech is not None and mech not in ("cdp_page_offline", "webkit_page_offline", "safari_frame_offline"):
+                return False
+            if device.get("device_network_modified") is True or device.get("ticket_fault_substituted") is True:
+                return False
             return all(device.get(k) is True for k in ("page_offline_supported", "offline_verified", "restored_online"))
         if key == "MC-18":
             return (

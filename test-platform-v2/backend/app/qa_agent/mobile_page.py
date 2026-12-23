@@ -174,6 +174,16 @@ READ_PAGE = r"""(() => {
  const ids=links.map(a=>a.pathname.slice('/news/detail/'.length).replace(/\/$/,''));
  const meta=document.querySelector('meta[name=viewport]')?.content || '';
  const sw=document.documentElement.scrollWidth, vw=innerWidth;
+ const visibleImgEls=[...document.images].filter(visible);
+ const visibleImages=visibleImgEls.slice(0,30).map((i,idx)=>{
+   const src=i.currentSrc||i.getAttribute('src')||'';
+   let host='';
+   let path='';
+   try{const u=new URL(src,location.href);host=u.hostname;path=u.pathname;}catch(_e){}
+   const status=!src?'not_loaded':i.complete?(i.naturalWidth>0?'loaded':'failed'):'pending';
+   return {index:idx,host,path_len:path.length,loading:i.loading||'eager',
+     complete:!!i.complete,natural_width:i.naturalWidth||0,status};
+ });
  return JSON.stringify({final_url:location.href, title:document.title, dir:document.documentElement.dir,
    text:(document.body?.innerText || '').slice(0,20000), visible:document.visibilityState==='visible',
    undefined_iframes:[...document.querySelectorAll('iframe')].filter(i=>i.src.includes('://undefined/')).map(()=>'undefined'),
@@ -183,6 +193,7 @@ READ_PAGE = r"""(() => {
      missing_stylesheets:sheets.filter(missingSheet).length,nav_visible:!!tab && !covered,
      broken_image_count:imgs.filter(i=>i.complete&&!i.naturalWidth).length,total_image_count:imgs.length,
      pending_visible_images:imgs.filter(i=>!i.complete&&visible(i)).length,
+     visible_images:visibleImages,
      pending_hosts:[...new Set(imgs.filter(i=>!i.complete&&visible(i)).map(i=>
        new URL(i.currentSrc,location.href).hostname))].slice(0,8),
      video_count:document.querySelectorAll('video').length,
@@ -241,6 +252,7 @@ async def capture(
             first_stable = None
             first_png = None
             stable = False
+            timed_out = False
             while True:
                 page = json.loads(await evaluate(READ_PAGE))
                 if not same_origin(page["final_url"], target) or not page.get("visible"):
@@ -267,10 +279,21 @@ async def capture(
                     state = first_stable
                     stable = False
                     break
-                if time.monotonic() >= deadline or (ready and stable):
+                if time.monotonic() >= deadline:
+                    timed_out = not (ready and stable)
+                    break
+                if ready and stable:
                     break
                 previous = state
                 await asyncio.sleep(0.65)
+            bound_images = []
+            for img in layout.get("visible_images") or []:
+                item = dict(img)
+                if item.get("status") == "pending":
+                    item["status"] = "timed_out" if timed_out else "not_loaded"
+                bound_images.append(item)
+            layout["visible_images"] = bound_images
+            layout["observation_timed_out"] = timed_out
             if phase == "initial":
                 obs.update(page)
             if news:
@@ -283,6 +306,8 @@ async def capture(
                         "nav_visible": layout["nav_visible"],
                         "missing_stylesheets": layout["missing_stylesheets"],
                         "pending_visible_images": layout["pending_visible_images"],
+                        "visible_images": bound_images,
+                        "observation_timed_out": timed_out,
                     }
                 )
             try:

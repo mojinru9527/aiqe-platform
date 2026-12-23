@@ -33,6 +33,11 @@ def diagnose(key: str, row: dict) -> dict | None:
     if key == "MC-15" and device.get("page_offline_supported") is False:
         return dict(category=AGENT, reason="当前驱动缺少单页离线控制，未执行断网发送。")
     if key == "NEXT-05" and "field_focused" in device:
+        if device.get("tab_restored") is True and device.get("app_background_verified") is False:
+            return dict(
+                category=AGENT,
+                reason="仅观测到浏览器页签恢复，不能等同于原生应用切后台恢复，且需系统输入法真实选词证据。",
+            )
         return dict(category=AGENT, reason="需系统输入法候选词与回车事件证据。页面合成事件不能证明真实选词。")
     if key in {"MC-08", "HOST-03", "INB-07", "MEM-07"}:
         if (device.get("switch_counts") or {}).get("nonempty") == 1:

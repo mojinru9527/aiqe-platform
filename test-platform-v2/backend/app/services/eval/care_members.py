@@ -25,6 +25,30 @@ def fixtures(project):
     return pair
 
 
+def clean_mobile_account(project, existing_accounts=None):
+    """Resolve an optional clean-draft mobile test identity without mutating existing accounts."""
+    existing_phones = {
+        str(acc.get("phone"))
+        for acc in (existing_accounts or [])
+        if isinstance(acc, dict) and acc.get("phone")
+    }
+    dedicated = Path(os.getenv(f"QA_CARE_CLEAN_MEMBER_{project}", ""))
+    if dedicated.is_absolute() and dedicated.is_file():
+        data = json.loads(dedicated.read_text("utf-8-sig"))
+        if data.get("environment") == "test5" and data.get("origin", "").rstrip("/") == HOME:
+            acc = data.get("account") or (data.get("accounts") or {}).get("clean_h5")
+            if isinstance(acc, dict) and acc.get("phone") and str(acc["phone"]) not in existing_phones:
+                return acc
+    path = Path(os.getenv(f"QA_CARE_MEMBERS_{project}", ""))
+    if path.is_absolute() and path.is_file():
+        data = json.loads(path.read_text("utf-8-sig"))
+        if data.get("environment") == "test5" and data.get("origin", "").rstrip("/") == HOME:
+            acc = (data.get("accounts") or {}).get("clean_h5")
+            if isinstance(acc, dict) and acc.get("phone") and str(acc["phone"]) not in existing_phones:
+                return acc
+    return None
+
+
 async def login(page, account):
     await page.bring_to_front()
     entry = page.locator("button:visible").filter(has_text=re.compile("REGISTER", re.I)).first
@@ -93,8 +117,66 @@ def frame(page):
     return next((f for f in page.frames if f.url.startswith(PORTAL + "support/")), None)
 
 
+def classify_entry_failure(diag: dict) -> str:
+    """Distinguish service unavailability from DOM recognition failure or incomplete iframe load."""
+    if not isinstance(diag, dict):
+        return "unknown"
+    if diag.get("iframe_has_composer") is True:
+        return "ready"
+    status = diag.get("config_http_status")
+    if type(status) is int and status >= 500:
+        return "service_unavailable"
+    if diag.get("ready_state") != "complete" or not diag.get("url_matches_entry"):
+        return "page_not_ready"
+    if diag.get("support_iframe_count", 0) > 0:
+        return "iframe_not_ready"
+    if diag.get("entry_button_count", 0) == 0:
+        return "service_unavailable" if diag.get("config_enabled") is False else "recognition_failed"
+    return "service_unavailable"
+
+
+async def entry_diagnostics(page, *, config_status=None, config_enabled=None) -> dict:
+    """Capture sanitized entry config, page readiness, session isolation and iframe state."""
+    ready_state = None
+    try:
+        ready_state = await page.evaluate("() => document.readyState")
+    except Exception:
+        ready_state = "unreadable"
+    btn = page.get_by_role("button", name=re.compile(r"^(?:Online support|在线客服)$", re.I))
+    btn_count = await btn.count()
+    btn_visible = await btn.first.is_visible() if btn_count else False
+    btn_enabled = await btn.first.is_enabled() if btn_count and btn_visible else False
+    all_iframes = await page.locator("iframe").count()
+    support_frames = [f for f in page.frames if f.url.startswith(PORTAL + "support/")]
+    has_composer = False
+    session_isolated = True
+    if len(support_frames) == 1:
+        try:
+            has_composer = await field(support_frames[0]).is_visible()
+            article_count = await support_frames[0].locator("article").count()
+            draft_val = await field(support_frames[0]).input_value() if has_composer else ""
+            session_isolated = article_count <= 1 and not draft_val
+        except Exception:
+            has_composer = False
+    diag = {
+        "url_matches_entry": page.url.startswith(ENTRY),
+        "ready_state": ready_state,
+        "entry_button_count": btn_count,
+        "entry_button_visible": btn_visible,
+        "entry_button_enabled": btn_enabled,
+        "iframe_count": all_iframes,
+        "support_iframe_count": len(support_frames),
+        "iframe_has_composer": has_composer,
+        "session_isolated": session_isolated,
+        "config_http_status": config_status,
+        "config_enabled": config_enabled,
+    }
+    diag["failure_kind"] = classify_entry_failure(diag)
+    return diag
+
+
 async def retry_widget(page):
-    """Only retry the empty support connection. Never retry a chat message or reload an old tab."""
+    """Only retry the empty support connection on a safe blank page. Never resend a message."""
     if page.url != ENTRY:
         return False
     frames = [f for f in page.frames if f.url.startswith(PORTAL + "support/")]
@@ -147,17 +229,26 @@ async def open_chat(page):
                 # A login can replace the frame while waiting for the button.
                 clicked = False
         await asyncio.sleep(0.3)
+    diag = await entry_diagnostics(page)
     if frame(page):
-        raise SupportFrameUnavailable()
-    raise SupportEntryUnavailable()
+        raise SupportFrameUnavailable(diagnostics=diag)
+    raise SupportEntryUnavailable(diagnostics=diag)
 
 
 class SupportFrameUnavailable(RuntimeError):
     """An embedded support page was present but had no usable composer."""
 
+    def __init__(self, message: str = "", *, diagnostics: dict | None = None):
+        super().__init__(message)
+        self.diagnostics = diagnostics or {}
+
 
 class SupportEntryUnavailable(RuntimeError):
     """The host did not present the expected support frame."""
+
+    def __init__(self, message: str = "", *, diagnostics: dict | None = None):
+        super().__init__(message)
+        self.diagnostics = diagnostics or {}
 
 
 async def identity(lab):

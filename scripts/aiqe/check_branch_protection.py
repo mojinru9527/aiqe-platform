@@ -328,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AIQE Gate G Branch Protection 证据")
     parser.add_argument("--capture", action="store_true")
     parser.add_argument("--check", action="store_true")
-    parser.add_argument("--repo", default="mojinru9527/cameltv-test-platform")
+    parser.add_argument("--repo", default="mojinru9527/aiqe-platform")
     parser.add_argument("--branch", default="main")
     parser.add_argument("--target", default=str(TARGET))
     args = parser.parse_args(argv)

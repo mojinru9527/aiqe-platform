@@ -20,6 +20,15 @@ async def call(session, name, **arguments):
     return result.content[0].text
 
 
+def parse_foreground_app(text: str) -> str | None:
+    """Extract the foreground bundle ID from iphone_status output."""
+    for line in text.splitlines():
+        match = re.fullmatch(r"Foreground app: .+ \(([^()]+)\)", line.strip())
+        if match:
+            return match.group(1)
+    return None
+
+
 def status(text, udid):
     lines = text.splitlines()
     if not lines or not lines[0].startswith(f"Controls iPhone: {udid} ("):
@@ -28,9 +37,66 @@ def status(text, udid):
         return "wda_unavailable"
     if "Locked: no" not in lines:
         return "locked"
-    if not any(re.fullmatch(r"Foreground app: .+ \(com\.apple\.mobilesafari\)", s) for s in lines):
+    if parse_foreground_app(text) != "com.apple.mobilesafari":
         return "not_safari"
     return "ready"
+
+
+async def native_app_background_cycle(call_fn, udid: str, recheck_visible):
+    """Send Safari to OS background via WDA/iphone-mcp and return to foreground."""
+    before = await call_fn("iphone_status")
+    if status(before, udid) != "ready":
+        return {"app_background_verified": False, "reason": "not_ready_before"}
+    await call_fn("iphone_press_home")
+    await asyncio.sleep(0.9)
+    away = await call_fn("iphone_status")
+    left_safari = parse_foreground_app(away) != "com.apple.mobilesafari"
+    try:
+        await call_fn("iphone_open_app", bundle_id="com.apple.mobilesafari")
+        await asyncio.sleep(0.9)
+    except Exception:
+        return {"app_background_verified": False, "left_safari": left_safari, "returned_to_safari": False}
+    after = await call_fn("iphone_status")
+    returned = status(after, udid) == "ready"
+    visible = bool(await recheck_visible()) if returned else False
+    return {
+        "app_background_verified": bool(left_safari and returned and visible),
+        "left_safari": left_safari,
+        "returned_to_safari": returned,
+        "page_visible": visible,
+    }
+
+
+async def native_ime_candidate_probe(call_fn, udid: str, marker: str, chat_probe):
+    """Type with native iOS keyboard and confirm Return/candidate selection does not auto-send."""
+    if status(await call_fn("iphone_status"), udid) != "ready":
+        return None
+    if not await chat_probe("return !!box&&!box.value&&!!hand&&document.activeElement===box"):
+        return None
+    try:
+        await call_fn("iphone_type", text=marker)
+        await asyncio.sleep(0.4)
+        await call_fn("iphone_press_key", key="Return")
+        await asyncio.sleep(0.4)
+        state = await chat_probe(
+            "if(!box||document.activeElement!==box)return null;"
+            f"return {{bound:box.value.includes({marker!r}),"
+            f"unsent:!rows.some(t=>t.includes({marker!r}))}}"
+        )
+        if not isinstance(state, dict):
+            return None
+        return {
+            "bound": bool(state.get("bound")),
+            "unsent": bool(state.get("unsent")),
+            "native_selection": True,
+            "channel": "iphone_mcp_wda",
+        }
+    finally:
+        await chat_probe(
+            f"if(box&&box.value.includes({marker!r})){{"
+            "Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(box,'');"
+            "box.dispatchEvent(new Event('input',{bubbles:true}))}return !box||!box.value"
+        )
 
 
 @asynccontextmanager
@@ -73,6 +139,8 @@ async def connect(udid, diagnostic):
                     state = "setup_required"
             diagnostic["iphone_mcp"] = state
             if state == "ready":
+                async def _call_bound(name, **kwargs):
+                    return await call(session, name, **kwargs)
 
                 async def tap(label, recheck):
                     if label not in ("Online support", "在线客服"):
@@ -81,6 +149,15 @@ async def connect(udid, diagnostic):
                         return False
                     receipt = await call(session, "iphone_tap_text", text=label, exact=True)
                     return receipt.startswith(f"Tapped “{label}” at (") and receipt.endswith("match 1 of 1.")
+
+                async def app_background_cycle(recheck_visible):
+                    return await native_app_background_cycle(_call_bound, udid, recheck_visible)
+
+                async def native_ime_probe(chat_probe, marker):
+                    return await native_ime_candidate_probe(_call_bound, udid, marker, chat_probe)
+
+                tap.app_background_cycle = app_background_cycle  # type: ignore[attr-defined]
+                tap.native_ime_probe = native_ime_probe  # type: ignore[attr-defined]
         except Exception:
             diagnostic["iphone_mcp"] = "probe_failed"
         # Never catch errors from the journey or replay a gesture via WebKit.

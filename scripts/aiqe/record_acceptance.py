@@ -61,7 +61,7 @@ from acceptance_records import (  # noqa: E402
 )
 
 MATRIX = ROOT / "docs/aiqe/v1.6/traceability/requirements.yaml"
-DEFAULT_REPO = "mojinru9527/cameltv-test-platform"
+DEFAULT_REPO = "mojinru9527/aiqe-platform"
 
 
 def _entry(requirement_id: str) -> dict | None:
