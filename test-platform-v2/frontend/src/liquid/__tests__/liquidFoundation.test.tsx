@@ -59,6 +59,7 @@ vi.mock('../api', () => ({
     pack_slug: 'demo-webapp',
     status: 'TESTING',
   }),
+  saveOnboardingRules: vi.fn().mockResolvedValue({ applied_count: 3, items: [] }),
 }))
 
 function wrap(ui: React.ReactElement) {
@@ -102,7 +103,7 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
     const modeSelect = screen.getByLabelText('生产写策略-Prod 生产环境') as HTMLSelectElement
     expect(modeSelect.value).toBe('STRICT_READONLY')
     fireEvent.change(modeSelect, { target: { value: 'CONTROLLED_CANARY' } })
-    expect(useLiquidStore.getState().prodWriteModes['demo-webapp:2']).toBe('CONTROLLED_CANARY')
+    await waitFor(() => expect(useLiquidStore.getState().prodWriteModes['demo-webapp:2']).toBe('CONTROLLED_CANARY'))
   })
 
   it('completes 3-step onboarding with site discovery and mandatory preflight gate', async () => {

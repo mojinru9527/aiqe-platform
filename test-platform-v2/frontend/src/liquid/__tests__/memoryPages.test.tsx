@@ -16,6 +16,13 @@ const mockCompile = vi.fn().mockResolvedValue({
 })
 const mockSandboxRun = vi.fn().mockResolvedValue({ compiled: { id: 'cmp-1' }, run: { outcome: 'PASS' } })
 const mockToggleSchedule = vi.fn().mockResolvedValue({ id: 'sch-1', suite_id: 'smoke-core', enabled: true })
+const mockSavePrefs = vi.fn().mockResolvedValue({
+  pack_slug: 'demo-webapp',
+  required_suite_ids: ['smoke-core'],
+  alert_channel: 'feishu',
+  alert_webhook: 'https://open.example.com/hook/demo',
+  notify_on_fail_only: true,
+})
 
 vi.mock('@/api/qaAgent', () => ({
   fetchQaPackDetail: vi.fn().mockResolvedValue({
@@ -69,6 +76,30 @@ vi.mock('../api', () => ({
     approved_patch_bundle: { approved_count: 1, yaml_snippet: 'pages:\n  support: {}' },
   }),
   reviewHealProposal: (...args: unknown[]) => mockReviewHeal(...args),
+  listKnowledgeFeedback: vi.fn().mockResolvedValue({
+    total: 1,
+    items: [
+      {
+        id: 'kfb-1',
+        version_id: 'ver-2',
+        session_id: 'orch-1',
+        pack_slug: 'demo-webapp',
+        item_type: 'rule',
+        title: '持久化反哺规则：配置保存需带 ETag',
+        payload: { source: 'session_finding', detail: '评测反哺入库' },
+        applied_by: 'qa.lead',
+        applied_at: '2026-12-23T12:00:00Z',
+      },
+    ],
+  }),
+  getAutomationPrefs: vi.fn().mockResolvedValue({
+    pack_slug: 'demo-webapp',
+    required_suite_ids: [],
+    alert_channel: 'webhook',
+    alert_webhook: '',
+    notify_on_fail_only: true,
+  }),
+  saveAutomationPrefs: (...args: unknown[]) => mockSavePrefs(...args),
   listReleaseVersions: vi.fn().mockResolvedValue({
     total: 1,
     items: [
@@ -120,7 +151,8 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
   it('renders KnowledgePage provenance tags and approves self-heal selector proposals', async () => {
     render(wrap(<KnowledgePage />))
     await waitFor(() => expect(screen.getByText('多账号零串号红线')).toBeTruthy())
-    expect(screen.getByText('初始导入')).toBeTruthy()
+    expect(screen.getAllByText('初始导入').length).toBeGreaterThanOrEqual(1)
+    await waitFor(() => expect(screen.getByText('持久化反哺规则：配置保存需带 ETag')).toBeTruthy())
     expect(screen.getByText('评测反哺')).toBeTruthy()
 
     fireEvent.click(screen.getByText('批准'))
@@ -140,6 +172,11 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
 
     fireEvent.click(screen.getByText('开启定时巡检'))
     await waitFor(() => expect(mockToggleSchedule).toHaveBeenCalledTimes(1))
+
+    fireEvent.change(screen.getByLabelText('群告警通道'), { target: { value: 'feishu' } })
+    fireEvent.change(screen.getByLabelText('群告警 Webhook 地址'), { target: { value: 'https://open.example.com/hook/demo' } })
+    fireEvent.click(screen.getByText('保存告警配置'))
+    await waitFor(() => expect(mockSavePrefs).toHaveBeenCalledTimes(1))
   })
 
   it('renders ReleasesArchivePage cross-version 3-column defect ledger and release timeline', async () => {

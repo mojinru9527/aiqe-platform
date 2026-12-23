@@ -70,6 +70,17 @@ export function EnvironmentManager() {
     onError: (err: Error) => toast.error(err.message || '删除环境失败'),
   })
 
+  const modeMutation = useMutation({
+    mutationFn: ({ id, mode }: { id: number; mode: ProdWriteMode }) =>
+      updateEnvironment(id, { prod_write_mode: mode }),
+    onSuccess: (_res, vars) => {
+      setProdWriteMode(`${activePackSlug}:${vars.id}`, vars.mode)
+      void queryClient.invalidateQueries({ queryKey: ['liquid-environments'] })
+      toast.success(`生产写策略已持久化：${vars.mode}`)
+    },
+    onError: (err: Error) => toast.error(err.message || '更新生产写策略失败'),
+  })
+
   const testConnectivity = async (env: Environment) => {
     const key = String(env.id)
     setProbeStatus((prev) => ({ ...prev, [key]: { ok: true, label: '检测中…' } }))
@@ -169,7 +180,7 @@ export function EnvironmentManager() {
           {envs.map((env) => {
             const isProd = Boolean(env.is_production || env.env_type === 'prod')
             const modeKey = `${activePackSlug}:${env.id}`
-            const prodMode: ProdWriteMode = prodWriteModes[modeKey] || 'STRICT_READONLY'
+            const prodMode: ProdWriteMode = env.prod_write_mode || prodWriteModes[modeKey] || 'STRICT_READONLY'
             const probe = probeStatus[String(env.id)]
             return (
               <div key={env.id} className="glass-sub space-y-2 rounded-2xl p-3">
@@ -198,7 +209,7 @@ export function EnvironmentManager() {
                     <select
                       aria-label={`生产写策略-${env.name}`}
                       value={prodMode}
-                      onChange={(e) => setProdWriteMode(modeKey, e.target.value as ProdWriteMode)}
+                      onChange={(e) => modeMutation.mutate({ id: env.id, mode: e.target.value as ProdWriteMode })}
                       className="glass-pill rounded-full px-2.5 py-1 text-xs font-medium"
                     >
                       <option value="STRICT_READONLY">STRICT_READONLY（严格只读）</option>

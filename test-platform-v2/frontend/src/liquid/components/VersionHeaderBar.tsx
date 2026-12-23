@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, FlaskConical, Lock, Plus, Settings, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { updateEnvironment } from '@/api/environment'
 import type { Environment } from '@/types'
 import { createReleaseVersion, type ReleaseVersionItem } from '../api'
 import { GlassBadge, GlassButton, GlassModal, GlassPanel } from '../primitives'
@@ -30,6 +32,7 @@ export function VersionHeaderBar({
   onVersionCreated,
   onOpenSignoff,
 }: Props) {
+  const queryClient = useQueryClient()
   const { activePackSlug, activeEnvName, setActiveEnvName, openSettings, prodWriteModes, setProdWriteMode } =
     useLiquidStore()
   const [newOpen, setNewOpen] = useState(false)
@@ -40,8 +43,20 @@ export function VersionHeaderBar({
   const currentEnv = environments.find((e) => e.name === activeEnvName || e.env_type === activeEnvName)
   const isProd = Boolean(currentEnv?.is_production || currentEnv?.env_type === 'prod' || activeEnvName === 'prod')
   const modeKey = `${activePackSlug}:${currentEnv?.id ?? 'prod'}`
-  const prodMode: ProdWriteMode = prodWriteModes[modeKey] || 'STRICT_READONLY'
+  const prodMode: ProdWriteMode = currentEnv?.prod_write_mode || prodWriteModes[modeKey] || 'STRICT_READONLY'
   const statusInfo = STATUS_META[activeVersion?.status || 'TESTING'] || STATUS_META.TESTING
+
+  const handleProdModeChange = async (mode: ProdWriteMode) => {
+    setProdWriteMode(modeKey, mode)
+    if (!currentEnv?.id) return
+    try {
+      await updateEnvironment(currentEnv.id, { prod_write_mode: mode })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-environments'] })
+      toast.success(`生产写策略已持久化为 ${mode}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存生产写策略失败')
+    }
+  }
 
   const handleCreate = async () => {
     if (!code.trim()) {
@@ -171,7 +186,7 @@ export function VersionHeaderBar({
             <select
               aria-label="生产双档模式切换"
               value={prodMode}
-              onChange={(e) => setProdWriteMode(modeKey, e.target.value as ProdWriteMode)}
+              onChange={(e) => void handleProdModeChange(e.target.value as ProdWriteMode)}
               className="glass-pill rounded-full px-2.5 py-1 text-xs font-medium"
             >
               <option value="STRICT_READONLY">严格只读 (STRICT_READONLY)</option>

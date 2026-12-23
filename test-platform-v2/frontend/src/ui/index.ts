@@ -10,9 +10,6 @@
 // ── 主题 Provider ──
 export { UiThemeProvider, useUiTheme, type UiThemeId } from './themes/UiThemeProvider'
 
-// ── Hooks ──
-export { useObsidianPage } from './hooks/useObsidianPage'
-
 // ── 主题注册表 ──
 export {
   type ThemeDefinition,
@@ -72,8 +69,6 @@ export {
 export { Skeleton, SkeletonCard, SkeletonCircle, SkeletonPage, SkeletonTable, SkeletonText } from './primitives/Skeleton'
 
 // ── 页面模式 ──
-export { ObsidianWorkbench, type ObsidianWorkbenchProps, type WorkbenchMetric } from './patterns/ObsidianWorkbench'
-export { ObsidianListPage, type ObsidianListPageProps } from './patterns/ObsidianListPage'
 export { Inspector, type InspectorProps } from './patterns/Inspector'
 
 // ── 语义组件 ──

@@ -6,8 +6,11 @@ import {
   diffEvalRevision,
   generateEvalRevision,
   listAdversarialPlaybooks,
+  updateEvalRevision,
+  type EvalCaseRow,
   type EvalSuiteRevisionData,
 } from '../api'
+import { EvalCaseRowItem } from './EvalCaseRowItem'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -38,6 +41,7 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
   const [execMode, setExecMode] = useState<'incremental' | 'full'>('incremental')
   const [dimensionFilter, setDimensionFilter] = useState<string>('all')
   const [loading, setLoading] = useState(false)
+  const [savingCase, setSavingCase] = useState(false)
   const [scopeSummary, setScopeSummary] = useState<Record<string, unknown> | null>(null)
 
   const { data: playbooksRes } = useQuery({
@@ -90,6 +94,26 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
       toast.error(err instanceof Error ? err.message : '计算增量 Diff 失败')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleSaveCase = async (updatedCase: EvalCaseRow) => {
+    if (!revision) return
+    const nextCases = revision.cases.map((c) => (c.case_id === updatedCase.case_id ? updatedCase : c))
+    if (!revision.revision_id) {
+      onRevisionChange({ ...revision, cases: nextCases })
+      toast.success(`用例 ${updatedCase.case_id} 已更新`)
+      return
+    }
+    setSavingCase(true)
+    try {
+      const saved = await updateEvalRevision(revision.revision_id, { cases: nextCases })
+      onRevisionChange(saved)
+      toast.success(`用例 ${updatedCase.case_id} 修改已持久化入库`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存用例修改失败')
+    } finally {
+      setSavingCase(false)
     }
   }
 
@@ -203,26 +227,13 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
 
           <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (
-              <div key={item.case_id} className="glass-sub space-y-1 rounded-2xl p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-semibold">
-                    <span className="font-mono">{item.case_id}</span>
-                    <span>{item.title}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <GlassBadge tone={item.priority === 'P0' ? 'danger' : 'neutral'}>{item.priority}</GlassBadge>
-                    <GlassBadge tone={DIFF_TONE[item.diff_status] || 'neutral'}>{item.diff_status}</GlassBadge>
-                    <GlassBadge tone={item.status === 'PASS' ? 'success' : item.status === 'STALE_NEED_RETEST' ? 'warning' : 'neutral'}>
-                      {item.status}
-                    </GlassBadge>
-                  </div>
-                </div>
-                {item.previous_oracle && (
-                  <div className="rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-warning-soft)' }}>
-                    旧预期: {JSON.stringify(item.previous_oracle)} → 新预期: {JSON.stringify(item.oracle)}
-                  </div>
-                )}
-              </div>
+              <EvalCaseRowItem
+                key={item.case_id}
+                item={item}
+                canEdit={true}
+                saving={savingCase}
+                onSaveCase={handleSaveCase}
+              />
             ))}
           </div>
         </div>

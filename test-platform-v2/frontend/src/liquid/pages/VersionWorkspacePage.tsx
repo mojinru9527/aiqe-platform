@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchEnvironments } from '@/api/environment'
 import {
+  getLatestEvalRevision,
   getOrchestrateReleaseDecision,
   getOrchestrateReproPack,
   getOrchestrateTrace,
@@ -42,6 +43,19 @@ export default function VersionWorkspacePage() {
 
   const activeVersion: ReleaseVersionItem | null =
     versions.find((v) => v.id === activeVersionId) || versions[0] || null
+
+  const { data: persistedRevision = null } = useQuery({
+    queryKey: ['liquid-eval-revision', activePackSlug, activeVersion?.version_code || ''],
+    queryFn: () => getLatestEvalRevision(activePackSlug, activeVersion?.version_code),
+    enabled: Boolean(activePackSlug),
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (persistedRevision) {
+      setRevision(persistedRevision)
+    }
+  }, [persistedRevision])
 
   const { data: environments = [] } = useQuery({
     queryKey: ['liquid-environments'],
