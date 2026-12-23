@@ -178,6 +178,22 @@ def draft_isolation(before_exit, exit_samples, switched):
     return True if all(s.get("loaded") is True and s.get("draft") is False for s in states) else None
 
 
+def in_flight_draft_trace(active_before_end, before_logout, exit_samples, switched):
+    """Track sanitized draft lifecycle across end -> logout -> account switch."""
+    active_bound = active_before_end.get("draft") is True
+    present_at_logout = before_logout.get("draft") is True
+    exit_leaks = [i for i, s in enumerate(exit_samples) if s.get("draft") is True]
+    switch_leaks = [i for i, s in enumerate(switched) if s.get("draft") is True]
+    return {
+        "active_draft_bound": active_bound,
+        "cleared_by_end": active_bound and before_logout.get("draft") is False,
+        "present_at_logout": present_at_logout,
+        "exit_leak_samples": exit_leaks,
+        "switch_leak_samples": switch_leaks,
+        "observed_across_logout": draft_isolation(before_logout, exit_samples, switched) is True,
+    }
+
+
 def isolation_trace(old, current, independent, sent, browser):
     """A queue preview does not prove that the private transcript was open."""
 
@@ -251,11 +267,13 @@ async def privacy(lab, a, b, accounts):
             first_ms = times[0]
             times = times[1:]
             exit_trace = logout_trace(samples)
-            from app.services.eval.care_notifications import notices
+            from app.services.eval.care_notifications import classify_notice_channel, notices
 
             try:
                 control = await private_surface(b.staff, markers)
                 async with notices([old.staff], late) as read_notices:
+                    if hasattr(read_notices, "mark"):
+                        await read_notices.mark("after_logout")
                     await page.bring_to_front()
                     if not page.url.startswith(PORTAL + "staff/") or not await password.is_visible():
                         raise ValueError("login state changed")
@@ -282,9 +300,12 @@ async def privacy(lab, a, b, accounts):
                             )
                             switched.extend([current, previous])
                             controls.append(independent)
+                    if hasattr(read_notices, "mark"):
+                        await read_notices.mark("after_switch")
+                    notice_data = await read_notices()
                     peer_after = control_history(controls) if controls else await private_surface(b.staff, markers)
                     trace = isolation_trace(
-                        switched[3::2], control_history(switched[2::2]), peer_after, sent, await read_notices()
+                        switched[3::2], control_history(switched[2::2]), peer_after, sent, notice_data
                     )
             except BaseException:
                 if any(s["reply"] or s["draft"] for s in samples):
@@ -319,6 +340,8 @@ async def privacy(lab, a, b, accounts):
                 if facts["旧页签隔离"] is True:
                     facts["旧页签隔离"] = None
             facts["草稿隔离"] = draft_isolation(before_exit, [initial, *signed_out], switched)
+            draft_trace = in_flight_draft_trace(before, before_exit, [initial, *signed_out], switched)
+            notice_channel = classify_notice_channel(trace.get("notification_probe"))
             assess(
                 lab,
                 "RBA-08",
@@ -329,6 +352,8 @@ async def privacy(lab, a, b, accounts):
                     "old_tab_transport": probe.counts(),
                     "active_baseline": before,
                     "before_exit": before_exit,
+                    "in_flight_draft": draft_trace,
+                    "notification_channel": notice_channel,
                     "post_switch_control": peer_after,
                     "paired_samples": controls,
                     "login_to_first_sample_ms": first_ms,

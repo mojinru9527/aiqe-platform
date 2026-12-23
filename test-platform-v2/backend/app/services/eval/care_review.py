@@ -212,7 +212,35 @@ def translation_packet(es, item, client):
         material=pair_data,
         semantic=device["semantic_assessment"],
         pending_review=pending,
+        bilingual_adjudication_required=True,
         technical_checks=[
             {"check": a["check"], "status": a["status"]} for a in row["assertions"] if a["check"] != "语义复核"
         ],
     )
+
+
+def translation_review_bundle(es, item):
+    """Build strictly isolated per-client bilingual review packets (e.g. TR-25 Web/Android/iOS)."""
+    from app.services.eval.eval_service import _clients
+
+    clients = list(_clients(item))
+    packets = {}
+    seen_proofs: set[str] = set()
+    seen_digests: set[str] = set()
+    for client in clients:
+        pkt = translation_packet(es, item, client)
+        if pkt["proof"] in seen_proofs or pkt["evidence_sha256"] in seen_digests:
+            raise ValueError("三端复核包未隔离，禁止跨端复用回执")
+        seen_proofs.add(pkt["proof"])
+        seen_digests.add(pkt["evidence_sha256"])
+        packets[client] = pkt
+    return {
+        "project_id": es.project_id,
+        "set_id": es.id,
+        "item_id": item.id,
+        "batch": es.eval_set_hash,
+        "clients": clients,
+        "separated_by_client": True,
+        "bilingual_adjudication_required": True,
+        "packets": packets,
+    }

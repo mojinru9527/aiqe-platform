@@ -125,6 +125,37 @@ def review_digest(device):
     return digest({k: v for k, v in device.items() if k != "language_review"})
 
 
+def verify_batch_receipt_scope(batch_hash, receipt_batch_hash, planned_cases, receipt_cases):
+    """Prevent a narrower single-case rerun receipt from overwriting a full-batch verdict."""
+    if not batch_hash or receipt_batch_hash != batch_hash:
+        return {"valid": False, "reason": "batch_hash_mismatch"}
+    planned = set(planned_cases or [])
+    observed = set(receipt_cases or [])
+    if not planned:
+        return {"valid": False, "reason": "empty_planned_scope"}
+    missing = sorted(planned - observed)
+    if missing:
+        return {"valid": False, "reason": "partial_rerun_cannot_override_batch", "missing_cases": missing}
+    return {"valid": True, "reason": "full_batch_verified", "missing_cases": []}
+
+
+def is_companion_case(case_id: str) -> bool:
+    """Companion checks (CARE-UI, MEM-07, MEM-08, etc.) must never merge into the 43 RETEST set."""
+    return case_id not in RETEST
+
+
+def companion_receipt_metadata(case_id: str, probe: dict | None = None) -> dict:
+    """Attach isolated companion-receipt metadata, guaranteed excluded from the 43 RETEST denominator."""
+    if case_id in RETEST:
+        raise ValueError(f"{case_id} belongs to the 43 RETEST suite and cannot be marked companion")
+    return {
+        "companion_receipt": True,
+        "in_retest_43": False,
+        "companion_case": case_id,
+        "diagnostic_probe": dict(probe or {}),
+    }
+
+
 def complete(row, key, client, kind, batch, run=None, *, race_trials=None):
     device = row.get("device") or {}
     if key in PARTIAL_ONLY or row.get("client") != client or not device or not batch:

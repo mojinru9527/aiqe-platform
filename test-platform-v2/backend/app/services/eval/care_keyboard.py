@@ -5,6 +5,14 @@ import asyncio
 from app.qa_agent.safari_care import FRAMES
 
 
+def _optional_hook(obj, name):
+    from unittest.mock import NonCallableMock
+
+    if isinstance(obj, NonCallableMock) and name not in obj.__dict__ and name not in getattr(obj, "_mock_children", {}):
+        return None
+    return getattr(obj, name, None)
+
+
 async def keyboard(lab, client, details, evaluate, chat):
     point = await chat("""if(!box||box.value||!hand)return null;
         const r=box.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
@@ -64,45 +72,84 @@ async def keyboard(lab, client, details, evaluate, chat):
         visible = bool(state[2]) and 0 <= state[0] + viewport["offset"] < state[1] + viewport["offset"] <= viewport["h"]
     bounds = state[:2] if state else None
     focused = await chat("return !!box&&document.activeElement===box") is True
+    native_ime = _optional_hook(evaluate, "native_ime_probe")
     compose = getattr(evaluate, "test_composition", None)
     candidate = None
-    if compose and state:
+    native_candidate_verified = False
+    if state:
         import secrets
 
-        candidate = await compose(chat, "QA" + secrets.token_hex(5))
+        marker = "QA" + secrets.token_hex(5)
+        if native_ime:
+            candidate = await native_ime(chat, marker)
+            native_candidate_verified = bool(
+                isinstance(candidate, dict) and candidate.get("native_selection") is True
+            )
+        elif compose:
+            candidate = await compose(chat, marker)
+            native_candidate_verified = bool(
+                isinstance(candidate, dict) and candidate.get("native_selection") is True
+            )
     await chat("if(box&&document.activeElement===box&&!box.value)box.blur();return true")
     rotate = getattr(evaluate, "test_rotation", None)
     landscape = await rotate(chat) if rotate else None
-    cycle = getattr(evaluate, "background_cycle", None)
-    recovered = None
-    if cycle and await chat("return !!box&&!box.value&&!!hand"):
-        hidden = await cycle(evaluate)
+    app_cycle = _optional_hook(evaluate, "app_background_cycle")
+    tab_cycle = getattr(evaluate, "background_cycle", None)
+    tab_recovered = None
+    app_recovered = None
+    app_lifecycle = None
+    if app_cycle and await chat("return !!box&&!box.value&&!!hand"):
+        lifecycle = await app_cycle(evaluate)
+        app_lifecycle = lifecycle if isinstance(lifecycle, dict) else {"app_background_verified": lifecycle is True}
+        if app_lifecycle.get("app_background_verified") is True:
+            await asyncio.sleep(0.8)
+            state_after = await chat("return box?[!!hand,!box.value,rows.length]:null")
+            if state_after:
+                app_recovered = state_after == [True, True, point["n"]]
+        elif app_lifecycle.get("app_background_verified") is False:
+            app_recovered = False
+    if tab_cycle and await chat("return !!box&&!box.value&&!!hand"):
+        hidden = await tab_cycle(evaluate)
         if hidden:
             await asyncio.sleep(0.8)
-            state = await chat("return box?[!!hand,!box.value,rows.length]:null")
-            if state:
-                recovered = state == [True, True, point["n"]]
+            state_after = await chat("return box?[!!hand,!box.value,rows.length]:null")
+            if state_after:
+                tab_recovered = state_after == [True, True, point["n"]]
+    # Never equate Safari/Chrome tab visibility switching with true OS app background recovery.
+    candidate_verdict = (
+        False
+        if candidate and candidate.get("unsent") is False
+        else True
+        if native_candidate_verified and candidate and candidate.get("unsent") is True
+        else None
+    )
     lab.record(
         "NEXT-05",
         client=client,
         details={
             **details,
             "field_focused": focused,
-            "native_candidate_verified": False,
+            "native_candidate_verified": native_candidate_verified,
             "viewport_reduced": bool(viewport and baseline["h"] - viewport["h"] > 80),
             "before_height": baseline["h"],
             "after_height": viewport and viewport["h"],
-            "tab_restored": recovered,
+            "tab_restored": tab_recovered,
+            "app_background_verified": app_recovered is True,
+            "app_lifecycle": app_lifecycle,
             "bounds": bounds,
             "composition": candidate,
             "rotated_layout": landscape,
             "offset": viewport and viewport["offset"],
         },
-        候选不误发=False if candidate and candidate.get("unsent") is False else None,
+        候选不误发=candidate_verdict,
         软键盘无遮挡=visible,
         横竖可用=landscape,
-        后台恢复=recovered,
-        reason="采集浏览器输入法组合事件、屏幕方向与页签恢复。系统候选选词和应用切后台另核",
+        后台恢复=app_recovered,
+        reason=(
+            "已完成原生输入法选词、键盘遮挡、横竖屏与应用后台恢复观测"
+            if native_candidate_verified and app_recovered is True
+            else "已区分浏览器页签恢复与原生应用切后台；未取得系统输入法真实选词或应用后台恢复证据前保持未闭环"
+        ),
     )
 
 

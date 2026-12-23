@@ -135,6 +135,24 @@ def select_pair(baseline, desk):
     return control or baseline
 
 
+def unread_control_summary(pair, evidence=None):
+    """Report positive unread control provenance without fabricating zero from absent badges."""
+    ev = evidence if isinstance(evidence, dict) else {}
+    valid = (
+        isinstance(pair, list)
+        and len(pair) == 2
+        and all(type(v) is int and v >= 0 for v in pair)
+    )
+    before_pos = valid and pair[0] > 0
+    return {
+        "pair": list(pair) if valid else None,
+        "positive_control_verified": bool(before_pos or ev.get("positive_control") is True),
+        "after_readable": bool(valid or ev.get("after_readable") is True),
+        "delta": (pair[1] - pair[0]) if valid else None,
+        "scrolled": ev.get("scrolled") is True,
+    }
+
+
 # Never count words in a test message, translation or draft as delivery feedback.
 PENDING_LABELS = r"""()=>[...document.querySelectorAll('p,span,small,button,div,[role=status],[role=alert]')]
  .filter(e=>!e.children.length&&e.getClientRects().length&&getComputedStyle(e).visibility==='visible'

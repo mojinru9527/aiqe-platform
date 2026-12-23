@@ -55,6 +55,59 @@ async def self_management(lab, page):
     )
 
 
+async def screen_reader_phase_snapshot(page, phase: str) -> dict:
+    """Capture live-region announcement nodes and focus accessibility metadata per phase."""
+    try:
+        data = await page.evaluate(
+            """phase=>{
+            const liveNodes=[...document.querySelectorAll('[aria-live],[role=status],[role=alert],[role=log]')]
+              .filter(e=>!e.closest('[aria-hidden=true],[inert],[aria-live=off]')
+                &&getComputedStyle(e).visibility!=='hidden'&&e.getClientRects().length>0);
+            const active=document.activeElement;
+            const describedBy=(active?.getAttribute('aria-describedby')||'').split(/\\s+/).filter(Boolean);
+            const errMsg=(active?.getAttribute('aria-errormessage')||'').split(/\\s+/).filter(Boolean);
+            return {
+                phase,
+                live_region_count:liveNodes.length,
+                nonempty_live_regions:liveNodes.filter(e=>(e.textContent||'').trim().length>0).length,
+                alert_region_count:liveNodes.filter(e=>e.getAttribute('role')==='alert'||e.getAttribute('aria-live')==='assertive').length,
+                focus_tag:active?active.tagName.toLowerCase():null,
+                focus_aria_invalid:active?.getAttribute('aria-invalid')==='true',
+                focus_error_refs:describedBy.length+errMsg.length,
+            };
+        }""",
+            phase,
+        )
+        return data if isinstance(data, dict) else {"phase": phase, "unreadable": True}
+    except Exception:
+        return {"phase": phase, "unreadable": True}
+
+
+def evaluate_screen_reader_receipt(phase_snapshots: dict, *, os_transcript: dict | None = None) -> dict:
+    """Combine phase AX/live-region evidence with optional OS screen-reader transcript.
+
+    Never certifies OS screen-reader speech from DOM/CDP snapshots alone, and never
+    masks existing queue-perception or error-association failures.
+    """
+    required_phases = ("queue", "error", "correction")
+    phases_captured = [p for p in required_phases if isinstance(phase_snapshots.get(p), dict)]
+    transcript = os_transcript if isinstance(os_transcript, dict) else {}
+    os_phases = {
+        p: bool(transcript.get(p) and transcript.get("engine") in ("nvda", "voiceover", "narrator", "orca"))
+        for p in required_phases
+    }
+    os_sr_verified = all(os_phases.values()) and transcript.get("os_sr_verified") is True
+    return {
+        "phases_captured": phases_captured,
+        "all_phases_captured": len(phases_captured) == 3,
+        "os_sr_engine": transcript.get("engine"),
+        "os_sr_phases": os_phases,
+        "os_sr_verified": os_sr_verified,
+        "receipt_verdict": True if os_sr_verified else None,
+        "snapshots": {p: phase_snapshots[p] for p in phases_captured},
+    }
+
+
 async def accessible(lab):
     from app.services.eval.care_live import CARE
 
@@ -82,6 +135,7 @@ async def accessible(lab):
         for _ in range(3):
             samples.append(await page.evaluate(status_script))
             await asyncio.sleep(0.35)
+        sr_phases = {"queue": await screen_reader_phase_snapshot(page, "queue")}
         live = queue_signal(initial, samples)
         await lab.pick(tag)
         await lab.take(tag)
@@ -102,6 +156,7 @@ async def accessible(lab):
         for _ in range(3):
             errors.append(await field(page).evaluate(error_script))
             await asyncio.sleep(0.3)
+        sr_phases["error"] = await screen_reader_phase_snapshot(page, "error")
         await lab.guard(tag)
         if wire.limit or limited in await messages(lab.panel):
             raise ValueError("no local rate limit")
@@ -111,11 +166,13 @@ async def accessible(lab):
         if await box.is_editable() and await box.input_value() in ("", limited):
             await box.fill(tag + "-corrected")
             corrected = await box.evaluate(error_script)
+            sr_phases["correction"] = await screen_reader_phase_snapshot(page, "correction")
             await box.fill("")
+        sr_audit = evaluate_screen_reader_receipt(sr_phases)
         assess(
             lab,
             "UX-02",
-            dict(排队可感知=live, 错误关联=linked, 焦点保留=focused),
+            dict(排队可感知=live, 错误关联=linked, 焦点保留=focused, 读屏回执=sr_audit["receipt_verdict"]),
             details={
                 "local_rate_limit": True,
                 "initial_queue": initial,
@@ -123,8 +180,9 @@ async def accessible(lab):
                 "before_error": before,
                 "error_samples": errors,
                 "after_edit": corrected,
+                "screen_reader_audit": sr_audit,
             },
-            reason="单页注入限频，比较排队前后实时区域、错误关联与焦点，未实测系统读屏播报",
+            reason="单页注入限频，保留排队感知及错误关联实测结果，已补三阶段无障碍树证据，系统读屏播报需真实读屏引擎回执",
         )
     finally:
         if tag in lab.opened:

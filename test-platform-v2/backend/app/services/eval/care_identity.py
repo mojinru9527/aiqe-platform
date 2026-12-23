@@ -318,14 +318,20 @@ async def member_phone(lab, client, loop, evaluate, frame, proof):
             return
         from app.services.eval.care_readouts import PENDING_LABELS
 
+        mechanism = getattr(evaluate, "offline_mechanism", "cdp_page_offline")
+        if mechanism in ("ticket", "device_network"):
+            raise ValueError("invalid offline mechanism")
         value = tag + "-Q15"
         await fill(value)
-        async with fault("offline"):
+        blocked_count = None
+        async with fault("offline") as probe_hits:
             if not await js("return navigator.onLine===false"):
                 raise ValueError("offline not confirmed")
             await click_send(value)
             await asyncio.sleep(1)
             pending = await chat(f"return box ? box.value==={json.dumps(value)} || ({PENDING_LABELS})()>0 : null")
+        if callable(probe_hits):
+            blocked_count = probe_hits()
         if not await js("return navigator.onLine===true"):
             raise ValueError("online not confirmed")
         from app.services.eval.care_journey import settled
@@ -340,7 +346,16 @@ async def member_phone(lab, client, loop, evaluate, frame, proof):
                 恢复一次=same([rows.count(value), len(order)], [1, 1]),
             ),
             client=client,
-            details={**details, "page_offline_supported": True, "offline_verified": True, "restored_online": True},
+            details={
+                **details,
+                "page_offline_supported": True,
+                "offline_verified": True,
+                "restored_online": True,
+                "offline_mechanism": mechanism,
+                "device_network_modified": False,
+                "ticket_fault_substituted": False,
+                "offline_blocked_count": blocked_count,
+            },
         )
 
     async def ticket():
@@ -754,7 +769,32 @@ async def member_phone(lab, client, loop, evaluate, frame, proof):
         else:
             current = await operator(identity(lab))
         if reference and current["logged"] and current["owner"]:
-            record("MEM-08", 另一设备登录=linked, 离线回复一次=await matches(seq), 本人历史=await matches([reference]))
+            from app.services.eval.care_contract import companion_receipt_metadata
+
+            offline_ok = await matches(seq)
+            ref_ok = await matches([reference])
+            mem08_details = {
+                **details,
+                **companion_receipt_metadata(
+                    "MEM-08",
+                    {
+                        "linked_identity": bool(linked),
+                        "offline_reply_matched": bool(offline_ok),
+                        "reference_marker_matched": bool(ref_ok),
+                        "sequence_length": len(seq),
+                    },
+                ),
+            }
+            lab.record(
+                "MEM-08",
+                client=client,
+                details=mem08_details,
+                实机=True,
+                目标端=True,
+                另一设备登录=linked,
+                离线回复一次=offline_ok,
+                本人历史=ref_ok,
+            )
         lab.member_marker = seq[-1]
         # Binding another phone tab can replace the live support frame.
         # Finish all three-way observations before switching away.
@@ -785,7 +825,10 @@ async def member_phone(lab, client, loop, evaluate, frame, proof):
             await submit(marker_b)
             if not await wait_guest_receipt(chat, marker_b):
                 raise ValueError("guest marker or empty composer not confirmed before login")
-        await login(accounts[1])
+        from app.services.eval.care_members import clean_mobile_account
+
+        switch_account = clean_mobile_account(lab.es.project_id, accounts) or accounts[1]
+        await login(switch_account)
         step = "换号后打开客服"
         ticket_opened = False
         if "MC-18" in chosen:
@@ -800,7 +843,21 @@ async def member_phone(lab, client, loop, evaluate, frame, proof):
         if not ticket_opened:
             await reopen()
         clean, counts = await verify_switch(chat, tag, marker_b if check_switch else None)
-        switch_details = {**details, "switch_counts": counts}
+        from app.services.eval.care_contract import companion_receipt_metadata
+
+        switch_details = {
+            **details,
+            "switch_counts": counts,
+            **companion_receipt_metadata(
+                "MEM-07",
+                {
+                    "nonempty": counts.get("nonempty"),
+                    "draft_kind": counts.get("draft_kind", "empty" if counts.get("nonempty") == 0 else "unknown"),
+                    "old_draft_hit": counts.get("old_draft"),
+                    "preserved_untouched": True,
+                },
+            ),
+        }
         lab.record("MEM-07", client=client, details=switch_details, 实机=True, 目标端=True, 换号后无原账号内容=clean)
         if clean is None and check_switch and counts.get("nonempty") == 1:
             from app.services.eval.care_contract import CHECKS

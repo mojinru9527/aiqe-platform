@@ -24,6 +24,33 @@ def browser_options(project, journey):
     return {}
 
 
+def classify_notice_channel(delivery, *, dom_toast_clicked=False):
+    """Distinguish OS/browser Notification clicks from in-page DOM toast clicks."""
+    data = delivery if isinstance(delivery, dict) else {}
+    shown = data.get("shown") if type(data.get("shown")) is int and data.get("shown") >= 0 else 0
+    trusted = (
+        data.get("trusted_click")
+        if type(data.get("trusted_click")) is int and data.get("trusted_click") >= 0
+        else 0
+    )
+    matched = data.get("matched") if type(data.get("matched")) is int and data.get("matched") >= 0 else 0
+    system_verified = shown > 0 and trusted > 0
+    return {
+        "channel": "system_notification"
+        if system_verified
+        else "browser_notification_unclicked"
+        if matched > 0
+        else "dom_toast"
+        if dom_toast_clicked
+        else "none",
+        "system_notification_matched": matched,
+        "system_notification_shown": shown,
+        "system_notification_trusted_click": trusted,
+        "dom_toast_clicked": bool(dom_toast_clicked),
+        "system_notification_verified": system_verified,
+    }
+
+
 @asynccontextmanager
 async def notices(pages, marker):
     if not marker.startswith("QA5-") or not pages:
@@ -32,6 +59,9 @@ async def notices(pages, marker):
     origin = PORTAL.rstrip("/")
     key = "__qaNotice" + secrets.token_hex(12)
     installed = []
+    phase_snapshots: dict[str, dict[str, int]] = {}
+    phase_deltas: dict[str, dict[str, int]] = {}
+    last_totals = {"matched": 0, "shown": 0, "trusted_click": 0}
     try:
         if any(p.context != ctx or not p.url.startswith(PORTAL + "staff/") for p in pages):
             raise ValueError("unexpected notice context")
@@ -69,7 +99,7 @@ async def notices(pages, marker):
             if ok:
                 installed.append(p)
 
-        async def read():
+        async def _collect():
             result = dict(armed=len(installed), available=0, matched=0, shown=0, trusted_click=0)
             for page in installed:
                 if page.is_closed() or not page.url.startswith(PORTAL + "staff/"):
@@ -85,6 +115,24 @@ async def notices(pages, marker):
                         result[k] += values[k]
             return result
 
+        async def mark(phase: str):
+            nonlocal last_totals
+            snap = await _collect()
+            delta = {k: max(0, snap[k] - last_totals[k]) for k in ("matched", "shown", "trusted_click")}
+            phase_snapshots[phase] = {k: snap[k] for k in ("matched", "shown", "trusted_click")}
+            phase_deltas[phase] = delta
+            last_totals = {k: snap[k] for k in ("matched", "shown", "trusted_click")}
+            return dict(delta)
+
+        async def read():
+            snap = await _collect()
+            if phase_deltas:
+                snap["phases"] = {k: dict(v) for k, v in phase_deltas.items()}
+                snap["phase_totals"] = {k: dict(v) for k, v in phase_snapshots.items()}
+                snap["system_notification_verified"] = snap["shown"] > 0 and snap["trusted_click"] > 0
+            return snap
+
+        read.mark = mark  # type: ignore[attr-defined]
         yield read
     finally:
         for p in installed:
