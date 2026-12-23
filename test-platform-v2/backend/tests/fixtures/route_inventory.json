@@ -1,5 +1,5 @@
 {
-  "count": 491,
+  "count": 498,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1054,6 +1054,14 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/defect-ledger",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/defect-ledger/reconcile",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/devices",
       "method": "GET"
     },
@@ -1063,6 +1071,22 @@
     },
     {
       "path": "/api/v1/qa-agent/devices/{device_id}/probe",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/diagnostics/dual-attribution",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/diagnostics/root-cause",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/eval-revisions/diff",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/eval-revisions/generate",
       "method": "POST"
     },
     {
@@ -1176,6 +1200,10 @@
     {
       "path": "/api/v1/qa-agent/packs/{slug}/test-notify",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/playbooks",
+      "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/requirement-plan",
