@@ -1,6 +1,6 @@
 # CamelTV 测试平台 → AITDE 完整升级方案包
 
-> 基线：现有 `cameltv-test-platform/test-platform-v2`  
+> 基线：现有 `aiqe-platform/test-platform-v2`  
 > 目标：将现有“测试资产/工具型平台”升级为 **Mission-Centered AI Test-Driven Engineering Runtime**。  
 > 原则：本方案**不以最小改动为目标**，而以长期最合理、最可维护、最适合测试工程师使用为目标；现有可复用能力通过 Adapter/迁移方式保留，领域模型和主用户路径允许重构。
 

@@ -41,7 +41,7 @@ if str(SCRIPT_DIR) not in sys.path:  # pragma: no cover - 直接执行时
 from validators.branch import REQUIRED_CHECKS  # noqa: E402
 
 API = "https://api.github.com"
-REPO = "mojinru9527/cameltv-test-platform"
+REPO = "mojinru9527/aiqe-platform"
 RULESET_ID = 18351498
 # GitHub Actions App id；只用于补齐缺失 context，不覆盖已有 check 的 integration_id。
 ACTIONS_INTEGRATION_ID = 15368

@@ -870,7 +870,7 @@ python -c "from app.main import app; s=app.openapi(); print(len(s['paths']))"   
 | 项 | 值 |
 |---|---|
 | 刷新时间 | 2026-11-14（Asia/Shanghai） |
-| 仓库 | `mojinru9527/cameltv-test-platform` |
+| 仓库 | `mojinru9527/aiqe-platform` |
 | 远端基线 | `origin/main @ b0f6cdd4c`（`docs(aiqe): 使用与项目接入指南 + 引导脚本 (#596)`） |
 | 上一基线 | `origin/main @ 0af75a821`（2026-11-09） |
 | PR #595 | 2026-11-13 合并，仅新增 `work-logs/aiqe/production-aiqe-execution-20261114.md`；生产 Run 为单条 `GET /api/v1/open/health` HTTP health smoke，**不代表**业务 HTTP Chain / Playwright / DB-RO / 噪音归因 / 缺陷回归 / Agent 已生产可用 |
