@@ -226,6 +226,7 @@ def _env_to_dict(r: Environment) -> dict:
         "base_url": r.base_url,
         "description": r.description,
         "is_production": r.is_production,
+        "prod_write_mode": getattr(r, "prod_write_mode", "STRICT_READONLY") or "STRICT_READONLY",
         "access_type": getattr(r, "access_type", "public"),
         "execution_mode": getattr(r, "execution_mode", "on_platform"),
         "runner_key": getattr(r, "runner_key", ""),

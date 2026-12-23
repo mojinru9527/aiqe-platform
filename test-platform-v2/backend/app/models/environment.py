@@ -1,7 +1,7 @@
 """环境与变量管理模型 — 项目级环境配置与加密变量。"""
 from __future__ import annotations
 
-from sqlalchemy import UniqueConstraint, Text
+from sqlalchemy import String, UniqueConstraint, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -18,6 +18,7 @@ class Environment(Base, TimestampMixin):
     base_url: Mapped[str] = mapped_column(default="")            # https://api.example.com
     description: Mapped[str] = mapped_column(default="")
     is_production: Mapped[bool] = mapped_column(default=False)
+    prod_write_mode: Mapped[str] = mapped_column(String(32), default="STRICT_READONLY")
     # ── 执行访问模型（Batch 206 / C-内网执行器）──
     # access_type: public=平台公网可直接访问 | internal=纯内网（平台服务器不可达，需 runner）
     access_type: Mapped[str] = mapped_column(default="public")   # public / internal

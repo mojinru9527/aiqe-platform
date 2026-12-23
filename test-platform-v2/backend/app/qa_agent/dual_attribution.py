@@ -16,11 +16,16 @@ Produces a deterministic, sealed verdict:
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+import os
+import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 
+import httpx
 from pydantic import BaseModel, Field
 
+from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, SandboxHttpGuard
 from app.qa_agent.pack_loader import stable_digest
 
 AttributionVerdict = Literal[
@@ -177,3 +182,194 @@ def attribute_load_or_ratelimit(
     )
     proof = stable_digest(report.model_dump(mode="json", exclude={"attribution_proof"}))
     return report.model_copy(update={"attribution_proof": proof})
+
+
+def sample_host_resources(
+    *,
+    max_cpu_threshold: float = 85.0,
+    min_mem_threshold_mb: float = 256.0,
+) -> HostResourceSnapshot:
+    """Sample local load-generator CPU % and available RAM MB (psutil if available, else OS fallback)."""
+    cpu_pct = 0.0
+    avail_mb = 2048.0
+    try:
+        import psutil  # type: ignore[import-not-found]
+
+        cpu_pct = float(psutil.cpu_percent(interval=0.05))
+        avail_mb = float(psutil.virtual_memory().available) / (1024 * 1024)
+    except Exception:
+        try:
+            if os.name == "nt":
+                import ctypes
+
+                class _MemStatus(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                st = _MemStatus()
+                st.dwLength = ctypes.sizeof(_MemStatus)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                    avail_mb = float(st.ullAvailPhys) / (1024 * 1024)
+            elif os.path.exists("/proc/meminfo"):
+                with open("/proc/meminfo", encoding="utf-8") as fh:
+                    for line in fh:
+                        if line.startswith("MemAvailable:"):
+                            avail_mb = float(line.split()[1]) / 1024.0
+                            break
+                if hasattr(os, "getloadavg"):
+                    load1 = os.getloadavg()[0]
+                    cpus = max(1, os.cpu_count() or 1)
+                    cpu_pct = min(100.0, round((load1 / cpus) * 100.0, 2))
+        except Exception:
+            pass
+    return HostResourceSnapshot(
+        cpu_percent=max(0.0, min(100.0, round(cpu_pct, 2))),
+        available_mem_mb=max(0.0, round(avail_mb, 1)),
+        max_cpu_threshold=max_cpu_threshold,
+        min_mem_threshold_mb=min_mem_threshold_mb,
+    )
+
+
+def run_live_dual_attribution_probe(
+    *,
+    target_url: str,
+    reference_url: str = "",
+    method: Literal["GET", "HEAD"] = "GET",
+    headers: dict[str, str] | None = None,
+    ramp_steps: Sequence[int] = (1, 2, 4),
+    max_total_requests: int = 12,
+    expected_429_window: int | None = None,
+    target_p95_budget_ms: float = 1500.0,
+    reference_p95_healthy_ms: float = 800.0,
+    max_cpu_threshold: float = 85.0,
+    min_mem_threshold_mb: float = 256.0,
+    guard: SandboxHttpGuard | None = None,
+    client_factory: Callable[[int], httpx.Client] | None = None,
+    host_sampler: Callable[[], HostResourceSnapshot] | None = None,
+) -> dict[str, Any]:
+    """Execute a bounded graduated read-only HTTP probe with immediate stop-on-429 & host cutoff."""
+    url = (target_url or "").strip()
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("target_url must be a valid http/https URL")
+    lowered = url.lower()
+    for denied in PERMANENT_DENIED_PATHS:
+        if denied in lowered:
+            raise PermissionError(f"DENIED_PATH_BLOCKED: live probe refuses sensitive path '{denied}'")
+    if guard is not None:
+        guard.assert_allowed(url)
+
+    sampler = host_sampler or (
+        lambda: sample_host_resources(
+            max_cpu_threshold=max_cpu_threshold,
+            min_mem_threshold_mb=min_mem_threshold_mb,
+        )
+    )
+    factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
+    req_headers = dict(headers or {})
+    bounded_max = max(1, min(int(max_total_requests), 30))
+
+    target_latencies: list[float] = []
+    status_dist: dict[str, int] = {}
+    first_429_at: int | None = None
+    retry_after = ""
+    request_id = ""
+    stopped_early_reason = ""
+    executed_requests = 0
+
+    host_snap = sampler()
+    tripped, _ = evaluate_host_guardrail(host_snap)
+    if tripped:
+        stopped_early_reason = "host_guardrail_tripped_before_probe"
+
+    def _probe_one(u: str, hdrs: dict[str, str]) -> tuple[int, float, dict[str, str]]:
+        t0 = time.perf_counter()
+        try:
+            with factory(8) as client:
+                resp = client.request(method, u, headers=hdrs, follow_redirects=True)
+            ms = round((time.perf_counter() - t0) * 1000, 2)
+            return resp.status_code, ms, {k.lower(): v for k, v in resp.headers.items()}
+        except Exception:
+            ms = round((time.perf_counter() - t0) * 1000, 2)
+            return 0, ms, {}
+
+    if not stopped_early_reason:
+        for batch_size in ramp_steps:
+            remaining = bounded_max - executed_requests
+            if remaining <= 0:
+                break
+            count = max(1, min(int(batch_size), remaining, 8))
+            with ThreadPoolExecutor(max_workers=count) as pool:
+                futs = [pool.submit(_probe_one, url, req_headers) for _ in range(count)]
+                for fut in futs:
+                    code, ms, resp_hdrs = fut.result()
+                    executed_requests += 1
+                    target_latencies.append(ms)
+                    key = str(code)
+                    status_dist[key] = status_dist.get(key, 0) + 1
+                    if not request_id:
+                        request_id = resp_hdrs.get("x-request-id") or resp_hdrs.get("x-trace-id") or ""
+                    if code == 429 and first_429_at is None:
+                        first_429_at = executed_requests
+                        retry_after = resp_hdrs.get("retry-after", "")
+            if first_429_at is not None:
+                stopped_early_reason = "first_429_detected"
+                break
+            host_snap = sampler()
+            tripped, _ = evaluate_host_guardrail(host_snap)
+            if tripped:
+                stopped_early_reason = "host_guardrail_tripped_mid_ramp"
+                break
+
+    ref_latencies: list[float] = []
+    ref_errors = 0
+    ref_total = 0
+    ref_u = (reference_url or "").strip()
+    if ref_u and ref_u.startswith(("http://", "https://")):
+        for _ in range(2):
+            code, ms, _ = _probe_one(ref_u, {})
+            ref_total += 1
+            ref_latencies.append(ms)
+            if code == 0 or code >= 500:
+                ref_errors += 1
+
+    target_snap = TargetMetricsSnapshot(
+        endpoint=url,
+        latencies_ms=target_latencies,
+        status_distribution=status_dist,
+        first_429_at=first_429_at,
+        expected_429_window=expected_429_window,
+        retry_after=retry_after,
+        request_id=request_id,
+    )
+    ref_snap = ReferenceProbeSnapshot(
+        probe_url=ref_u or "neutral-reference",
+        latencies_ms=ref_latencies,
+        error_count=ref_errors,
+        total_count=ref_total,
+    )
+    report = attribute_load_or_ratelimit(
+        target=target_snap,
+        reference=ref_snap,
+        host=host_snap,
+        target_p95_budget_ms=target_p95_budget_ms,
+        reference_p95_healthy_ms=reference_p95_healthy_ms,
+    )
+    return {
+        "report": report.model_dump(mode="json"),
+        "probe_meta": {
+            "executed_requests": executed_requests,
+            "stopped_early_reason": stopped_early_reason,
+            "target_snapshot": target_snap.model_dump(mode="json"),
+            "reference_snapshot": ref_snap.model_dump(mode="json"),
+            "host_snapshot": host_snap.model_dump(mode="json"),
+        },
+    }

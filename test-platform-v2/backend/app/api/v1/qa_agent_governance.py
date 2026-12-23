@@ -13,7 +13,10 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
+from app.core.exceptions import APIException
 from app.qa_agent import governance_store
+from app.qa_agent.pack_loader import discover_packs
+from app.qa_agent.prod_canary import validate_prod_canary_guardrails
 from app.schemas.common import R
 
 router = APIRouter(prefix="/qa-agent", tags=["Senior QA Agent 项目接入与版本治理"])
@@ -26,6 +29,30 @@ class OnboardingDiscoverIn(BaseModel):
     api_url: str = Field(default="", max_length=500)
     admin_url: str = Field(default="", max_length=500)
     max_routes: int = Field(default=20, ge=1, le=50)
+    use_browser: bool = False
+
+
+class OnboardingRulesSaveIn(BaseModel):
+    pack_slug: str = Field(min_length=1, max_length=80)
+    rules: list[dict[str, Any] | str] = Field(min_length=1, max_length=50)
+
+
+class ProdCanaryValidateIn(BaseModel):
+    pack_slug: str = Field(min_length=1, max_length=80)
+    environment: str = Field(default="prod", max_length=32)
+    run_id: str = Field(min_length=1, max_length=80)
+    actor_id: str = Field(min_length=1, max_length=80)
+    payload: Any = Field(default_factory=dict)
+    human_confirmed: bool = False
+    max_retries: int = Field(default=0, ge=0, le=5)
+    target_urls: list[str] = Field(default_factory=list)
+
+
+class AutomationPrefsUpdateIn(BaseModel):
+    required_suite_ids: list[str] = Field(default_factory=list)
+    alert_channel: Literal["webhook", "feishu", "dingtalk", "slack"] = "webhook"
+    alert_webhook: str = Field(default="", max_length=500)
+    notify_on_fail_only: bool = True
 
 
 class OnboardingPreflightIn(BaseModel):
@@ -56,6 +83,115 @@ def discover_onboarding(body: OnboardingDiscoverIn, current: CurrentUser = Depen
         api_url=body.api_url,
         admin_url=body.admin_url,
         max_routes=body.max_routes,
+        use_browser=body.use_browser,
+    )
+    return R.ok(res)
+
+
+@router.post("/onboarding/rules", response_model=R[dict])
+def save_onboarding_rules(
+    body: OnboardingRulesSaveIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    actor = (
+        getattr(current, "username", "")
+        or getattr(current, "email", "")
+        or f"user:{getattr(current, 'user_id', 0)}"
+    )
+    res = governance_store.save_onboarding_rules(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=body.pack_slug,
+        rules=body.rules,
+        applied_by=str(actor),
+    )
+    return R.ok(res)
+
+
+@router.get("/onboarding/rules", response_model=R[dict])
+def list_onboarding_rules(
+    pack_slug: str = Query(min_length=1, max_length=80),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = governance_store.list_knowledge_feedback(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+        item_type="rule",
+    )
+    return R.ok(res)
+
+
+@router.get("/knowledge-feedback", response_model=R[dict])
+def list_knowledge_feedback(
+    pack_slug: str | None = Query(default=None, max_length=80),
+    version_id: str | None = Query(default=None, max_length=36),
+    item_type: Literal["rule", "automation", "element"] | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=300),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = governance_store.list_knowledge_feedback(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+        version_id=version_id,
+        item_type=item_type,
+        limit=limit,
+    )
+    return R.ok(res)
+
+
+@router.post("/canary/validate", response_model=R[dict])
+def validate_canary_guardrails(body: ProdCanaryValidateIn, current: CurrentUser = Depends(_execute)):
+    _ = current
+    pack = discover_packs().get(body.pack_slug)
+    if pack is None:
+        raise APIException(code=404, msg=f"PACK_NOT_FOUND: 未找到项目配置包 {body.pack_slug}", http_status=404)
+    decision = validate_prod_canary_guardrails(
+        pack,
+        environment=body.environment,
+        run_id=body.run_id,
+        actor_id=body.actor_id,
+        payload=body.payload,
+        human_confirmed=body.human_confirmed,
+        max_retries=body.max_retries,
+        target_urls=body.target_urls,
+    )
+    return R.ok(decision.model_dump(mode="json"))
+
+
+@router.get("/packs/{pack_slug}/automation-prefs", response_model=R[dict])
+def get_automation_prefs(
+    pack_slug: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = governance_store.get_pack_automation_prefs(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+    )
+    return R.ok(res)
+
+
+@router.put("/packs/{pack_slug}/automation-prefs", response_model=R[dict])
+def update_automation_prefs(
+    pack_slug: str,
+    body: AutomationPrefsUpdateIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    res = governance_store.save_pack_automation_prefs(
+        db,
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+        required_suite_ids=body.required_suite_ids,
+        alert_channel=body.alert_channel,
+        alert_webhook=body.alert_webhook,
+        notify_on_fail_only=body.notify_on_fail_only,
     )
     return R.ok(res)
 

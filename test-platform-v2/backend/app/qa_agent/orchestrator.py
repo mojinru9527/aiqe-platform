@@ -22,6 +22,7 @@ from app.qa_agent.primitives.executor import PackV2ScenarioExecutor
 from app.qa_agent.repro_pack import build_fullstack_repro_pack, compute_defect_fingerprint
 from app.qa_agent.resilience import CircuitBreaker, run_with_flaky_discrimination
 from app.qa_agent.risk_policy import compute_effective_risk
+from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 from app.qa_agent.schema import ProjectPackConfig, RiskLevel
 
 OrchestratorState = Literal[
@@ -31,8 +32,9 @@ OrchestratorState = Literal[
     "EXECUTE",
     "TRIAGE",
     "REPORT",
+    "CANCELLED",
 ]
-SubGoalMode = Literal["pack_v2_scenario", "declarative_suite", "react_subgoal"]
+SubGoalMode = Literal["pack_v2_scenario", "declarative_suite", "react_subgoal", "code_act_sandbox"]
 ReleaseVerdict = Literal["GO", "NO_GO", "NEEDS_INFO"]
 
 _STATEFUL_HINT_RE = re.compile(
@@ -265,14 +267,27 @@ def understand_and_plan(
 
     questions: list[ClarificationQuestion] = []
     if is_prod and (overall_risk != "L0" or stateful_requested):
-        questions.append(
-            ClarificationQuestion(
-                question_id="prod_write_blocked",
-                prompt="目标环境为生产环境，平台禁止在生产执行写入或故障注入。请切换至测试环境或改为纯只读检查。",
-                options=["switch_to_test", "readonly_only"],
-                blocking=True,
+        if env and env.prod_write_mode == "CONTROLLED_CANARY":
+            questions.append(
+                ClarificationQuestion(
+                    question_id="confirm_prod_canary",
+                    prompt=(
+                        "目标环境为生产受控金丝雀写模式（CONTROLLED_CANARY），"
+                        "将强制校验 canary_owned 专属号、隔离标签、零重试与零残留对账。请确认操作方式："
+                    ),
+                    options=["confirm_prod_canary", "switch_to_test", "readonly_only"],
+                    blocking=True,
+                )
             )
-        )
+        else:
+            questions.append(
+                ClarificationQuestion(
+                    question_id="prod_write_blocked",
+                    prompt="目标环境为生产环境，平台禁止在生产执行写入或故障注入。请切换至测试环境或改为纯只读检查。",
+                    options=["switch_to_test", "readonly_only"],
+                    blocking=True,
+                )
+            )
     elif overall_risk in ("L1", "L2") or (stateful_requested and overall_risk == "L0"):
         questions.append(
             ClarificationQuestion(
@@ -329,8 +344,11 @@ def apply_clarifications(
             continue
         ans = answers[q.question_id]
         q.answer = ans
-        if q.question_id == "prod_write_blocked":
-            if ans == "switch_to_test" and "test" in pack.environments and not pack.environments["test"].is_production:
+        if q.question_id in ("prod_write_blocked", "confirm_prod_canary"):
+            if q.question_id == "confirm_prod_canary" and ans in ("confirm_prod_canary", True, "yes"):
+                updated.risk_level = "L2"
+                q.resolved = True
+            elif ans == "switch_to_test" and "test" in pack.environments and not pack.environments["test"].is_production:
                 updated.environment = "test"
                 q.resolved = True
             elif ans == "readonly_only":
@@ -430,6 +448,8 @@ async def execute_frozen_plan(
     scenario_executor: PackV2ScenarioExecutor | None = None,
     suite_runner: Callable[[ProjectPackConfig, SubGoalSpec], Awaitable[dict[str, Any]]] | None = None,
     react_runner: Callable[[ProjectPackConfig, SubGoalSpec], Awaitable[dict[str, Any]]] | None = None,
+    sandbox_runner: Callable[[ProjectPackConfig, SubGoalSpec], Awaitable[dict[str, Any]]] | None = None,
+    config_snapshot_fetcher: Callable[[], dict[str, Any]] | None = None,
     human_confirmed: bool = False,
     circuit_breaker: CircuitBreaker | None = None,
     max_retries: int = 0,
@@ -444,7 +464,12 @@ async def execute_frozen_plan(
 
     env = pack.environments.get(session.environment)
     if env and env.is_production and session.risk_level != "L0":
-        raise PermissionError("PROD_WRITE_FORBIDDEN: cannot execute mutating plan on production")
+        if env.prod_write_mode != "CONTROLLED_CANARY":
+            raise PermissionError("PROD_WRITE_FORBIDDEN: cannot execute mutating plan on production")
+        if not human_confirmed:
+            raise PermissionError("PROD_CANARY_HUMAN_CONFIRM_REQUIRED: human_confirmed=True is required on production")
+        if int(max_retries) != 0:
+            raise PermissionError("PROD_CANARY_RETRY_FORBIDDEN: max_retries must be 0 on production")
 
     running = session.model_copy(deep=True)
     running.state = "EXECUTE"
@@ -559,6 +584,11 @@ async def execute_frozen_plan(
                 )
             else:
                 res = await suite_runner(pack, goal)
+        elif goal.mode == "code_act_sandbox":
+            if sandbox_runner is None:
+                res = {"outcome": "BLOCKED", "reason": "sandbox_runner_not_bound"}
+            else:
+                res = await sandbox_runner(pack, goal)
         else:
             if react_runner is None:
                 res = {"outcome": "BLOCKED", "reason": "react_runner_not_bound"}
@@ -604,23 +634,51 @@ async def execute_frozen_plan(
         }
         sub_results.append(row)
         if outcome != "PASS":
-            findings.append(
-                {
-                    "sub_goal_id": goal.sub_goal_id,
-                    "target_ref": goal.target_ref,
-                    "severity": "P0" if outcome == "FAIL" else "P1",
-                    "outcome": outcome,
-                    "reason": row["reason"] or outcome,
-                    "summary": f"{goal.title}: {row['reason'] or outcome}",
-                    "fingerprint": compute_defect_fingerprint(
-                        pack_slug=running.pack_slug,
-                        target_ref=goal.target_ref,
-                        sub_goal_id=goal.sub_goal_id,
-                        outcome=outcome,
-                        reason=row["reason"] or outcome,
-                    ),
-                }
-            )
+            finding: dict[str, Any] = {
+                "sub_goal_id": goal.sub_goal_id,
+                "target_ref": goal.target_ref,
+                "severity": "P0" if outcome == "FAIL" else "P1",
+                "outcome": outcome,
+                "reason": row["reason"] or outcome,
+                "summary": f"{goal.title}: {row['reason'] or outcome}",
+                "fingerprint": compute_defect_fingerprint(
+                    pack_slug=running.pack_slug,
+                    target_ref=goal.target_ref,
+                    sub_goal_id=goal.sub_goal_id,
+                    outcome=outcome,
+                    reason=row["reason"] or outcome,
+                ),
+            }
+            if outcome == "FAIL":
+                ev_http_status = int(res.get("http_status") or 0)
+                ev_headers = res.get("response_headers") if isinstance(res.get("response_headers"), dict) else {}
+                ev_body = str(res.get("response_body") or "")
+                ev_ws = res.get("ws_frames") if isinstance(res.get("ws_frames"), list) else []
+                ev_refs = [str(x) for x in (res.get("evidence_refs") or [])] if isinstance(res.get("evidence_refs"), list) else []
+                # Also extract first failing network event if top-level fields are empty
+                if not ev_http_status and network_events:
+                    last_net = network_events[-1]
+                    if isinstance(last_net, dict):
+                        ev_http_status = int(last_net.get("status") or last_net.get("http_status") or 0)
+                        if not ev_headers and isinstance(last_net.get("headers"), dict):
+                            ev_headers = {str(k): str(v) for k, v in last_net["headers"].items()}
+                        if not ev_body:
+                            ev_body = str(last_net.get("body") or last_net.get("response_body") or "")
+                rc_card = run_root_cause_drilldown(
+                    case_id=goal.sub_goal_id,
+                    title=goal.title,
+                    failure_reason=row["reason"] or outcome,
+                    http_status=ev_http_status,
+                    response_headers={str(k): str(v) for k, v in ev_headers.items()},
+                    response_body=ev_body,
+                    ws_frames=ev_ws or ws_frames,
+                    evidence_refs=ev_refs,
+                    config_snapshot_fetcher=config_snapshot_fetcher,
+                )
+                finding["root_cause_card"] = rc_card.model_dump(mode="json")
+                finding["root_cause"] = rc_card.root_cause_summary
+                finding["fix_suggestion"] = rc_card.fix_suggestion
+            findings.append(finding)
 
     running.state = "TRIAGE"
     outcomes = [r["outcome"] for r in sub_results]

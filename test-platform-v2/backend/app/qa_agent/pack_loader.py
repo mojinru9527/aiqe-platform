@@ -202,8 +202,36 @@ def validate_pack_security(pack: ProjectPackConfig) -> list[str]:
             violations.append(f"actor {actor.actor_id} clean_fallback_secret_ref must use ${{SECRET:...}} handle")
     for sc in pack.scenarios.values():
         env = pack.environments.get(sc.environment)
-        if env and env.is_production and (sc.risk_level != "L0" or sc.fault_modes):
-            violations.append(f"scenario {sc.scenario_id} forbids mutating/fault actions on production environment")
+        if env and env.is_production:
+            if sc.fault_modes:
+                violations.append(
+                    f"scenario {sc.scenario_id} forbids mutating/fault actions on production environment"
+                )
+            elif sc.risk_level != "L0":
+                if env.prod_write_mode != "CONTROLLED_CANARY":
+                    violations.append(
+                        f"scenario {sc.scenario_id} forbids mutating/fault actions on production environment"
+                    )
+                else:
+                    actor_ids = [
+                        *(sc.actors or []),
+                        *(st.actor for st in [*sc.steps, *sc.teardown_steps] if st.actor),
+                    ]
+                    all_canary = bool(actor_ids) and all(
+                        (
+                            (pack.actors.get(aid) is not None and pack.actors[aid].canary_owned)
+                            or (pack.auth_profiles.get(aid) is not None and pack.auth_profiles[aid].canary_owned)
+                        )
+                        for aid in actor_ids
+                    )
+                    if not all_canary:
+                        violations.append(
+                            f"scenario {sc.scenario_id} requires canary_owned=true on all production canary actors"
+                        )
+                    if not sc.teardown_steps:
+                        violations.append(
+                            f"scenario {sc.scenario_id} requires non-empty teardown_steps for production canary mode"
+                        )
     return violations
 
 

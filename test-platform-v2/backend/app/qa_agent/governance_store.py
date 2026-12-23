@@ -26,16 +26,19 @@ from sqlalchemy.orm import Session
 
 from app.aiqe.services.evidence_redactor import redact_result
 from app.core.exceptions import APIException
+from app.models.qa_agent import QaAgentPack
 from app.models.qa_governance import (
     QaDefectLedger,
+    QaEvalRevision,
     QaHealPatchReview,
     QaKnowledgeFeedbackLog,
     QaOrchestrationSessionRecord,
     QaReleaseVersion,
     QaRunTrace,
 )
-from app.qa_agent.code_sandbox import RunTraceStep
-from app.qa_agent.pack_loader import discover_packs
+from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep, SandboxHttpGuard
+from app.qa_agent.eval_revision import EvalSuiteRevision
+from app.qa_agent.pack_loader import discover_packs, stable_digest
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.schema import ProjectPackConfig
 from app.services import ai_client
@@ -580,6 +583,245 @@ def record_knowledge_feedback(
     }
 
 
+def list_knowledge_feedback(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str | None = None,
+    version_id: str | None = None,
+    item_type: str | None = None,
+    limit: int = 100,
+) -> dict[str, Any]:
+    stmt = select(QaKnowledgeFeedbackLog).where(QaKnowledgeFeedbackLog.project_id == int(project_id))
+    if version_id:
+        stmt = stmt.where(QaKnowledgeFeedbackLog.version_id == version_id)
+    if item_type:
+        stmt = stmt.where(QaKnowledgeFeedbackLog.item_type == item_type)
+    rows = list(
+        db.execute(stmt.order_by(QaKnowledgeFeedbackLog.applied_at.desc()).limit(max(1, min(limit, 300))))
+        .scalars()
+        .all()
+    )
+    items: list[dict[str, Any]] = []
+    for row in rows:
+        payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+        row_pack = str(payload.get("pack_slug") or "")
+        if pack_slug and row_pack and row_pack != pack_slug:
+            continue
+        if pack_slug and not row_pack and not row.session_id.endswith(f":{pack_slug}"):
+            continue
+        items.append(
+            {
+                "id": row.id,
+                "version_id": row.version_id,
+                "session_id": row.session_id,
+                "pack_slug": row_pack or (pack_slug or ""),
+                "item_type": row.item_type,
+                "title": row.title,
+                "payload": payload,
+                "applied_by": row.applied_by,
+                "applied_at": _iso(row.applied_at),
+            }
+        )
+    return {"total": len(items), "items": items}
+
+
+def save_onboarding_rules(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str,
+    rules: Sequence[dict[str, Any] | str],
+    applied_by: str,
+) -> dict[str, Any]:
+    slug = (pack_slug or "").strip()
+    if not slug:
+        raise APIException(code=400, msg="PACK_SLUG_REQUIRED: pack_slug 不能为空", http_status=400)
+    formatted: list[dict[str, Any]] = []
+    for idx, raw in enumerate(rules, start=1):
+        if isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                continue
+            formatted.append(
+                {
+                    "item_type": "rule",
+                    "title": text[:240],
+                    "payload": {"pack_slug": slug, "source": "onboarding_review", "rule_index": idx, "detail": text},
+                }
+            )
+        elif isinstance(raw, dict):
+            title = str(raw.get("title") or raw.get("text") or "").strip()
+            if not title:
+                continue
+            payload = dict(raw.get("payload") or {}) if isinstance(raw.get("payload"), dict) else {}
+            payload.update({"pack_slug": slug, "source": "onboarding_review", "rule_index": idx})
+            if raw.get("detail"):
+                payload["detail"] = str(raw["detail"])
+            formatted.append({"item_type": "rule", "title": title[:240], "payload": payload})
+    if not formatted:
+        raise APIException(code=400, msg="RULES_REQUIRED: 至少提供一条有效业务规则", http_status=400)
+    return record_knowledge_feedback(
+        db,
+        project_id=project_id,
+        session_id=f"onboarding:{slug}",
+        items=formatted,
+        applied_by=applied_by,
+    )
+
+
+# ── 6b. Eval Revisions Persistence (Rev 1 -> Rev 2 & Inline Edits) ──────────
+
+
+def _serialize_eval_revision_row(row: QaEvalRevision) -> dict[str, Any]:
+    body = dict(row.revision_json or {})
+    body["revision_id"] = row.id
+    body["version_id"] = row.version_id
+    body["updated_at"] = _iso(row.updated_at)
+    return body
+
+
+def save_eval_revision(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str,
+    version_code: str,
+    revision_dict: dict[str, Any],
+    version_id: str | None = None,
+) -> dict[str, Any]:
+    row = QaEvalRevision(
+        project_id=int(project_id),
+        pack_slug=(pack_slug or "").strip(),
+        version_id=version_id,
+        version_code=(version_code or "").strip(),
+        revision=max(1, int(revision_dict.get("revision") or 1)),
+        title=str(revision_dict.get("title") or "")[:240],
+        revision_json=revision_dict,
+    )
+    db.add(row)
+    db.flush()
+    return _serialize_eval_revision_row(row)
+
+
+def get_latest_eval_revision(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str,
+    version_code: str | None = None,
+) -> dict[str, Any] | None:
+    stmt = select(QaEvalRevision).where(
+        QaEvalRevision.project_id == int(project_id),
+        QaEvalRevision.pack_slug == pack_slug,
+    )
+    if version_code:
+        stmt = stmt.where(QaEvalRevision.version_code == version_code)
+    row = db.execute(
+        stmt.order_by(QaEvalRevision.updated_at.desc(), QaEvalRevision.revision.desc()).limit(1)
+    ).scalar_one_or_none()
+    return _serialize_eval_revision_row(row) if row is not None else None
+
+
+def update_eval_revision_cases(
+    db: Session,
+    *,
+    project_id: int,
+    revision_id: str,
+    cases: list[dict[str, Any]] | None = None,
+    title: str | None = None,
+) -> dict[str, Any]:
+    row = db.execute(
+        select(QaEvalRevision).where(
+            QaEvalRevision.id == revision_id,
+            QaEvalRevision.project_id == int(project_id),
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise APIException(code=404, msg=f"EVAL_REVISION_NOT_FOUND: 未找到评测集修订 {revision_id}", http_status=404)
+    current = dict(row.revision_json or {})
+    if title is not None:
+        current["title"] = title.strip()[:240]
+        row.title = current["title"]
+    if cases is not None:
+        current["cases"] = cases
+    validated = EvalSuiteRevision.model_validate(current)
+    proof = stable_digest(validated.model_dump(mode="json", exclude={"revision_proof"}))
+    sealed = validated.model_copy(update={"revision_proof": proof}).model_dump(mode="json")
+    row.revision_json = sealed
+    row.updated_at = _utcnow()
+    db.flush()
+    return _serialize_eval_revision_row(row)
+
+
+# ── 6c. Pack Automation Preferences Persistence ─────────────────────────────
+
+
+def get_pack_automation_prefs(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str,
+) -> dict[str, Any]:
+    row = db.execute(
+        select(QaAgentPack).where(
+            QaAgentPack.project_id == int(project_id),
+            QaAgentPack.slug == pack_slug,
+        )
+    ).scalar_one_or_none()
+    override = (row.config_override_json or {}) if row is not None else {}
+    prefs = override.get("automation_prefs") if isinstance(override.get("automation_prefs"), dict) else {}
+    return {
+        "pack_slug": pack_slug,
+        "required_suite_ids": list(prefs.get("required_suite_ids") or []),
+        "alert_channel": str(prefs.get("alert_channel") or "webhook"),
+        "alert_webhook": str(prefs.get("alert_webhook") or ""),
+        "notify_on_fail_only": bool(prefs.get("notify_on_fail_only", True)),
+    }
+
+
+def save_pack_automation_prefs(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str,
+    required_suite_ids: Sequence[str],
+    alert_channel: str = "webhook",
+    alert_webhook: str = "",
+    notify_on_fail_only: bool = True,
+) -> dict[str, Any]:
+    slug = (pack_slug or "").strip()
+    if not slug:
+        raise APIException(code=400, msg="PACK_SLUG_REQUIRED: pack_slug 不能为空", http_status=400)
+    row = db.execute(
+        select(QaAgentPack).where(
+            QaAgentPack.project_id == int(project_id),
+            QaAgentPack.slug == slug,
+        )
+    ).scalar_one_or_none()
+    prefs = {
+        "required_suite_ids": sorted({str(s).strip() for s in required_suite_ids if str(s).strip()}),
+        "alert_channel": (alert_channel or "webhook").strip()[:32],
+        "alert_webhook": (alert_webhook or "").strip()[:500],
+        "notify_on_fail_only": bool(notify_on_fail_only),
+    }
+    if row is None:
+        row = QaAgentPack(
+            project_id=int(project_id),
+            slug=slug,
+            display_name=slug,
+            config_override_json={"automation_prefs": prefs},
+        )
+        db.add(row)
+    else:
+        override = dict(row.config_override_json or {})
+        override["automation_prefs"] = prefs
+        row.config_override_json = override
+        row.updated_at = _utcnow()
+    db.flush()
+    return {"pack_slug": slug, **prefs}
+
+
 # ── 7. Onboarding Site Discovery & 4-Item One-Click Preflight ───────────────
 
 
@@ -634,6 +876,90 @@ class _HtmlDiscoveryParser(HTMLParser):
 
 
 _API_PATH_HINT_RE = re.compile(r"""["'](/api/[a-zA-Z0-9_./:-]{2,100})["']""")
+_SPA_SHELL_HINT_RE = re.compile(r"""id=["'](?:root|app|__next|__nuxt)["']""", re.IGNORECASE)
+
+
+def _discover_spa_with_playwright(
+    url: str,
+    origin: str,
+    max_routes: int,
+) -> dict[str, Any] | None:
+    """Optional headless Playwright Chromium SPA discovery guarded by same-origin & denied_paths."""
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
+    except Exception:
+        return None
+
+    guard = SandboxHttpGuard(allowed_origins=[origin], denied_paths=list(PERMANENT_DENIED_PATHS))
+    xhr_urls: set[str] = set()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                context = browser.new_context()
+                page = context.new_page()
+
+                def _route_guard(route: Any) -> None:
+                    req_url = str(getattr(route.request, "url", ""))
+                    rtype = str(getattr(route.request, "resource_type", ""))
+                    if rtype in ("xhr", "fetch"):
+                        xhr_urls.add(req_url)
+                    ok, _ = guard.check_url(req_url)
+                    if not ok:
+                        route.abort("blockedbyclient")
+                    else:
+                        route.continue_()
+
+                page.route("**/*", _route_guard)
+                resp = page.goto(url, wait_until="domcontentloaded", timeout=10000)
+                try:
+                    page.wait_for_load_state("networkidle", timeout=4000)
+                except Exception:
+                    pass
+                title = (page.title() or "").strip()[:160]
+                dom_data = page.evaluate(
+                    """() => {
+                        const routes = Array.from(document.querySelectorAll('a[href]')).map(a => a.href).filter(Boolean);
+                        const controls = Array.from(document.querySelectorAll('button,input,select,textarea,[data-testid]'))
+                          .slice(0, 40)
+                          .map(el => ({
+                            tag: el.tagName.toLowerCase(),
+                            type: el.getAttribute('type') || '',
+                            identifier: el.getAttribute('data-testid') || el.id || el.getAttribute('name') || '',
+                            selector: el.getAttribute('data-testid')
+                              ? `[data-testid="${el.getAttribute('data-testid')}"]`
+                              : (el.id ? `#${el.id}` : el.tagName.toLowerCase()),
+                            aria_label: el.getAttribute('aria-label') || (el.textContent || '').trim().slice(0, 40),
+                          }));
+                        return { routes, controls };
+                    }"""
+                )
+                status = resp.status if resp is not None else 200
+            finally:
+                browser.close()
+    except Exception:
+        return None
+
+    seen: set[str] = set()
+    routes_out: list[dict[str, str]] = []
+    for href in dom_data.get("routes") or []:
+        full = str(href)
+        if normalize_origin(full) != origin:
+            continue
+        path = urlsplit(full).path or "/"
+        if path in seen:
+            continue
+        seen.add(path)
+        routes_out.append({"url": full, "path": path})
+        if len(routes_out) >= max(1, min(max_routes, 50)):
+            break
+    return {
+        "http_status": status,
+        "title": title,
+        "routes": routes_out,
+        "controls": list(dom_data.get("controls") or [])[:40],
+        "xhr_urls": sorted(xhr_urls)[:30],
+    }
 
 
 def discover_onboarding_site(
@@ -642,9 +968,11 @@ def discover_onboarding_site(
     api_url: str = "",
     admin_url: str = "",
     max_routes: int = 20,
+    use_browser: bool = False,
     client_factory: Callable[[int], httpx.Client] | None = None,
+    browser_discover_fn: Callable[[str, str, int], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
-    """Read-only site auto-discovery extracting routes, interactive controls, and XHR API hints."""
+    """Read-only site auto-discovery (static HTML + optional headless Playwright SPA renderer)."""
     url = (target_url or "").strip()
     origin = normalize_origin(url)
     if not origin:
@@ -683,17 +1011,42 @@ def discover_onboarding_site(
     for match in _API_PATH_HINT_RE.findall(html):
         xhr_set.add(urljoin(api_url or origin, match))
 
+    discovery_mode = "static_html"
+    controls = list(parser.controls[:40])
+    title = parser.title.strip()[:160]
+    should_try_spa = use_browser or (
+        browser_discover_fn is not None
+        or (client_factory is None and not same_origin_routes and bool(_SPA_SHELL_HINT_RE.search(html)))
+    )
+    if should_try_spa:
+        runner = browser_discover_fn or _discover_spa_with_playwright
+        spa_res = runner(url, origin, max_routes)
+        if spa_res is not None:
+            discovery_mode = "playwright_spa"
+            http_status = int(spa_res.get("http_status") or http_status or 200)
+            if spa_res.get("title"):
+                title = str(spa_res["title"])[:160]
+            for rt in spa_res.get("routes") or []:
+                if isinstance(rt, dict) and rt.get("path") and rt["path"] not in seen_routes:
+                    seen_routes.add(rt["path"])
+                    same_origin_routes.append({"url": str(rt.get("url") or url), "path": str(rt["path"])})
+            if spa_res.get("controls"):
+                controls = list(spa_res["controls"])[:40]
+            for x in spa_res.get("xhr_urls") or []:
+                xhr_set.add(str(x))
+
     suggested_origins = [o for o in {origin, normalize_origin(api_url), normalize_origin(admin_url)} if o]
     return {
         "target_url": url,
         "origin": origin,
+        "discovery_mode": discovery_mode,
         "reachable": http_status > 0 and http_status < 500,
         "http_status": http_status,
         "latency_ms": round((time.perf_counter() - t0) * 1000),
-        "title": parser.title.strip()[:160],
+        "title": title,
         "fetch_error": fetch_error,
-        "discovered_routes": same_origin_routes,
-        "discovered_controls": parser.controls[:40],
+        "discovered_routes": same_origin_routes[: max(1, min(max_routes, 50))],
+        "discovered_controls": controls,
         "discovered_xhr_endpoints": sorted(xhr_set)[:30],
         "suggested_allowed_origins": sorted(suggested_origins),
         "suggested_denied_paths": ["/pay", "/payment", "/recharge", "/withdraw", "/refund", "/transfer", "/drop"],

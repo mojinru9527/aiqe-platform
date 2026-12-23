@@ -1,5 +1,5 @@
 {
-  "count": 498,
+  "count": 510,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1034,6 +1034,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/canary/validate",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/compile",
       "method": "POST"
     },
@@ -1078,6 +1082,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/diagnostics/dual-attribution/live",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/diagnostics/root-cause",
       "method": "POST"
     },
@@ -1090,8 +1098,20 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/eval-revisions/latest",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/eval-revisions/{revision_id}",
+      "method": "PUT"
+    },
+    {
       "path": "/api/v1/qa-agent/explore",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge-feedback",
+      "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/nl-dispatch",
@@ -1103,6 +1123,14 @@
     },
     {
       "path": "/api/v1/qa-agent/onboarding/preflight",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/onboarding/rules",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/onboarding/rules",
       "method": "POST"
     },
     {
@@ -1130,6 +1158,10 @@
       "method": "GET"
     },
     {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/cancel",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/clarify",
       "method": "POST"
     },
@@ -1142,12 +1174,20 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/feedback-candidates",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/release-decision",
       "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/repro-pack",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/orchestrate/{session_id}/sandbox-probe",
+      "method": "POST"
     },
     {
       "path": "/api/v1/qa-agent/orchestrate/{session_id}/trace",
@@ -1160,6 +1200,14 @@
     {
       "path": "/api/v1/qa-agent/packs",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{pack_slug}/automation-prefs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{pack_slug}/automation-prefs",
+      "method": "PUT"
     },
     {
       "path": "/api/v1/qa-agent/packs/{slug}",
