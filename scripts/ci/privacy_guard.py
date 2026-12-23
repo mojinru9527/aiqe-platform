@@ -67,6 +67,10 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 # brand strings, selectors, or product names so new business projects never couple into platform core.
 DECOUPLED_CORE_PREFIXES = (
     "test-platform-v2/backend/app/qa_agent/primitives/",
+    "test-platform-v2/backend/app/qa_agent/orchestrator.py",
+    "test-platform-v2/backend/app/qa_agent/orchestrator_service.py",
+    "test-platform-v2/backend/app/qa_agent/react_tools.py",
+    "test-platform-v2/backend/app/api/v1/qa_agent_orchestrator.py",
     "test-platform-v2/backend/app/core/target_env.py",
     "test-platform-v2/backend/app/seed.py",
     "test-platform-v2/backend/app/services/mail_service.py",
