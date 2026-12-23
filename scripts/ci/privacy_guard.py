@@ -73,6 +73,8 @@ DECOUPLED_CORE_PREFIXES = (
     "test-platform-v2/backend/app/qa_agent/runtime_heal.py",
     "test-platform-v2/backend/app/qa_agent/resilience.py",
     "test-platform-v2/backend/app/qa_agent/repro_pack.py",
+    "test-platform-v2/backend/app/qa_agent/change_impact.py",
+    "test-platform-v2/backend/app/qa_agent/release_governance.py",
     "test-platform-v2/backend/app/api/v1/qa_agent_orchestrator.py",
     "test-platform-v2/backend/app/core/target_env.py",
     "test-platform-v2/backend/app/seed.py",

@@ -5,9 +5,9 @@ Zero ORM imports and < 12KB to satisfy test_route_layer_orm_ban.py.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
 from app.core.deps import CurrentUser, require_permission
@@ -34,6 +34,63 @@ class OrchestrateClarifyIn(BaseModel):
 class OrchestrateExecuteIn(BaseModel):
     plan_digest: str = Field(pattern="^[0-9a-f]{64}$")
     human_confirmed: bool = False
+
+
+class ChangeImpactIn(BaseModel):
+    pack_slug: str = Field(min_length=1, max_length=80)
+    changed_files: list[str] = Field(default_factory=list)
+    change_summary: str = Field(default="", max_length=2000)
+    diff_excerpt: str = Field(default="", max_length=8000)
+    environment: str = Field(default="test", max_length=32)
+
+
+class PatchReviewIn(BaseModel):
+    decision: Literal["APPROVED", "REJECTED"]
+    note: str = Field(default="", max_length=500)
+
+
+@router.post("/impact-analysis", response_model=R[dict])
+def analyze_orchestration_impact(body: ChangeImpactIn, current: CurrentUser = Depends(_execute)):
+    res = orchestrator_service.analyze_pack_change_impact(
+        project_id=current.project_id or 0,
+        pack_slug=body.pack_slug,
+        changed_files=body.changed_files,
+        change_summary=body.change_summary,
+        diff_excerpt=body.diff_excerpt,
+        environment=body.environment,
+    )
+    return R.ok(res)
+
+
+@router.get("/heal-proposals", response_model=R[dict])
+def list_orchestration_heal_proposals(
+    pack_slug: str | None = Query(default=None, max_length=80),
+    status: Literal["PENDING_REVIEW", "APPROVED", "REJECTED"] | None = Query(default=None),
+    current: CurrentUser = Depends(_read),
+):
+    res = orchestrator_service.list_heal_proposals(
+        project_id=current.project_id or 0,
+        pack_slug=pack_slug,
+        status=status,
+    )
+    return R.ok(res)
+
+
+@router.post("/heal-proposals/{proposal_id}/review", response_model=R[dict])
+def review_orchestration_heal_proposal(
+    proposal_id: str,
+    body: PatchReviewIn,
+    current: CurrentUser = Depends(_execute),
+):
+    reviewer = getattr(current, "username", "") or getattr(current, "email", "") or f"user:{current.id}"
+    res = orchestrator_service.review_heal_proposal(
+        project_id=current.project_id or 0,
+        proposal_id=proposal_id,
+        decision=body.decision,
+        reviewer=str(reviewer),
+        note=body.note,
+    )
+    return R.ok(res)
 
 
 @router.post("/plan", response_model=R[dict])
@@ -66,6 +123,22 @@ def execute_orchestration(session_id: str, body: OrchestrateExecuteIn, current: 
         session_id=session_id,
         plan_digest=body.plan_digest,
         human_confirmed=body.human_confirmed,
+    )
+    return R.ok(res)
+
+
+@router.get("/{session_id}/release-decision", response_model=R[dict])
+def get_orchestration_release_decision(
+    session_id: str,
+    strict_self_heal: bool = Query(default=False),
+    max_flaky_rate: float = Query(default=0.20, ge=0.0, le=1.0),
+    current: CurrentUser = Depends(_read),
+):
+    res = orchestrator_service.get_release_decision(
+        project_id=current.project_id or 0,
+        session_id=session_id,
+        strict_self_heal=strict_self_heal,
+        max_flaky_rate=max_flaky_rate,
     )
     return R.ok(res)
 
