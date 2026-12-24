@@ -1,6 +1,8 @@
-import { Compass, FileText } from 'lucide-react'
-import type { OnboardingDiscoverResult } from '../api'
-import { GlassButton } from '../primitives'
+import { type ChangeEvent, useState } from 'react'
+import { Compass, FileText, Upload } from 'lucide-react'
+import { toast } from 'sonner'
+import { importOnboardingDoc, type ImportedDocResult, type OnboardingDiscoverResult } from '../api'
+import { GlassBadge, GlassButton } from '../primitives'
 
 interface Props {
   useBrowser: boolean
@@ -11,6 +13,7 @@ interface Props {
   onUseBrowserChange: (v: boolean) => void
   onOpenApiUrlChange: (v: string) => void
   onPrdTextChange: (v: string) => void
+  onDocImported: (doc: ImportedDocResult) => void
   onDiscover: () => void
   onPrev: () => void
   onNext: () => void
@@ -25,10 +28,56 @@ export function OnboardingStep2Discovery({
   onUseBrowserChange,
   onOpenApiUrlChange,
   onPrdTextChange,
+  onDocImported,
   onDiscover,
   onPrev,
   onNext,
 }: Props) {
+  const [parsing, setParsing] = useState(false)
+  const [importedDoc, setImportedDoc] = useState<ImportedDocResult | null>(null)
+  const [uploadedName, setUploadedName] = useState('')
+
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const text = await file.text()
+    setUploadedName(file.name)
+    onPrdTextChange(text.slice(0, 60000))
+    setParsing(true)
+    try {
+      const res = await importOnboardingDoc({ filename: file.name, content: text })
+      setImportedDoc(res)
+      onDocImported(res)
+      toast.success(`已解析 ${file.name}：提取 ${res.rules.length} 条规则（红线 ${res.redline_count} 条）、${res.endpoints.length} 个接口`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '解析文档失败')
+    } finally {
+      setParsing(false)
+    }
+  }
+
+  const handleParseInline = async () => {
+    if (!prdText.trim() && !openApiUrl.trim()) {
+      toast.error('请先填写 OpenAPI 地址或粘贴 PRD 需求正文')
+      return
+    }
+    setParsing(true)
+    try {
+      const res = await importOnboardingDoc({
+        filename: uploadedName || 'inline-prd.md',
+        content: prdText,
+        openapi_url: openApiUrl.trim() || undefined,
+      })
+      setImportedDoc(res)
+      onDocImported(res)
+      toast.success(`文档解析完成：提取 ${res.rules.length} 条业务规则（含 ${res.redline_count} 条安全红线）`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '解析文档/契约失败')
+    } finally {
+      setParsing(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div
@@ -64,10 +113,29 @@ export function OnboardingStep2Discovery({
       )}
 
       <div className="glass-sub space-y-3 rounded-2xl p-4">
-        <div className="flex items-center gap-1.5 font-bold">
-          <FileText className="size-4" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
-          <span>可选补充导入：PRD 需求要点 / OpenAPI 契约地址</span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-bold">
+            <FileText className="size-4" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
+            <span>上传 / 导入 PRD 文档或 OpenAPI 契约（自动识别资金安全红线）</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="glass-pill inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 font-medium">
+              <Upload className="size-3.5" aria-hidden="true" />
+              <span>上传 .md / .yaml / .json</span>
+              <input
+                aria-label="上传需求或接口文档"
+                type="file"
+                accept=".md,.txt,.yaml,.yml,.json"
+                onChange={(e) => void handleFileUpload(e)}
+                className="hidden"
+              />
+            </label>
+            <GlassButton size="sm" disabled={parsing} onClick={() => void handleParseInline()}>
+              <span>{parsing ? '解析中…' : '解析文档 / OpenAPI'}</span>
+            </GlassButton>
+          </div>
         </div>
+
         <label className="block space-y-1">
           <span className="font-medium lg-muted">OpenAPI / Swagger 文档 URL（可选）</span>
           <input
@@ -79,16 +147,27 @@ export function OnboardingStep2Discovery({
           />
         </label>
         <label className="block space-y-1">
-          <span className="font-medium lg-muted">PRD 核心业务规则摘要（每行一条，下一步将自动汇入 AI 认知校对）</span>
+          <span className="font-medium lg-muted">PRD 核心业务规则 / 需求文档正文（支持直接粘贴或上方文件上传）</span>
           <textarea
             aria-label="PRD 需求要点导入"
-            rows={3}
-            placeholder="例如：配置保存接口必须校验 ETag 乐观锁；多账号切换后禁止草稿串号"
+            rows={4}
+            placeholder="例如：1. 支付订阅接口 /pay/subscribe 禁止自动化真实扣费；2. 会员高清线路（开发中）"
             value={prdText}
             onChange={(e) => onPrdTextChange(e.target.value)}
             className="glass-pill w-full rounded-xl px-3 py-2 text-xs focus:outline-none"
           />
         </label>
+
+        {importedDoc && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <GlassBadge tone="success">已解析 {importedDoc.filename}</GlassBadge>
+            <GlassBadge tone="accent">业务规则 {importedDoc.rules.length} 条</GlassBadge>
+            <GlassBadge tone="neutral">接口端点 {importedDoc.endpoints.length} 个</GlassBadge>
+            {importedDoc.redline_count > 0 && (
+              <GlassBadge tone="danger">自动识别红线 {importedDoc.redline_count} 条</GlassBadge>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center justify-between">

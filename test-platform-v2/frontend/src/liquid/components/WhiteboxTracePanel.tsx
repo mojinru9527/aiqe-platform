@@ -161,7 +161,7 @@ export function WhiteboxTracePanel({
               <span>{livePolling ? '暂停实时轮询' : '开启实时轮询'}</span>
             </GlassButton>
           )}
-          <GlassButton size="sm" disabled={!activeSessionId} onClick={() => setProbeOpen(true)}>
+          <GlassButton size="sm" onClick={() => setProbeOpen(true)}>
             <Terminal className="size-3.5" aria-hidden="true" />
             <span>Code-Act 沙盒探针</span>
           </GlassButton>
@@ -215,8 +215,12 @@ export function WhiteboxTracePanel({
       <SandboxProbeModal
         open={probeOpen}
         sessionId={activeSessionId}
+        versionId={versionId}
         onClose={() => setProbeOpen(false)}
-        onCompleted={() => activeSessionId && onSessionUpdated(activeSessionId)}
+        onCompleted={(sid) => {
+          const target = sid || activeSessionId
+          if (target) onSessionUpdated(target)
+        }}
       />
     </GlassPanel>
   )

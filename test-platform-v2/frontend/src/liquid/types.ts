@@ -1,3 +1,6 @@
+import type { EvalCaseExecutionRecord, EvalRoundSummary, RequirementPointItem } from './typesProof'
+export type * from './typesProof'
+
 export interface OnboardingDiscoverResult {
   target_url: string
   origin: string
@@ -89,6 +92,11 @@ export interface EvalCaseRow {
   status: string
   diff_status: 'UNCHANGED' | 'MODIFIED' | 'ADDED' | 'DEPRECATED'
   previous_oracle: Record<string, unknown> | null
+  evidence_source?: 'AUTO' | 'MANUAL' | 'NONE'
+  evidence_note?: string
+  screenshot_ref?: string
+  root_cause_card?: Record<string, unknown> | null
+  execution_history?: EvalCaseExecutionRecord[]
   blocks_release: boolean
 }
 
@@ -98,10 +106,16 @@ export interface EvalSuiteRevisionData {
   version_code: string
   revision: number
   title: string
+  requirement_points?: RequirementPointItem[]
   selected_playbooks: string[]
   cases: EvalCaseRow[]
   coverage: { total_points: number; covered_points: number; coverage_rate: number; uncovered_point_ids: string[] }
   diff_summary: Record<string, number>
+  review_status?: 'DRAFT' | 'REVIEWED_FROZEN'
+  reviewed_by?: string
+  reviewed_at?: string | null
+  review_note?: string
+  rounds_summary?: EvalRoundSummary[]
   revision_proof: string
 }
 
@@ -174,6 +188,7 @@ export interface AutomationPrefsData {
 
 export interface SandboxProbeResultData {
   run_id: string
+  session_id?: string
   outcome: 'PASS' | 'FAIL' | 'BLOCKED' | 'TIMEOUT'
   duration_ms: number
   stdout: string

@@ -1,6 +1,8 @@
-import { Bot, Brain, Calendar, Moon, Plus, Rocket, Settings, Sun } from 'lucide-react'
+import { Bot, Brain, Calendar, FolderKanban, LogOut, Moon, Plus, Rocket, Settings, Sun } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router'
+import { logoutApi } from '@/api/auth'
 import type { QaPackSummary } from '@/api/qaAgent'
+import { useAuthStore } from '@/stores/auth'
 import { GlassButton } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -14,6 +16,8 @@ const NAV_TABS = [
 export function TopDock({ packs }: { packs: QaPackSummary[] }) {
   const navigate = useNavigate()
   const location = useLocation()
+  const user = useAuthStore((s) => s.user)
+  const logout = useAuthStore((s) => s.logout)
   const {
     theme,
     toggleTheme,
@@ -23,6 +27,12 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
     onboardingOpen,
     setOnboardingOpen,
   } = useLiquidStore()
+
+  const handleLogout = async () => {
+    await logoutApi().catch(() => undefined)
+    logout()
+    navigate('/', { replace: true })
+  }
 
   return (
     <header className="sticky top-0 z-30 px-4 pt-3 pb-2">
@@ -106,7 +116,18 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
           })}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <GlassButton
+            size="sm"
+            onClick={() => {
+              setOnboardingOpen(false)
+              navigate('/my-projects')
+            }}
+            title="管理我的项目空间"
+          >
+            <FolderKanban className="size-3.5" aria-hidden="true" />
+            <span className="hidden xl:inline">我的项目</span>
+          </GlassButton>
           <GlassButton size="sm" onClick={() => openSettings('envs')} title="目标环境 / AI 模型 / 账号池 / 安全红线">
             <Settings className="size-3.5" aria-hidden="true" />
             <span>项目设置</span>
@@ -119,6 +140,11 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
             )}
             <span>{theme === 'daylight' ? '白昼玻璃' : '暗夜玻璃'}</span>
           </GlassButton>
+          {user && (
+            <GlassButton size="sm" onClick={() => void handleLogout()} title={`退出登录 (${user.username})`} aria-label="退出登录">
+              <LogOut className="size-3.5" aria-hidden="true" />
+            </GlassButton>
+          )}
         </div>
       </div>
     </header>

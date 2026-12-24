@@ -15,6 +15,7 @@ const ForgotPasswordPage = lazy(() => import('@/pages/forgot-password'))
 const ResetPasswordPage = lazy(() => import('@/pages/reset-password'))
 const MyProjectsPage = lazy(() => import('@/pages/my-projects'))
 const LiquidShell = lazy(() => import('@/liquid/LiquidShell'))
+const LiquidLandingPage = lazy(() => import('@/liquid/pages/LiquidLandingPage'))
 const LiquidVersionWorkspace = lazy(() => import('@/liquid/pages/VersionWorkspacePage'))
 const LiquidKnowledgePage = lazy(() => import('@/liquid/pages/KnowledgePage'))
 const LiquidAutomationsPage = lazy(() => import('@/liquid/pages/AutomationsPage'))
@@ -42,7 +43,7 @@ export function PasswordChangeBoundary({ children }: { children: ReactNode }) {
 
 function PlatformHomeEntry() {
   const user = useAuthStore((state) => state.user)
-  if (!user) return null
+  if (!user) return <PageLoader><LiquidLandingPage /></PageLoader>
   return <Navigate to="/v3/version" replace />
 }
 
@@ -175,7 +176,27 @@ export const router = createBrowserRouter([
       { path: 'knowledge', element: <PageLoader><LiquidKnowledgePage /></PageLoader> },
       { path: 'automations', element: <PageLoader><LiquidAutomationsPage /></PageLoader> },
       { path: 'releases', element: <PageLoader><LiquidReleasesArchivePage /></PageLoader> },
+      { path: 'projects', element: <PageLoader><MyProjectsPage /></PageLoader> },
     ],
+  },
+  {
+    path: '/my-projects',
+    element: (
+      <RequireAuth>
+        <PasswordChangeBoundary>
+          <PageLoader><LiquidShell /></PageLoader>
+        </PasswordChangeBoundary>
+      </RequireAuth>
+    ),
+    children: [{ index: true, element: <PageLoader><MyProjectsPage /></PageLoader> }],
+  },
+  {
+    path: '/',
+    element: (
+      <PasswordChangeBoundary>
+        <PlatformHomeEntry />
+      </PasswordChangeBoundary>
+    ),
   },
   {
     path: '/',
@@ -185,13 +206,11 @@ export const router = createBrowserRouter([
       </PasswordChangeBoundary>
     ),
     children: [
-      { index: true, element: <PlatformHomeEntry /> },
       // 旧版巨型页已彻底清场，平滑重定向至 Apple Liquid Glass v3 四大核心工作台
       { path: 'tasks', element: <Navigate to="/v3/version" replace /> },
       { path: 'reports', element: <Navigate to="/v3/releases" replace /> },
       { path: 'assets', element: <Navigate to="/v3/automations" replace /> },
       { path: 'project-setup', element: <Navigate to="/v3/version" replace /> },
-      { path: 'my-projects', element: <PageLoader><MyProjectsPage /></PageLoader> },
       { path: 'workbench', element: <Navigate to="/v3/version" replace /> },
       // (A4 彻底清理) 四大传统手工测试页已合并至 /assets 测试资产库，旧书签平滑重定向
       { path: 'requirement', element: <Navigate to="/assets" replace /> },

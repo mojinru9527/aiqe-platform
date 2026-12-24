@@ -9,14 +9,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import useAbortableEffect from '@/hooks/useAbortableEffect'
 import { Button, Input } from '@/ui'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/ui'
+import { LiquidAuthShell } from '@/liquid/pages/LiquidAuthShell'
 import { User, Lock, Send, KeyRound, Loader2 } from '@/lib/icons'
 
 const registerSchema = z
@@ -101,18 +94,19 @@ export default function RegisterPage() {
   }
 
   return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-background px-4 py-8">
-      <Card className="w-full max-w-[400px] border border-border/60 shadow-lg">
-        <CardHeader className="text-center">
-          <CardTitle role="heading" aria-level={1} className="text-2xl">
-            注册 AIQE 测试平台
-          </CardTitle>
-          <CardDescription>
-            {needsPlatformInvite ? '当前环境需要平台邀请码' : '无需邀请码即可创建账号'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {inviteParam && (
+    <LiquidAuthShell
+      title="注册 AIQE 资深测试平台"
+      subtitle={needsPlatformInvite ? '当前环境需要平台邀请码' : '免费创建账号，立即接入您的业务项目'}
+      footer={
+        <p className="lg-muted">
+          已有账号？
+          <Link to="/login" className="ml-1 font-semibold underline underline-offset-2" style={{ color: 'var(--lg-accent)' }}>
+            去登录
+          </Link>
+        </p>
+      }
+    >
+      {inviteParam && (
             <p className="mb-4 rounded-lg border border-border/60 bg-muted/40 p-3 text-sm text-muted-foreground">
               你正被邀请加入一个项目，注册完成后将自动加入。
             </p>
@@ -245,16 +239,6 @@ export default function RegisterPage() {
               注册并登录
             </Button>
           </form>
-        </CardContent>
-        <CardFooter className="justify-center">
-          <p className="text-xs text-muted-foreground">
-            已有账号？
-            <Link to="/login" className="ml-1 text-primary hover:underline">
-              去登录
-            </Link>
-          </p>
-        </CardFooter>
-      </Card>
-    </div>
+    </LiquidAuthShell>
   )
 }

@@ -115,7 +115,7 @@ export default function KnowledgePage() {
                 <div key={r.id} className="glass-sub space-y-1 rounded-2xl p-3">
                   <div className="flex items-center justify-between gap-2 font-semibold">
                     <span>{r.title}</span>
-                    <GlassBadge tone={r.tone}>{r.sourceLabel}</GlassBadge>
+                    <GlassBadge tone={r.tone} className="shrink-0 whitespace-nowrap">{r.sourceLabel}</GlassBadge>
                   </div>
                   <p className="lg-muted">{r.detail}</p>
                 </div>
