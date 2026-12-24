@@ -5,6 +5,7 @@ import {
   runRootCauseDrilldown,
   type RootCauseCardData,
   type RunTraceStepItem,
+  type VersionReadinessData,
 } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 
@@ -12,9 +13,10 @@ interface Props {
   selectedStep: RunTraceStepItem | null
   reproPack: Record<string, unknown> | null
   releaseDecision: Record<string, unknown> | null
+  readiness?: VersionReadinessData | null
 }
 
-export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDecision }: Props) {
+export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDecision, readiness }: Props) {
   const [drilling, setDrilling] = useState(false)
   const [rootCauseCard, setRootCauseCard] = useState<RootCauseCardData | null>(null)
 
@@ -55,10 +57,14 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
     URL.revokeObjectURL(url)
   }
 
-  const verdict = String(releaseDecision?.release_verdict || 'PENDING')
-  const blockingGates = Array.isArray(releaseDecision?.blocking_gates)
-    ? (releaseDecision?.blocking_gates as string[])
-    : []
+  const verdict = readiness
+    ? readiness.recommended_verdict
+    : String(releaseDecision?.release_verdict || 'PENDING')
+  const blockingGates = readiness
+    ? readiness.blocking_gates.map((g) => `[${g.code}] ${g.message}`)
+    : Array.isArray(releaseDecision?.blocking_gates)
+      ? (releaseDecision?.blocking_gates as string[])
+      : []
 
   return (
     <aside className="space-y-4 text-xs">

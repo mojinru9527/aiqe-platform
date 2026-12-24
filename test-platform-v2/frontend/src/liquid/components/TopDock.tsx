@@ -13,7 +13,7 @@ const NAV_TABS = [
   { path: '/v3/releases', label: '版本档案', Icon: Calendar },
 ] as const
 
-export function TopDock({ packs }: { packs: QaPackSummary[] }) {
+export function TopDock({ packs, packsLoading = false }: { packs: QaPackSummary[]; packsLoading?: boolean }) {
   const navigate = useNavigate()
   const location = useLocation()
   const user = useAuthStore((s) => s.user)
@@ -38,8 +38,8 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
 
   return (
     <header className="sticky top-0 z-30 px-4 pt-3 pb-2">
-      <div className="glass-panel mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 lg:flex-nowrap">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="glass-panel mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2 lg:flex-nowrap">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -52,10 +52,10 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               AQ
             </div>
             <div className="leading-tight">
-              <div className="text-sm font-bold tracking-tight">
+              <div className="text-sm font-bold tracking-tight whitespace-nowrap">
                 AIQE <span className="lg-muted text-xs font-normal">v3.2</span>
               </div>
-              <div className="lg-muted hidden text-xs xl:block">资深测试 AI 搭档</div>
+              <div className="lg-muted hidden text-xs 2xl:block">资深测试 AI 搭档</div>
             </div>
           </button>
 
@@ -66,11 +66,11 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               aria-label="切换项目配置包"
               value={packs.length === 0 ? '' : activePackSlug}
               onChange={(e) => setActivePackSlug(e.target.value)}
-              className="glass-pill max-w-[170px] cursor-pointer truncate rounded-full px-2.5 py-1.5 text-xs font-medium focus:outline-none"
+              className="glass-pill max-w-[140px] cursor-pointer truncate rounded-full px-2.5 py-1.5 text-xs font-medium focus:outline-none"
               style={{ color: 'var(--lg-text)' }}
             >
               {packs.length === 0 ? (
-                <option value="">未选择项目</option>
+                <option value="">{packsLoading ? '加载配置包…' : '未选择项目'}</option>
               ) : (
                 packs.map((p) => (
                   <option key={p.slug} value={p.slug}>
@@ -104,7 +104,7 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
                   setOnboardingOpen(false)
                   navigate(path)
                 }}
-                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium transition-colors"
                 style={{
                   background: active ? 'var(--lg-surface-strong)' : 'transparent',
                   color: active ? 'var(--lg-text)' : 'var(--lg-muted)',

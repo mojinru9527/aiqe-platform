@@ -47,6 +47,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const [useBrowser, setUseBrowser] = useState(true)
   const [openApiUrl, setOpenApiUrl] = useState('')
   const [prdText, setPrdText] = useState('')
+  const [parsedPrdSnapshot, setParsedPrdSnapshot] = useState('')
   const [discoverRes, setDiscoverRes] = useState<OnboardingDiscoverResult | null>(null)
   const [rules, setRules] = useState<DraftRule[]>(DEFAULT_RULES)
   const [deniedPaths, setDeniedPaths] = useState<string[]>(['/pay', '/withdraw', '/refund', '/delete'])
@@ -69,20 +70,32 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   }
 
   const handleDocImported = (doc: ImportedDocResult) => {
+    setParsedPrdSnapshot(prdText.trim())
     if (doc.suggested_denied_paths?.length) setDeniedPaths((prev) => Array.from(new Set([...prev, ...doc.suggested_denied_paths])))
     setRules((prev) => {
-      const seen = new Set(prev.map((r) => r.text))
-      return [...prev, ...doc.rules.filter((r) => !seen.has(r.title)).map((r, i) => ({ id: `doc-${Date.now()}-${i}`, text: r.title, redline: Boolean(r.redline || REDLINE_RE.test(r.title)) }))]
+      const seen = new Set(prev.map((r) => r.text.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim()))
+      return [
+        ...prev,
+        ...doc.rules
+          .filter((r) => !seen.has(r.title.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim()))
+          .map((r, i) => ({ id: `doc-${Date.now()}-${i}`, text: r.title, redline: Boolean(r.redline || REDLINE_RE.test(r.title)) })),
+      ]
     })
   }
 
   const advanceToStep3 = () => {
-    const importedLines = prdText.split(/[\n;；]+/).map((s) => s.trim()).filter((s) => s.length >= 2)
-    if (importedLines.length > 0) {
-      setRules((prev) => {
-        const seen = new Set(prev.map((r) => r.text))
-        return [...prev, ...importedLines.filter((ln) => !seen.has(ln)).map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: REDLINE_RE.test(ln) }))]
-      })
+    const trimmedPrd = prdText.trim()
+    if (trimmedPrd && trimmedPrd !== parsedPrdSnapshot) {
+      const importedLines = trimmedPrd
+        .split(/[\n;；]+/)
+        .map((s) => s.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim())
+        .filter((s) => s.length >= 2)
+      if (importedLines.length > 0) {
+        setRules((prev) => {
+          const seen = new Set(prev.map((r) => r.text.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim()))
+          return [...prev, ...importedLines.filter((ln) => !seen.has(ln)).map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: REDLINE_RE.test(ln) }))]
+        })
+      }
     }
     setStep(3)
   }
@@ -133,14 +146,14 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
           rules: validRules.map((r) => ({ title: r.text.trim(), detail: r.redline ? '红线规则（接入认知校对）' : '常规业务规则（接入认知校对）', payload: { redline: r.redline } })),
         })
       }
-      const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: `${versionCode.trim() || 'v1.0.0'} · ${displayName}`, pack_slug: slug })
+      const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: displayName, pack_slug: slug })
       if (pcUrl.trim()) {
         await createEnvironment({ name: `${displayName} Test`, env_type: 'test', base_url: pcUrl.trim(), description: '3 步向导自动创建' }).catch(() => undefined)
         void queryClient.invalidateQueries({ queryKey: ['liquid-environments'] })
       }
+      await queryClient.refetchQueries({ queryKey: ['liquid-qa-packs'] })
       setActivePackSlug(slug)
       setActiveVersionId(created.id)
-      void queryClient.invalidateQueries({ queryKey: ['liquid-qa-packs'] })
       void queryClient.invalidateQueries({ queryKey: ['liquid-versions'] })
       toast.success(`已创建专属配置包 ${slug}，版本 ${created.version_code} 就绪`)
       onComplete()

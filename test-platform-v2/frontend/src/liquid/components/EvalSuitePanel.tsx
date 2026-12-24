@@ -130,8 +130,14 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         environment: activeEnvName || 'test',
       })
       const targets = Array.isArray(res.recommended_targets) ? res.recommended_targets.length : 0
-      setImpactSummary(`受影响目标 ${targets} 项 · 风险 ${String(res.overall_risk || res.risk_level || 'L0')}`)
-      toast.success(`变更影响分析完成：命中 ${targets} 个推荐回归目标`)
+      const risk = String(res.overall_risk || res.risk_level || 'L0')
+      if (targets === 0 && parsedFiles().length > 0) {
+        setImpactSummary('未绑定代码仓索引（命中 0 项 · 以需求与对抗模式库为准）')
+        toast.info('当前动态配置包尚未绑定代码仓文件索引，影响面以需求评测集与 7 大对抗模式库为准')
+      } else {
+        setImpactSummary(`受影响目标 ${targets} 项 · 风险 ${risk}`)
+        toast.success(`变更影响分析完成：命中 ${targets} 个推荐回归目标`)
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '变更影响分析失败')
     } finally { setLoading(false) }
