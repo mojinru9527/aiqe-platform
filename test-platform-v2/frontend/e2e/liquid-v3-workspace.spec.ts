@@ -76,6 +76,35 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
       })
     })
 
+    await page.route('**/api/v1/qa-agent/versions**', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            total: 1,
+            items: [
+              {
+                id: 'ver-e2e-2',
+                project_id: 1,
+                version_code: 'v3.0.0',
+                title: 'Liquid Glass 验收版',
+                pack_slug: 'demo-webapp',
+                status: 'TESTING',
+                signed_by: null,
+                signed_at: null,
+                sign_note: '',
+                waiver: {},
+                fed_back_count: 1,
+                created_at: null,
+                updated_at: null,
+              },
+            ],
+          },
+        },
+      }),
+    )
+
+    // Register more specific routes AFTER versions** (Playwright matches routes in LIFO order)
     await page.route('**/api/v1/qa-agent/versions/*/readiness', (route) =>
       route.fulfill({
         json: {
@@ -119,34 +148,6 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
             generated_at: '2026-12-24T00:00:00Z',
             report_digest: 'a'.repeat(64),
             markdown: '# 版本验收交付报告：v3.0.0\n- 门禁建议：GO',
-          },
-        },
-      }),
-    )
-
-    await page.route('**/api/v1/qa-agent/versions**', (route) =>
-      route.fulfill({
-        json: {
-          code: 0,
-          data: {
-            total: 1,
-            items: [
-              {
-                id: 'ver-e2e-2',
-                project_id: 1,
-                version_code: 'v3.0.0',
-                title: 'Liquid Glass 验收版',
-                pack_slug: 'demo-webapp',
-                status: 'TESTING',
-                signed_by: null,
-                signed_at: null,
-                sign_note: '',
-                waiver: {},
-                fed_back_count: 1,
-                created_at: null,
-                updated_at: null,
-              },
-            ],
           },
         },
       }),
