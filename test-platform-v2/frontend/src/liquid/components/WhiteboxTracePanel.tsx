@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity, Play, Square, Terminal } from 'lucide-react'
+import { Activity, Pause, Play, Square, Terminal } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   cancelOrchestrateSession,
@@ -18,6 +18,8 @@ interface Props {
   activeSessionId: string
   traces: RunTraceStepItem[]
   selectedStepId: string
+  livePolling?: boolean
+  onToggleLivePolling?: () => void
   onSelectSession: (sessionId: string) => void
   onSelectStep: (step: RunTraceStepItem) => void
   onSessionUpdated: (sessionId: string) => void
@@ -36,6 +38,8 @@ export function WhiteboxTracePanel({
   activeSessionId,
   traces,
   selectedStepId,
+  livePolling = false,
+  onToggleLivePolling,
   onSelectSession,
   onSelectStep,
   onSessionUpdated,
@@ -151,6 +155,12 @@ export function WhiteboxTracePanel({
           className="glass-sub w-full rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none"
         />
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {onToggleLivePolling && (
+            <GlassButton size="sm" onClick={onToggleLivePolling}>
+              <Pause className="size-3.5" aria-hidden="true" />
+              <span>{livePolling ? '暂停实时轮询' : '开启实时轮询'}</span>
+            </GlassButton>
+          )}
           <GlassButton size="sm" disabled={!activeSessionId} onClick={() => setProbeOpen(true)}>
             <Terminal className="size-3.5" aria-hidden="true" />
             <span>Code-Act 沙盒探针</span>

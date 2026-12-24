@@ -48,7 +48,7 @@ export function GlassButton({
         : variant === 'danger'
           ? 'glass-btn-danger font-semibold'
           : 'glass-pill font-medium'
-  const sizeClass = size === 'sm' ? 'px-3 py-1.5 text-xs' : 'px-4 py-2 text-xs'
+  const sizeClass = size === 'sm' ? 'px-3 py-1.5 text-xs' : 'min-h-11 px-4 py-2 text-xs sm:min-h-0'
   return (
     <button
       type={type}

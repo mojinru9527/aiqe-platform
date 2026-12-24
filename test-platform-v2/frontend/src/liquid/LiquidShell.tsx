@@ -23,6 +23,10 @@ export default function LiquidShell() {
   })
 
   useEffect(() => {
+    document.documentElement.dataset.theme = theme === 'midnight' ? 'midnight-glass' : 'daylight-glass'
+  }, [theme])
+
+  useEffect(() => {
     if (packs.length > 0 && !packs.some((p) => p.slug === activePackSlug)) {
       setActivePackSlug(packs[0].slug)
     }

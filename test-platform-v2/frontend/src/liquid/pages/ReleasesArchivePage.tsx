@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Calendar, CheckCircle2, Download, ShieldAlert } from 'lucide-react'
+import { AlertTriangle, Calendar, CheckCircle2, Download, ShieldAlert, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { listDefectLedger, listReleaseVersions, type ReleaseVersionItem } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
@@ -28,8 +28,17 @@ export default function ReleasesArchivePage() {
 
   const versions = versionsData?.items || []
   const defects = ledgerData?.items || []
+  const latestVersionId = versions[0]?.id || ''
   const verifiedFixed = defects.filter((d) => d.status === 'VERIFIED_FIXED')
-  const stillOpen = defects.filter((d) => d.status === 'OPEN' || d.status === 'FIXED_PENDING_VERIFY')
+  const openDefects = defects.filter((d) => d.status === 'OPEN' || d.status === 'FIXED_PENDING_VERIFY')
+  const stillReproducible = openDefects.filter(
+    (d) =>
+      Boolean(d.first_version_id) &&
+      ((Boolean(latestVersionId) && d.first_version_id !== latestVersionId) ||
+        (Boolean(d.last_version_id) && d.first_version_id !== d.last_version_id)),
+  )
+  const stillSet = new Set(stillReproducible.map((d) => d.fingerprint))
+  const newDefects = openDefects.filter((d) => !stillSet.has(d.fingerprint))
   const waived = defects.filter((d) => d.status === 'WAIVED')
 
   const exportReport = (ver: ReleaseVersionItem) => {
@@ -41,7 +50,7 @@ export default function ReleasesArchivePage() {
       `- **签发人**: ${ver.signed_by || '未签发'}`,
       `- **签发备注**: ${ver.sign_note || '无'}`,
       `- **知识反哺条数**: ${ver.fed_back_count}`,
-      `- **跨版本缺陷账本**: 已验证修复 ${verifiedFixed.length} / 遗留未闭环 ${stillOpen.length} / 已豁免 ${waived.length}`,
+      `- **跨版本缺陷账本**: 已验证修复 ${verifiedFixed.length} / 历史遗留仍复现 ${stillReproducible.length} / 本轮新发现 ${newDefects.length} / 已豁免 ${waived.length}`,
     ].join('\n')
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
@@ -65,10 +74,11 @@ export default function ReleasesArchivePage() {
             完整留档每个版本的 GO / CONDITIONAL_GO / NO_GO 签发审计、知识反哺数与跨版本缺陷自动复测状态。
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <GlassBadge tone="success">已修复 {verifiedFixed.length}</GlassBadge>
-          <GlassBadge tone="danger">遗留复现 {stillOpen.length}</GlassBadge>
-          <GlassBadge tone="warning">已豁免 {waived.length}</GlassBadge>
+          <GlassBadge tone="warning">遗留复现 {stillReproducible.length}</GlassBadge>
+          <GlassBadge tone="danger">本轮新发现 {newDefects.length}</GlassBadge>
+          {waived.length > 0 && <GlassBadge tone="neutral">已豁免 {waived.length}</GlassBadge>}
         </div>
       </GlassPanel>
 
@@ -94,18 +104,18 @@ export default function ReleasesArchivePage() {
         </GlassPanel>
 
         <GlassPanel className="space-y-2.5 p-4">
-          <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--lg-danger)' }}>
-            <ShieldAlert className="size-4" aria-hidden="true" />
-            <span>历史遗留 / 仍可复现 (OPEN)</span>
+          <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--lg-warning)' }}>
+            <AlertTriangle className="size-4" aria-hidden="true" />
+            <span>历史遗留仍可复现 (STILL_REPRODUCIBLE)</span>
           </div>
-          {stillOpen.length === 0 ? (
-            <div className="glass-sub rounded-2xl p-3 lg-muted">零未闭环遗留缺陷</div>
+          {stillReproducible.length === 0 ? (
+            <div className="glass-sub rounded-2xl p-3 lg-muted">零历史遗留复现缺陷</div>
           ) : (
-            stillOpen.map((d) => (
+            stillReproducible.map((d) => (
               <div key={d.fingerprint} className="glass-sub space-y-1 rounded-2xl p-3">
                 <div className="flex items-center justify-between gap-2 font-semibold">
                   <span>{d.title}</span>
-                  <GlassBadge tone="danger">{d.severity}</GlassBadge>
+                  <GlassBadge tone="warning">{d.severity}</GlassBadge>
                 </div>
                 {d.root_cause && <p className="lg-muted">根因：{d.root_cause}</p>}
                 {d.fix_suggestion && <p style={{ color: 'var(--lg-accent)' }}>建议：{d.fix_suggestion}</p>}
@@ -115,20 +125,26 @@ export default function ReleasesArchivePage() {
         </GlassPanel>
 
         <GlassPanel className="space-y-2.5 p-4">
-          <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--lg-warning)' }}>
-            <AlertTriangle className="size-4" aria-hidden="true" />
-            <span>已豁免缺陷 (WAIVED)</span>
+          <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--lg-danger)' }}>
+            <ShieldAlert className="size-4" aria-hidden="true" />
+            <span>本轮新发现缺陷 (NEW_DEFECT)</span>
           </div>
-          {waived.length === 0 ? (
-            <div className="glass-sub rounded-2xl p-3 lg-muted">暂无豁免缺陷</div>
+          {newDefects.length === 0 ? (
+            <div className="glass-sub rounded-2xl p-3 lg-muted">
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                <span>本轮无新发缺陷</span>
+              </span>
+            </div>
           ) : (
-            waived.map((d) => (
+            newDefects.map((d) => (
               <div key={d.fingerprint} className="glass-sub space-y-1 rounded-2xl p-3">
                 <div className="flex items-center justify-between gap-2 font-semibold">
                   <span>{d.title}</span>
-                  <GlassBadge tone="warning">{d.severity}</GlassBadge>
+                  <GlassBadge tone="danger">{d.severity}</GlassBadge>
                 </div>
-                <div className="lg-muted font-mono">{d.fingerprint.slice(0, 12)}</div>
+                {d.root_cause && <p className="lg-muted">根因：{d.root_cause}</p>}
+                {d.fix_suggestion && <p style={{ color: 'var(--lg-accent)' }}>建议：{d.fix_suggestion}</p>}
               </div>
             ))
           )}

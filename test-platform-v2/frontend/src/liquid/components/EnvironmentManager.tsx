@@ -180,7 +180,7 @@ export function EnvironmentManager() {
           {envs.map((env) => {
             const isProd = Boolean(env.is_production || env.env_type === 'prod')
             const modeKey = `${activePackSlug}:${env.id}`
-            const prodMode: ProdWriteMode = env.prod_write_mode || prodWriteModes[modeKey] || 'STRICT_READONLY'
+            const prodMode: ProdWriteMode = prodWriteModes[modeKey] || env.prod_write_mode || 'STRICT_READONLY'
             const probe = probeStatus[String(env.id)]
             return (
               <div key={env.id} className="glass-sub space-y-2 rounded-2xl p-3">

@@ -124,3 +124,19 @@ jobs:
       - name: 生产构建校验
         working-directory: test-platform-v2/frontend
         run: npx vite build
+
+      - name: 安装 Playwright Chromium 浏览器
+        working-directory: test-platform-v2/frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Liquid Glass v3 Playwright E2E 回归
+        working-directory: test-platform-v2/frontend
+        run: |
+          npx vite preview --host 127.0.0.1 --port 4173 --strictPort &
+          PREVIEW_PID=$!
+          trap "kill $PREVIEW_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          BASE_URL=http://127.0.0.1:4173 npx playwright test e2e/liquid-v3-workspace.spec.ts --project=chromium

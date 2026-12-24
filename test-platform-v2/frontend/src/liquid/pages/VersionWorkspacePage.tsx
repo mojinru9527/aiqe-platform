@@ -27,6 +27,7 @@ export default function VersionWorkspacePage() {
   const [selectedStep, setSelectedStep] = useState<RunTraceStepItem | null>(null)
   const [revision, setRevision] = useState<EvalSuiteRevisionData | null>(null)
   const [signoffOpen, setSignoffOpen] = useState(false)
+  const [livePolling, setLivePolling] = useState(false)
 
   const { data: versionsData } = useQuery({
     queryKey: ['liquid-versions', activePackSlug],
@@ -84,6 +85,7 @@ export default function VersionWorkspacePage() {
     queryKey: ['liquid-trace', activeSessionId],
     queryFn: () => getOrchestrateTrace(activeSessionId),
     enabled: Boolean(activeSessionId),
+    refetchInterval: livePolling ? 2000 : false,
     retry: false,
   })
   const traces = traceData?.steps || []
@@ -141,6 +143,8 @@ export default function VersionWorkspacePage() {
             activeSessionId={activeSessionId}
             traces={traces}
             selectedStepId={selectedStep?.id || ''}
+            livePolling={livePolling}
+            onToggleLivePolling={() => setLivePolling((v) => !v)}
             onSelectSession={(sid) => {
               setActiveSessionId(sid)
               setSelectedStep(null)

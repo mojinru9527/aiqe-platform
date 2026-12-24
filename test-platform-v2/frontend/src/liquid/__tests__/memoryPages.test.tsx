@@ -121,10 +121,11 @@ vi.mock('../api', () => ({
     ],
   }),
   listDefectLedger: vi.fn().mockResolvedValue({
-    total: 2,
+    total: 3,
     items: [
-      { fingerprint: 'aaaa1111bbbb', severity: 'P0', status: 'VERIFIED_FIXED', title: '越权直连漏洞', root_cause: '', fix_suggestion: '', first_version_id: 'v1', last_version_id: 'v2' },
-      { fingerprint: 'cccc2222dddd', severity: 'P1', status: 'OPEN', title: '配置接口缺 ETag', root_cause: '未返回 ETag', fix_suggestion: '增加 If-Match', first_version_id: 'v1', last_version_id: 'v2' },
+      { fingerprint: 'aaaa1111bbbb', severity: 'P0', status: 'VERIFIED_FIXED', title: '越权直连漏洞', root_cause: '', fix_suggestion: '', first_version_id: 'ver-1', last_version_id: 'ver-2' },
+      { fingerprint: 'cccc2222dddd', severity: 'P1', status: 'OPEN', title: '配置接口缺 ETag', root_cause: '未返回 ETag', fix_suggestion: '增加 If-Match', first_version_id: 'ver-1', last_version_id: 'ver-2' },
+      { fingerprint: 'eeee3333ffff', severity: 'P0', status: 'OPEN', title: '新发窄屏溢出', root_cause: '容器未截断', fix_suggestion: '增加 overflow-x-hidden', first_version_id: 'ver-2', last_version_id: 'ver-2' },
     ],
   }),
 }))
@@ -183,6 +184,9 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
     render(wrap(<ReleasesArchivePage />))
     await waitFor(() => expect(screen.getByText('越权直连漏洞')).toBeTruthy())
     expect(screen.getByText('配置接口缺 ETag')).toBeTruthy()
+    expect(screen.getByText('新发窄屏溢出')).toBeTruthy()
+    expect(screen.getByText(/STILL_REPRODUCIBLE/)).toBeTruthy()
+    expect(screen.getByText(/NEW_DEFECT/)).toBeTruthy()
     expect(screen.getByText(/v2\.6\.0/)).toBeTruthy()
   })
 })

@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { GitCompare, ShieldCheck, Sparkles } from 'lucide-react'
+import { GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  analyzeChangeImpact,
   diffEvalRevision,
   generateEvalRevision,
   listAdversarialPlaybooks,
@@ -11,6 +12,7 @@ import {
   type EvalSuiteRevisionData,
 } from '../api'
 import { EvalCaseRowItem } from './EvalCaseRowItem'
+import { PlaybookPickerBar } from './PlaybookPickerBar'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -28,7 +30,7 @@ const DIFF_TONE: Record<string, 'neutral' | 'warning' | 'accent' | 'danger'> = {
 }
 
 export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Props) {
-  const { activePackSlug } = useLiquidStore()
+  const { activePackSlug, activeEnvName } = useLiquidStore()
   const [reqText, setReqText] = useState(
     '1. 核心用户登录后消息列表加载成功；\n2. 关键配置保存返回 ETag 防止并发静默覆盖；\n3. 阿拉伯语 RTL 320px 窄屏零水平溢出',
   )
@@ -43,6 +45,7 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
   const [loading, setLoading] = useState(false)
   const [savingCase, setSavingCase] = useState(false)
   const [scopeSummary, setScopeSummary] = useState<Record<string, unknown> | null>(null)
+  const [impactSummary, setImpactSummary] = useState<string>('')
 
   const { data: playbooksRes } = useQuery({
     queryKey: ['liquid-playbooks', activePackSlug],
@@ -92,6 +95,27 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
       toast.success(`已完成 Rev ${revision.revision} -> Rev ${res.revision.revision} 三路增量 Diff`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '计算增量 Diff 失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleAnalyzeImpact = async () => {
+    const files = changedFiles.split('\n').map((s) => s.trim()).filter(Boolean)
+    setLoading(true)
+    try {
+      const res = await analyzeChangeImpact({
+        pack_slug: activePackSlug,
+        changed_files: files,
+        change_summary: reqText.slice(0, 300),
+        environment: activeEnvName || 'test',
+      })
+      const targets = Array.isArray(res.recommended_targets) ? res.recommended_targets.length : 0
+      const risk = String(res.overall_risk || res.risk_level || 'L0')
+      setImpactSummary(`受影响目标 ${targets} 项 · 风险 ${risk}`)
+      toast.success(`变更影响分析完成：命中 ${targets} 个推荐回归目标`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '变更影响分析失败')
     } finally {
       setLoading(false)
     }
@@ -148,32 +172,7 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
         </label>
       </div>
 
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5 font-medium lg-muted">
-          <ShieldCheck className="size-3.5" aria-hidden="true" />
-          <span>7 大资深测试对抗模式库（勾选即自动注入评测集）：</span>
-        </div>
-        <div className="flex flex-wrap gap-1.5">
-          {playbooks.map(({ playbook }) => {
-            const checked = selectedPbs.includes(playbook.playbook_id)
-            return (
-              <button
-                key={playbook.playbook_id}
-                type="button"
-                onClick={() => togglePlaybook(playbook.playbook_id)}
-                className="rounded-full px-2.5 py-1 text-xs font-medium transition-colors"
-                style={{
-                  background: checked ? 'var(--lg-accent-soft)' : 'var(--lg-surface-subtle)',
-                  color: checked ? 'var(--lg-accent)' : 'var(--lg-muted)',
-                  border: '1px solid var(--lg-border-outer)',
-                }}
-              >
-                {playbook.title.split('（')[0]}
-              </button>
-            )
-          })}
-        </div>
-      </div>
+      <PlaybookPickerBar playbooks={playbooks} selectedIds={selectedPbs} onToggle={togglePlaybook} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -182,8 +181,13 @@ export function EvalSuitePanel({ versionCode, revision, onRevisionChange }: Prop
             <option value="full">全量回归（排除已废弃）</option>
           </select>
           {scopeSummary && <GlassBadge tone="accent">待执行 {String(scopeSummary.selected_count ?? 0)} 条</GlassBadge>}
+          {impactSummary && <GlassBadge tone="warning">{impactSummary}</GlassBadge>}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <GlassButton size="sm" disabled={loading} onClick={() => void handleAnalyzeImpact()}>
+            <Radar className="size-3.5" aria-hidden="true" />
+            <span>变更影响分析</span>
+          </GlassButton>
           {revision && (
             <GlassButton size="sm" disabled={loading} onClick={() => void handleIncrementalDiff()}>
               <GitCompare className="size-3.5" aria-hidden="true" />

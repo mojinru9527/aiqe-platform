@@ -3,7 +3,7 @@ import { createBrowserRouter, Navigate, useNavigate } from 'react-router'
 import { Loader2 } from '@/lib/icons'
 import MainLayout from '@/layouts/MainLayout'
 import NotFound from '@/pages/NotFound'
-import RequireAuth, { RequirePermission } from './guard'
+import RequireAuth from './guard'
 import client from '@/api/client'
 import { logoutApi } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth'
@@ -14,16 +14,6 @@ const RegisterPage = lazy(() => import('@/pages/register'))
 const ForgotPasswordPage = lazy(() => import('@/pages/forgot-password'))
 const ResetPasswordPage = lazy(() => import('@/pages/reset-password'))
 const MyProjectsPage = lazy(() => import('@/pages/my-projects'))
-const SchedulePage = lazy(() => import('@/pages/schedule'))
-const DefectPage = lazy(() => import('@/pages/defect'))
-const EnvironmentPage = lazy(() => import('@/pages/environment'))
-const KnowledgePage = lazy(() => import('@/pages/knowledge'))
-const AiConfigPage = lazy(() => import('@/pages/ai-config'))
-const VersionTaskListPage = lazy(() => import('@/pages/version-tasks/list'))
-const VersionTasksPage = lazy(() => import('@/pages/version-tasks'))
-const VersionTaskRunPage = lazy(() => import('@/pages/version-tasks/[taskId]'))
-const RunListPage = lazy(() => import('@/pages/runs'))
-const RunDetailPage = lazy(() => import('@/pages/runs/detail'))
 const LiquidShell = lazy(() => import('@/liquid/LiquidShell'))
 const LiquidVersionWorkspace = lazy(() => import('@/liquid/pages/VersionWorkspacePage'))
 const LiquidKnowledgePage = lazy(() => import('@/liquid/pages/KnowledgePage'))
@@ -212,53 +202,25 @@ export const router = createBrowserRouter([
       { path: 'mindmap', element: <Navigate to="/assets" replace /> },
       { path: 'apitest', element: <Navigate to="/assets" replace /> },
       { path: 'uitest', element: <Navigate to="/assets" replace /> },
-      { path: 'schedule', element: <PageLoader><SchedulePage /></PageLoader> },
-      { path: 'defect', element: <PageLoader><DefectPage /></PageLoader> },
-      { path: 'defect/:id', element: <PageLoader><DefectPage /></PageLoader> },
-      // (A4 彻底清理) 旧企业级 RBAC 菜单编辑器已收口至项目配置包账号区
-      { path: 'system', element: <Navigate to="/project-setup?tab=accounts" replace /> },
+      { path: 'schedule', element: <Navigate to="/v3/automations" replace /> },
+      { path: 'defect', element: <Navigate to="/v3/releases" replace /> },
+      { path: 'defect/:id', element: <Navigate to="/v3/releases" replace /> },
+      { path: 'system', element: <Navigate to="/v3/version" replace /> },
       { path: 'project', element: <Navigate to="/my-projects" replace /> },
-      { path: 'environment', element: <PageLoader><EnvironmentPage /></PageLoader> },
-      { path: 'knowledge', element: <PageLoader><KnowledgePage /></PageLoader> },
-      { path: 'ai-config', element: <PageLoader><AiConfigPage /></PageLoader> },
-      // (A4 物理清理) 旧 AIQE 9 个治理页已收口删除，旧书签全部平滑重定向不 404
-      { path: 'aiqe/noise-rules', element: <Navigate to="/knowledge" replace /> },
-      { path: 'aiqe/profiles', element: <Navigate to="/tasks" replace /> },
-      { path: 'aiqe/workflows', element: <Navigate to="/tasks" replace /> },
-      { path: 'aiqe/quality-gate', element: <Navigate to="/tasks" replace /> },
-      { path: 'aiqe/learning', element: <Navigate to="/knowledge" replace /> },
-      { path: 'aiqe/platform-matrix', element: <Navigate to="/tasks" replace /> },
-      { path: 'aiqe/contracts', element: <Navigate to="/assets" replace /> },
-      { path: 'aiqe/impact', element: <Navigate to="/knowledge" replace /> },
-      { path: 'aiqe/benchmarks', element: <Navigate to="/tasks" replace /> },
-      { path: 'aiqe/*', element: <Navigate to="/tasks" replace /> },
-      // DEF-20260905-002：列表页与建任务向导拆为独立路由
-      { path: 'version-tasks', element: <PageLoader><VersionTaskListPage /></PageLoader> },
-      { path: 'version-tasks/new', element: <PageLoader><VersionTasksPage /></PageLoader> },
-      { path: 'version-tasks/:taskId', element: <PageLoader><VersionTaskRunPage /></PageLoader> },
-      { path: 'sports-qa', element: <Navigate to="/tasks" replace /> },
-      // (batch-336) 执行中心 = 菜单权限点 menu:aiqe_runs 的门禁页面；无权限渲染 403
-      {
-        path: 'runs',
-        element: (
-          <RequirePermission code="menu:aiqe_runs">
-            <PageLoader><RunListPage /></PageLoader>
-          </RequirePermission>
-        ),
-      },
-      {
-        path: 'runs/:runId',
-        element: (
-          <RequirePermission code="menu:aiqe_runs">
-            <PageLoader><RunDetailPage /></PageLoader>
-          </RequirePermission>
-        ),
-      },
-      // (A4 物理清理) 旧发布单 13 个文件已收口至报告与缺陷台 Markdown 导出，旧链接平滑重定向
-      { path: 'release-bundles', element: <Navigate to="/reports" replace /> },
-      { path: 'release-bundles/*', element: <Navigate to="/reports" replace /> },
-      { path: 'lanhu-evidence', element: <Navigate to="/project-setup?tab=integrations" replace /> },
-      { path: 'lanhu-evidence/*', element: <Navigate to="/project-setup?tab=integrations" replace /> },
+      { path: 'environment', element: <Navigate to="/v3/version" replace /> },
+      { path: 'knowledge', element: <Navigate to="/v3/knowledge" replace /> },
+      { path: 'ai-config', element: <Navigate to="/v3/version" replace /> },
+      { path: 'aiqe/*', element: <Navigate to="/v3/version" replace /> },
+      { path: 'version-tasks', element: <Navigate to="/v3/version" replace /> },
+      { path: 'version-tasks/new', element: <Navigate to="/v3/version" replace /> },
+      { path: 'version-tasks/:taskId', element: <Navigate to="/v3/version" replace /> },
+      { path: 'sports-qa', element: <Navigate to="/v3/version" replace /> },
+      { path: 'runs', element: <Navigate to="/v3/version" replace /> },
+      { path: 'runs/:runId', element: <Navigate to="/v3/version" replace /> },
+      { path: 'release-bundles', element: <Navigate to="/v3/releases" replace /> },
+      { path: 'release-bundles/*', element: <Navigate to="/v3/releases" replace /> },
+      { path: 'lanhu-evidence', element: <Navigate to="/v3/knowledge" replace /> },
+      { path: 'lanhu-evidence/*', element: <Navigate to="/v3/knowledge" replace /> },
       { path: '*', element: <NotFound /> },
     ],
   },

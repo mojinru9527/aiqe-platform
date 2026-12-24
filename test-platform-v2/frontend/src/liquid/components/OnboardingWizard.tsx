@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Check, Compass, Rocket, Search, Shield, Sparkles, X } from 'lucide-react'
+import { Check, Rocket, Search, Shield, Sparkles, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   createReleaseVersion,
@@ -10,6 +10,7 @@ import {
   type OnboardingPreflightResult,
 } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
+import { OnboardingStep2Discovery } from './OnboardingStep2Discovery'
 import { useLiquidStore } from '../store'
 
 interface DraftRule {
@@ -37,6 +38,8 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 
   const [discovering, setDiscovering] = useState(false)
   const [useBrowser, setUseBrowser] = useState(true)
+  const [openApiUrl, setOpenApiUrl] = useState('')
+  const [prdText, setPrdText] = useState('')
   const [discoverRes, setDiscoverRes] = useState<OnboardingDiscoverResult | null>(null)
   const [rules, setRules] = useState<DraftRule[]>(DEFAULT_RULES)
   const [preflighting, setPreflighting] = useState(false)
@@ -46,7 +49,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const handleDiscover = async () => {
     setDiscovering(true)
     try {
-      const res = await discoverOnboarding({ target_url: pcUrl, api_url: apiUrl, use_browser: useBrowser })
+      const res = await discoverOnboarding({ target_url: pcUrl, api_url: openApiUrl.trim() || apiUrl, use_browser: useBrowser })
       setDiscoverRes(res)
       toast.success(`自动勘探完成（${res.discovery_mode || 'static_html'}）：发现 ${res.discovered_routes.length} 个路由与 ${res.discovered_controls.length} 个控件`)
     } catch (err) {
@@ -54,6 +57,23 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
     } finally {
       setDiscovering(false)
     }
+  }
+
+  const advanceToStep3 = () => {
+    const importedLines = prdText
+      .split(/[\n;；]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2)
+    if (importedLines.length > 0) {
+      setRules((prev) => {
+        const existing = new Set(prev.map((r) => r.text))
+        const added = importedLines
+          .filter((ln) => !existing.has(ln))
+          .map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: false }))
+        return [...prev, ...added]
+      })
+    }
+    setStep(3)
   }
 
   const handlePreflight = async () => {
@@ -147,35 +167,19 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
         )}
 
         {step === 2 && (
-          <div className="space-y-4">
-            <div className="glass-sub flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4" style={{ borderColor: 'var(--lg-accent)' }}>
-              <div className="max-w-xl space-y-1">
-                <div className="flex items-center gap-1.5 text-sm font-bold" style={{ color: 'var(--lg-accent)' }}>
-                  <Compass className="size-4" aria-hidden="true" />
-                  <span>零文档自动勘探测试环境（Site Discovery）</span>
-                </div>
-                <p className="lg-muted">自动探测核心路由、交互控件选择器与 XHR 接口清单，无需手动整理文档。</p>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
-                  <input type="checkbox" checked={useBrowser} onChange={(e) => setUseBrowser(e.target.checked)} />
-                  <span>启用无头浏览器深度渲染 SPA 路由与实时 XHR</span>
-                </label>
-              </div>
-              <GlassButton variant="primary" onClick={() => void handleDiscover()} disabled={discovering}>
-                <Compass className="size-3.5" aria-hidden="true" />
-                <span>{discovering ? '勘探中…' : '一键自动勘探环境'}</span>
-              </GlassButton>
-            </div>
-            {discoverRes && (
-              <div className="glass-sub rounded-2xl p-3 font-medium" style={{ background: 'var(--lg-success-soft)', color: 'var(--lg-success)' }}>
-                勘探完成（HTTP {discoverRes.http_status} · {discoverRes.latency_ms}ms）：发现 {discoverRes.discovered_routes.length} 个路由、
-                {discoverRes.discovered_controls.length} 个控件、{discoverRes.discovered_xhr_endpoints.length} 个 XHR 接口。
-              </div>
-            )}
-            <div className="flex items-center justify-between">
-              <GlassButton onClick={() => setStep(1)}>上一步</GlassButton>
-              <GlassButton variant="primary" onClick={() => setStep(3)}>下一步：AI 认知校对与一键体检</GlassButton>
-            </div>
-          </div>
+          <OnboardingStep2Discovery
+            useBrowser={useBrowser}
+            discovering={discovering}
+            discoverRes={discoverRes}
+            openApiUrl={openApiUrl}
+            prdText={prdText}
+            onUseBrowserChange={setUseBrowser}
+            onOpenApiUrlChange={setOpenApiUrl}
+            onPrdTextChange={setPrdText}
+            onDiscover={() => void handleDiscover()}
+            onPrev={() => setStep(1)}
+            onNext={advanceToStep3}
+          />
         )}
 
         {step === 3 && (
