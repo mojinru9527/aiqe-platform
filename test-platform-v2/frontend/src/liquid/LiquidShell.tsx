@@ -2,6 +2,7 @@ import { useEffect } from 'react'
 import { Outlet } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { fetchQaPacks } from '@/api/qaAgent'
+import { useAuthStore } from '@/stores/auth'
 import { OnboardingWizard } from './components/OnboardingWizard'
 import { ProjectSettingsDrawer } from './components/ProjectSettingsDrawer'
 import { TopDock } from './components/TopDock'
@@ -16,9 +17,12 @@ export default function LiquidShell() {
     setOnboardingOpen,
   } = useLiquidStore()
 
+  const currentProjectId = useAuthStore((s) => s.currentProjectId)
+
   const { data: packs = [] } = useQuery({
-    queryKey: ['liquid-qa-packs'],
+    queryKey: ['liquid-qa-packs', currentProjectId ?? 0],
     queryFn: ({ signal }) => fetchQaPacks(signal),
+    enabled: Boolean(currentProjectId),
     retry: false,
   })
 

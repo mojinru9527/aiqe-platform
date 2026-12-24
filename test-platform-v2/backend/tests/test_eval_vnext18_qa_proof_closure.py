@@ -329,6 +329,19 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert exec_data["round_summary"]["passed"] == 1
     assert exec_data["round_summary"]["pending_backend"] == 1
     assert exec_data["trace_count"] == 2
+    eval_sid = exec_data["session_id"]
+
+    # Verify evalexec session integrates seamlessly with feedback-candidates, repro-pack, release-decision & sandbox-probe (0 HTTP 500s!)
+    assert client.get(f"/api/v1/qa-agent/orchestrate/{eval_sid}/feedback-candidates", headers=headers).status_code == 200
+    assert client.get(f"/api/v1/qa-agent/orchestrate/{eval_sid}/repro-pack", headers=headers).status_code == 200
+    assert client.get(f"/api/v1/qa-agent/orchestrate/{eval_sid}/release-decision", headers=headers).status_code == 200
+    r_sess_probe = client.post(
+        f"/api/v1/qa-agent/orchestrate/{eval_sid}/sandbox-probe",
+        json={"code": 'print("evalexec probe ok")'},
+        headers=headers,
+    )
+    assert r_sess_probe.status_code == 200, r_sess_probe.text
+    assert r_sess_probe.json()["data"]["outcome"] == "PASS"
     cases_by_id = {c["case_id"]: c for c in exec_data["revision"]["cases"]}
     assert cases_by_id["FUNC-REQ-01"]["status"] == "PASS"
     assert cases_by_id["FUNC-REQ-01"]["evidence_source"] == "AUTO"

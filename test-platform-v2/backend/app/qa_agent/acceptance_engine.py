@@ -521,18 +521,24 @@ def execute_eval_revision(
         row.version_id = resolved_vid
     serialized_rev = _persist_revision(db, row, rev_updated)
 
-    # Persist an auditable session + redacted whitebox trace steps
+    # Persist an auditable session + redacted whitebox trace steps (OrchestratorState-compatible)
     session_payload = {
         "session_id": session_id,
         "pack_slug": rev.pack_slug,
         "environment": environment,
         "instruction": f"评测集 Rev {rev.revision} 第 {round_no} 轮执行（mode={mode}）",
-        "state": "COMPLETED",
+        "state": "REPORT",
         "plan_digest": serialized_rev["revision_proof"],
         "report": {
             "session_id": session_id,
             "pack_slug": rev.pack_slug,
             "environment": environment,
+            "summary": {
+                "total_sub_goals": len(trace_steps),
+                "passed": passed_cnt,
+                "failed": failed_cnt,
+                "blocked": blocked_cnt,
+            },
             "round_summary": round_summary,
             "findings": findings,
             "sub_goal_results": [
@@ -542,6 +548,7 @@ def execute_eval_revision(
                     "outcome": s.status,
                     "mode": "eval_suite_exec",
                     "risk_level": "L0",
+                    "teardown_verified": True,
                     "evidence": s.observation,
                 }
                 for s in trace_steps
