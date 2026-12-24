@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
 from app.core.exceptions import APIException
-from app.qa_agent import governance_store
+from app.qa_agent import acceptance_engine, governance_store, service
 from app.qa_agent.adversarial_playbooks import match_adversarial_playbooks
 from app.qa_agent.code_sandbox import build_guard_from_pack
 from app.qa_agent.defect_ledger import (
@@ -67,6 +67,24 @@ class EvalDiffIn(BaseModel):
 class EvalRevisionUpdateIn(BaseModel):
     title: str | None = Field(default=None, max_length=240)
     cases: list[dict[str, Any]] | None = None
+
+
+class EvalRevisionReviewIn(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+class EvalRevisionExecuteIn(BaseModel):
+    mode: Literal["incremental", "full"] = "incremental"
+    case_ids: list[str] | None = None
+    environment: str = Field(default="test", max_length=32)
+    target_url: str = Field(default="", max_length=500)
+    version_id: str | None = Field(default=None, max_length=36)
+
+
+class ManualVerifyCaseIn(BaseModel):
+    status: Literal["MANUAL_PASS", "MANUAL_FAIL", "PENDING_BACKEND"]
+    evidence_note: str = Field(default="", max_length=1000)
+    screenshot_ref: str = Field(default="", max_length=400)
 
 
 class LiveDualAttributionIn(BaseModel):
@@ -204,7 +222,79 @@ def update_eval_revision(
         cases=body.cases,
         title=body.title,
     )
+    db.commit()
     return R.ok(updated)
+
+
+@router.post("/eval-revisions/{revision_id}/review", response_model=R[dict])
+def review_eval_revision(
+    revision_id: str,
+    body: EvalRevisionReviewIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    reviewer = (
+        getattr(current.user, "username", "")
+        or getattr(current.user, "email", "")
+        or f"user:{getattr(current.user, 'id', 0)}"
+    )
+    res = acceptance_engine.review_eval_revision(
+        db,
+        project_id=current.project_id or 0,
+        revision_id=revision_id,
+        reviewer=str(reviewer),
+        note=body.note,
+    )
+    db.commit()
+    return R.ok(res)
+
+
+@router.post("/eval-revisions/{revision_id}/execute", response_model=R[dict])
+def execute_eval_revision(
+    revision_id: str,
+    body: EvalRevisionExecuteIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    res = acceptance_engine.execute_eval_revision(
+        db,
+        project_id=current.project_id or 0,
+        revision_id=revision_id,
+        mode=body.mode,
+        case_ids=body.case_ids,
+        environment=body.environment,
+        target_url=body.target_url,
+        version_id=body.version_id,
+    )
+    db.commit()
+    return R.ok(res)
+
+
+@router.post("/eval-revisions/{revision_id}/cases/{case_id}/manual-verify", response_model=R[dict])
+def manual_verify_eval_case(
+    revision_id: str,
+    case_id: str,
+    body: ManualVerifyCaseIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    reviewer = (
+        getattr(current.user, "username", "")
+        or getattr(current.user, "email", "")
+        or f"user:{getattr(current.user, 'id', 0)}"
+    )
+    res = acceptance_engine.manual_verify_eval_case(
+        db,
+        project_id=current.project_id or 0,
+        revision_id=revision_id,
+        case_id=case_id,
+        status=body.status,
+        reviewer=str(reviewer),
+        evidence_note=body.evidence_note,
+        screenshot_ref=body.screenshot_ref,
+    )
+    db.commit()
+    return R.ok(res)
 
 
 @router.post("/diagnostics/root-cause", response_model=R[dict])
@@ -272,11 +362,16 @@ def run_dual_attribution(body: DualAttributionIn, current: CurrentUser = Depends
 
 
 @router.post("/diagnostics/dual-attribution/live", response_model=R[dict])
-def run_live_dual_attribution(body: LiveDualAttributionIn, current: CurrentUser = Depends(_execute)):
-    _ = current
+def run_live_dual_attribution(
+    body: LiveDualAttributionIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
     guard = None
     if body.pack_slug:
-        pack = discover_packs().get(body.pack_slug)
+        pack = discover_packs().get(body.pack_slug) or service.resolve_pack_for_project(
+            db, current.project_id or 0, body.pack_slug
+        )
         if pack is None:
             raise APIException(code=404, msg=f"PACK_NOT_FOUND: 未找到项目配置包 {body.pack_slug}", http_status=404)
         guard = build_guard_from_pack(pack, body.environment)

@@ -27,6 +27,7 @@ class PackUpsertIn(BaseModel):
     target_boundary: dict[str, Any] | None = None
     risk_policy: dict[str, Any] | None = None
     sources: dict[str, Any] | None = None
+    auth_profiles: dict[str, Any] | list[dict[str, Any]] | None = None
 
 
 class SuiteSaveIn(BaseModel):
@@ -97,7 +98,7 @@ def get_pack(slug: str, current: CurrentUser = Depends(_read), db: Session = Dep
 
 
 @router.post("/packs", response_model=R[dict], status_code=201)
-def upsert_pack(body: PackUpsertIn, current: CurrentUser = Depends(_manage), db: Session = Depends(get_db)):
+def upsert_pack(body: PackUpsertIn, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
     result = service.upsert_pack(db, current.project_id or 0, current.user.id, **body.model_dump())
     db.commit()
     return R.ok(result)

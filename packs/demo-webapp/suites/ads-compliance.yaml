@@ -25,7 +25,7 @@ steps:
     viewport:
       width: 1440
       height: 900
-    oracle_ref: "camel1tv-线上站点探索报告 5.2.3 广告系统专项测试与已发现高风险问题 #1/#2/#6/#7"
+    oracle_ref: "DemoWebApp 探索报告 5.2.3 广告系统专项测试与已发现高风险问题 #1/#2/#6/#7"
     patrol_config:
       ads_api_url: "${env.api_url}/account-service/ee/ads/activity/get"
       ads_api_method: POST

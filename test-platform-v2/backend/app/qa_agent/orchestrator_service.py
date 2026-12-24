@@ -42,9 +42,13 @@ _PATCH_REVIEWS: dict[tuple[int, str], PatchReviewRecord] = {}
 _MAX_SESSIONS = 256
 
 
-def _resolve_pack(pack_slug: str) -> ProjectPackConfig:
-    packs = discover_packs()
-    pack = packs.get(pack_slug)
+def _resolve_pack(pack_slug: str, *, db: Session | None = None, project_id: int = 0) -> ProjectPackConfig:
+    if db is not None:
+        from app.qa_agent import service as qa_service
+
+        pack = qa_service.resolve_pack_for_project(db, project_id, pack_slug)
+    else:
+        pack = discover_packs().get(pack_slug)
     if pack is None:
         raise APIException(code=404, msg=f"PACK_NOT_FOUND: 未找到项目配置包 {pack_slug}", http_status=404)
     return pack
@@ -200,7 +204,7 @@ def create_plan(
     version_id: str | None = None,
     db: Session | None = None,
 ) -> dict[str, Any]:
-    pack = _resolve_pack(pack_slug)
+    pack = _resolve_pack(pack_slug, db=db, project_id=project_id)
     try:
         session = understand_and_plan(
             pack,
@@ -223,7 +227,7 @@ def submit_clarifications(
     db: Session | None = None,
 ) -> dict[str, Any]:
     session = _load_session(project_id, session_id, db=db)
-    pack = _resolve_pack(session.pack_slug)
+    pack = _resolve_pack(session.pack_slug, db=db, project_id=project_id)
     updated = apply_clarifications(pack, session, answers)
     _save_session(project_id, updated, db=db)
     return updated.model_dump(mode="json")
@@ -403,7 +407,7 @@ def run_session_sandbox_probe(
 ) -> dict[str, Any]:
     """Execute an AST-audited Code-Act probe bound to the session's pack/environment guard."""
     session = _load_session(project_id, session_id, db=db)
-    pack = _resolve_pack(session.pack_slug)
+    pack = _resolve_pack(session.pack_slug, db=db, project_id=project_id)
     guard = build_guard_from_pack(pack, session.environment)
     runner = CodeActSandboxRunner(guard, timeout_seconds=timeout_seconds)
     result = runner.run(code, run_id=f"{session.session_id}-probe")
@@ -415,6 +419,52 @@ def run_session_sandbox_probe(
             steps=result.trace_steps,
         )
     return result.model_dump(mode="json")
+
+
+def run_standalone_sandbox_probe(
+    *,
+    project_id: int,
+    pack_slug: str,
+    code: str,
+    environment: str = "test",
+    timeout_seconds: int = 30,
+    version_id: str | None = None,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """Run an AST-audited Code-Act probe directly without requiring an existing orchestration session."""
+    import uuid
+
+    pack = _resolve_pack(pack_slug, db=db, project_id=project_id)
+    guard = build_guard_from_pack(pack, environment)
+    runner = CodeActSandboxRunner(guard, timeout_seconds=timeout_seconds)
+    probe_session_id = f"probe-{uuid.uuid4().hex[:10]}"
+    result = runner.run(code, run_id=probe_session_id)
+    if db is not None:
+        governance_store.upsert_orchestration_session(
+            db,
+            project_id=project_id,
+            session_dict={
+                "session_id": probe_session_id,
+                "pack_slug": pack_slug,
+                "environment": environment,
+                "instruction": "Code-Act 沙盒只读探针",
+                "state": "COMPLETED" if result.outcome == "PASS" else "FAILED",
+                "plan_digest": result.result_proof,
+                "report": {"sandbox_probe": result.model_dump(mode="json")},
+            },
+            version_id=version_id,
+            mode="sandbox_probe",
+        )
+        if result.trace_steps:
+            governance_store.append_run_traces(
+                db,
+                project_id=project_id,
+                session_id=probe_session_id,
+                steps=result.trace_steps,
+            )
+    out = result.model_dump(mode="json")
+    out["session_id"] = probe_session_id
+    return out
 
 
 def get_repro_pack(*, project_id: int, session_id: str, db: Session | None = None) -> dict[str, Any]:
@@ -448,7 +498,7 @@ def run_frozen_session(
     db: Session | None = None,
 ) -> dict[str, Any]:
     session = _load_session(project_id, session_id, db=db)
-    pack = _resolve_pack(session.pack_slug)
+    pack = _resolve_pack(session.pack_slug, db=db, project_id=project_id)
     try:
         completed = asyncio.run(
             execute_frozen_plan(
@@ -482,9 +532,9 @@ def analyze_pack_change_impact(
     change_summary: str = "",
     diff_excerpt: str = "",
     environment: str = "test",
+    db: Session | None = None,
 ) -> dict[str, Any]:
-    _ = project_id
-    pack = _resolve_pack(pack_slug)
+    pack = _resolve_pack(pack_slug, db=db, project_id=project_id)
     try:
         report = analyze_change_impact(
             pack,

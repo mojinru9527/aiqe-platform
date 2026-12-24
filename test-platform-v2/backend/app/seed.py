@@ -140,6 +140,7 @@ _ACTIONS = [
     ("mission:create", "创建版本测试任务", "button"),
     ("mission:update", "编辑版本测试任务", "button"),
     ("mission:generate", "生成版本测试资产", "button"),
+    ("mission:execute", "执行版本测试任务与 AIQE 编排", "button"),
     # API Token 管理 (P1-6/S3)
     ("token:list", "查看 API Token", "button"),
     ("token:manage", "管理 API Token", "button"),
@@ -184,9 +185,9 @@ _TESTER_ACTIONS = {
     "requirement:upload", "requirement:generate", "requirement:import",
     # 用例评审
     "review:submit", "review:approve",
-    # 版本验收任务（AI 方案生成为主链路必要能力，授予 tester——F-04）
+    # 版本验收任务（AI 方案生成与执行为主链路必要能力，授予 tester）
     "mission:list", "mission:detail", "mission:create", "mission:update",
-    "mission:generate",
+    "mission:generate", "mission:execute",
     # UI 自动化（生产触发留管理员）
     "uitest:list", "uitest:detail", "uitest:create", "uitest:update",
     "uitest:delete", "uitest:trigger",
