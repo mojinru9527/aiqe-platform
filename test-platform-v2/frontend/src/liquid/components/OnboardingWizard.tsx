@@ -60,17 +60,11 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   }
 
   const advanceToStep3 = () => {
-    const importedLines = prdText
-      .split(/[\n;；]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 2)
+    const importedLines = prdText.split(/[\n;；]+/).map((s) => s.trim()).filter((s) => s.length >= 2)
     if (importedLines.length > 0) {
       setRules((prev) => {
-        const existing = new Set(prev.map((r) => r.text))
-        const added = importedLines
-          .filter((ln) => !existing.has(ln))
-          .map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: false }))
-        return [...prev, ...added]
+        const seen = new Set(prev.map((r) => r.text))
+        return [...prev, ...importedLines.filter((ln) => !seen.has(ln)).map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: false }))]
       })
     }
     setStep(3)
