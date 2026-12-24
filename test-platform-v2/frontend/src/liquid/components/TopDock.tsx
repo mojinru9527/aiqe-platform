@@ -26,25 +26,27 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
     openSettings,
     onboardingOpen,
     setOnboardingOpen,
+    resetSessionState,
   } = useLiquidStore()
 
   const handleLogout = async () => {
     await logoutApi().catch(() => undefined)
+    resetSessionState()
     logout()
     navigate('/', { replace: true })
   }
 
   return (
     <header className="sticky top-0 z-30 px-4 pt-3 pb-2">
-      <div className="glass-panel mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
-        <div className="flex min-w-0 items-center gap-3">
+      <div className="glass-panel mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2 lg:flex-nowrap">
+        <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => {
               setOnboardingOpen(false)
               navigate('/v3/version')
             }}
-            className="flex shrink-0 items-center gap-2.5 text-left"
+            className="flex shrink-0 items-center gap-2 text-left"
           >
             <div className="glass-btn-primary flex size-8 items-center justify-center rounded-xl text-xs font-bold">
               AQ
@@ -53,22 +55,22 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               <div className="text-sm font-bold tracking-tight">
                 AIQE <span className="lg-muted text-xs font-normal">v3.2</span>
               </div>
-              <div className="lg-muted text-xs">资深测试 AI 搭档</div>
+              <div className="lg-muted hidden text-xs xl:block">资深测试 AI 搭档</div>
             </div>
           </button>
 
           <span className="lg-muted hidden opacity-40 sm:inline">/</span>
 
-          <div className="flex items-center gap-1.5 text-xs">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs">
             <select
               aria-label="切换项目配置包"
-              value={activePackSlug}
+              value={packs.length === 0 ? '' : activePackSlug}
               onChange={(e) => setActivePackSlug(e.target.value)}
-              className="glass-pill cursor-pointer rounded-full px-3 py-1.5 text-xs font-medium focus:outline-none"
+              className="glass-pill max-w-[170px] cursor-pointer truncate rounded-full px-2.5 py-1.5 text-xs font-medium focus:outline-none"
               style={{ color: 'var(--lg-text)' }}
             >
               {packs.length === 0 ? (
-                <option value={activePackSlug}>{activePackSlug}</option>
+                <option value="">未选择项目</option>
               ) : (
                 packs.map((p) => (
                   <option key={p.slug} value={p.slug}>
@@ -83,14 +85,14 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               style={{ color: 'var(--lg-accent)' }}
             >
               <Plus className="size-3.5" aria-hidden="true" />
-              <span>导入新项目</span>
+              <span className="whitespace-nowrap">导入新项目</span>
             </GlassButton>
           </div>
         </div>
 
         <nav
           aria-label="主工作区"
-          className="glass-sub flex items-center gap-1 overflow-x-auto whitespace-nowrap rounded-full p-1"
+          className="glass-sub flex shrink-0 items-center gap-0.5 overflow-x-auto whitespace-nowrap rounded-full p-1"
         >
           {NAV_TABS.map(({ path, label, Icon }) => {
             const active = !onboardingOpen && location.pathname.startsWith(path)
@@ -102,7 +104,7 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
                   setOnboardingOpen(false)
                   navigate(path)
                 }}
-                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors"
+                className="inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors"
                 style={{
                   background: active ? 'var(--lg-surface-strong)' : 'transparent',
                   color: active ? 'var(--lg-text)' : 'var(--lg-muted)',
@@ -116,7 +118,7 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
           })}
         </nav>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           <GlassButton
             size="sm"
             onClick={() => {
@@ -124,13 +126,14 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
               navigate('/my-projects')
             }}
             title="管理我的项目空间"
+            aria-label="我的项目"
           >
             <FolderKanban className="size-3.5" aria-hidden="true" />
-            <span className="hidden xl:inline">我的项目</span>
+            <span className="hidden 2xl:inline">我的项目</span>
           </GlassButton>
           <GlassButton size="sm" onClick={() => openSettings('envs')} title="目标环境 / AI 模型 / 账号池 / 安全红线">
             <Settings className="size-3.5" aria-hidden="true" />
-            <span>项目设置</span>
+            <span className="whitespace-nowrap">项目设置</span>
           </GlassButton>
           <GlassButton size="sm" onClick={toggleTheme} aria-label="切换液态玻璃主题">
             {theme === 'daylight' ? (
@@ -138,7 +141,7 @@ export function TopDock({ packs }: { packs: QaPackSummary[] }) {
             ) : (
               <Moon className="size-3.5" aria-hidden="true" />
             )}
-            <span>{theme === 'daylight' ? '白昼玻璃' : '暗夜玻璃'}</span>
+            <span className="whitespace-nowrap">{theme === 'daylight' ? '白昼玻璃' : '暗夜玻璃'}</span>
           </GlassButton>
           {user && (
             <GlassButton size="sm" onClick={() => void handleLogout()} title={`退出登录 (${user.username})`} aria-label="退出登录">

@@ -55,6 +55,7 @@ interface LiquidState {
   setSettingsTab: (tab: SettingsTab) => void
   setOnboardingOpen: (open: boolean) => void
   setProdWriteMode: (envKey: string, mode: ProdWriteMode) => void
+  resetSessionState: () => void
 }
 
 export const useLiquidStore = create<LiquidState>((set) => ({
@@ -108,4 +109,12 @@ export const useLiquidStore = create<LiquidState>((set) => ({
       }
       return { prodWriteModes: next }
     }),
+  resetSessionState: () => {
+    try {
+      localStorage.removeItem(STORAGE_PACK_KEY)
+    } catch {
+      /* noop */
+    }
+    set({ activePackSlug: '', activeVersionId: '', onboardingOpen: false })
+  },
 }))
