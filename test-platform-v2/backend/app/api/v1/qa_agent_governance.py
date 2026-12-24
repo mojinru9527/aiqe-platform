@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
 from app.core.exceptions import APIException
-from app.qa_agent import governance_store
+from app.qa_agent import acceptance_engine, governance_store, orchestrator_service, service
 from app.qa_agent.pack_loader import discover_packs
 from app.qa_agent.prod_canary import validate_prod_canary_guardrails
 from app.schemas.common import R
@@ -73,6 +73,26 @@ class ReleaseVersionSignoffIn(BaseModel):
     status: Literal["GO", "CONDITIONAL_GO", "NO_GO"]
     sign_note: str = Field(default="", max_length=2000)
     waiver: dict[str, Any] = Field(default_factory=dict)
+
+
+class OnboardingImportDocIn(BaseModel):
+    filename: str = Field(default="", max_length=200)
+    content: str = Field(default="", max_length=500000)
+    openapi_url: str = Field(default="", max_length=500)
+
+
+class PackSafetyUpdateIn(BaseModel):
+    denied_paths: list[str] | None = None
+    allowed_origins: list[str] | None = None
+    auth_profiles: list[dict[str, Any]] | dict[str, Any] | None = None
+
+
+class StandaloneSandboxProbeIn(BaseModel):
+    pack_slug: str = Field(min_length=1, max_length=80)
+    environment: str = Field(default="test", max_length=32)
+    code: str = Field(min_length=4, max_length=16000)
+    timeout_seconds: int = Field(default=30, ge=1, le=120)
+    version_id: str | None = Field(default=None, max_length=36)
 
 
 @router.post("/onboarding/discover", response_model=R[dict])
@@ -144,10 +164,26 @@ def list_knowledge_feedback(
     return R.ok(res)
 
 
-@router.post("/canary/validate", response_model=R[dict])
-def validate_canary_guardrails(body: ProdCanaryValidateIn, current: CurrentUser = Depends(_execute)):
+@router.post("/onboarding/import-doc", response_model=R[dict])
+def import_onboarding_doc(body: OnboardingImportDocIn, current: CurrentUser = Depends(_execute)):
     _ = current
-    pack = discover_packs().get(body.pack_slug)
+    res = acceptance_engine.parse_onboarding_document(
+        filename=body.filename,
+        content=body.content,
+        openapi_url=body.openapi_url,
+    )
+    return R.ok(res)
+
+
+@router.post("/canary/validate", response_model=R[dict])
+def validate_canary_guardrails(
+    body: ProdCanaryValidateIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    pack = discover_packs().get(body.pack_slug) or service.resolve_pack_for_project(
+        db, current.project_id or 0, body.pack_slug
+    )
     if pack is None:
         raise APIException(code=404, msg=f"PACK_NOT_FOUND: 未找到项目配置包 {body.pack_slug}", http_status=404)
     decision = validate_prod_canary_guardrails(
@@ -161,6 +197,45 @@ def validate_canary_guardrails(body: ProdCanaryValidateIn, current: CurrentUser 
         target_urls=body.target_urls,
     )
     return R.ok(decision.model_dump(mode="json"))
+
+
+@router.put("/packs/{pack_slug}/safety", response_model=R[dict])
+def update_pack_safety(
+    pack_slug: str,
+    body: PackSafetyUpdateIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    res = service.update_pack_safety(
+        db,
+        current.project_id or 0,
+        current.user.id,
+        pack_slug,
+        denied_paths=body.denied_paths,
+        allowed_origins=body.allowed_origins,
+        auth_profiles=body.auth_profiles,
+    )
+    db.commit()
+    return R.ok(res)
+
+
+@router.post("/sandbox-probe", response_model=R[dict])
+def run_standalone_sandbox_probe(
+    body: StandaloneSandboxProbeIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    res = orchestrator_service.run_standalone_sandbox_probe(
+        project_id=current.project_id or 0,
+        pack_slug=body.pack_slug,
+        environment=body.environment,
+        code=body.code,
+        timeout_seconds=body.timeout_seconds,
+        version_id=body.version_id,
+        db=db,
+    )
+    db.commit()
+    return R.ok(res)
 
 
 @router.get("/packs/{pack_slug}/automation-prefs", response_model=R[dict])
@@ -256,9 +331,9 @@ def signoff_version(
     current: CurrentUser = Depends(_execute),
 ):
     signer = (
-        getattr(current, "username", "")
-        or getattr(current, "email", "")
-        or f"user:{getattr(current, 'user_id', 0)}"
+        getattr(current.user, "username", "")
+        or getattr(current.user, "email", "")
+        or f"user:{getattr(current.user, 'id', 0)}"
     )
     res = governance_store.signoff_release_version(
         db,
@@ -268,5 +343,34 @@ def signoff_version(
         signed_by=str(signer),
         sign_note=body.sign_note,
         waiver=body.waiver,
+    )
+    db.commit()
+    return R.ok(res)
+
+
+@router.get("/versions/{version_id}/readiness", response_model=R[dict])
+def get_version_readiness(
+    version_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = acceptance_engine.compute_version_readiness(
+        db,
+        project_id=current.project_id or 0,
+        version_id=version_id,
+    )
+    return R.ok(res)
+
+
+@router.get("/versions/{version_id}/acceptance-report", response_model=R[dict])
+def get_version_acceptance_report(
+    version_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    res = acceptance_engine.build_version_acceptance_report(
+        db,
+        project_id=current.project_id or 0,
+        version_id=version_id,
     )
     return R.ok(res)

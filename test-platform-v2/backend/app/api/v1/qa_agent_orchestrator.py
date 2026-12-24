@@ -73,7 +73,11 @@ class SandboxProbeIn(BaseModel):
 
 
 @router.post("/impact-analysis", response_model=R[dict])
-def analyze_orchestration_impact(body: ChangeImpactIn, current: CurrentUser = Depends(_execute)):
+def analyze_orchestration_impact(
+    body: ChangeImpactIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
     res = orchestrator_service.analyze_pack_change_impact(
         project_id=current.project_id or 0,
         pack_slug=body.pack_slug,
@@ -81,6 +85,7 @@ def analyze_orchestration_impact(body: ChangeImpactIn, current: CurrentUser = De
         change_summary=body.change_summary,
         diff_excerpt=body.diff_excerpt,
         environment=body.environment,
+        db=db,
     )
     return R.ok(res)
 

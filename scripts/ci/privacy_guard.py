@@ -62,6 +62,10 @@ FORBIDDEN_CONTENT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
     ("private_customer_brand", re.compile(r"(?:未来娃屿|futurewayu)", re.IGNORECASE)),
 )
+PACKS_FORBIDDEN_DOC_PATTERN = re.compile(
+    r"(?:cameltv-openapi\.yaml|camel1tv-线上站点探索报告)",
+    re.IGNORECASE,
+)
 
 # Tier-2 Decoupling Boundary: platform-generic core modules must stay 100% free of business-specific
 # brand strings, selectors, or product names so new business projects never couple into platform core.
@@ -78,6 +82,7 @@ DECOUPLED_CORE_PREFIXES = (
     "test-platform-v2/backend/app/qa_agent/code_sandbox.py",
     "test-platform-v2/backend/app/qa_agent/prod_canary.py",
     "test-platform-v2/backend/app/qa_agent/governance_store.py",
+    "test-platform-v2/backend/app/qa_agent/acceptance_engine.py",
     "test-platform-v2/backend/app/qa_agent/adversarial_playbooks.py",
     "test-platform-v2/backend/app/qa_agent/eval_revision.py",
     "test-platform-v2/backend/app/qa_agent/root_cause_drilldown.py",
@@ -155,6 +160,8 @@ def run_guard() -> list[str]:
             m = pat.search(text)
             if m:
                 violations.append(f"[{label.upper()}] {norm} -> matched forbidden pattern")
+        if norm.startswith("packs/") and PACKS_FORBIDDEN_DOC_PATTERN.search(text):
+            violations.append(f"[PACKS_PRIVATE_DOC_LEAK] {norm} -> private doc/spec reference detected in public pack")
         if any(norm.startswith(prefix) for prefix in DECOUPLED_CORE_PREFIXES) and DECOUPLED_FORBIDDEN_PATTERN.search(
             text
         ):

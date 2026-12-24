@@ -25,14 +25,29 @@ from app.qa_agent.adversarial_playbooks import match_adversarial_playbooks
 from app.qa_agent.pack_loader import stable_digest
 
 CaseDiffStatus = Literal["UNCHANGED", "MODIFIED", "ADDED", "DEPRECATED"]
-CaseExecStatus = Literal["NOT_RUN", "PASS", "FAIL", "BLOCKED", "STALE_NEED_RETEST", "DEPRECATED"]
+CaseExecStatus = Literal[
+    "NOT_RUN",
+    "PASS",
+    "FAIL",
+    "BLOCKED",
+    "STALE_NEED_RETEST",
+    "DEPRECATED",
+    "PENDING_BACKEND",
+    "MANUAL_PASS",
+    "MANUAL_FAIL",
+]
 CaseDimension = Literal["functional", "security", "concurrency", "i18n", "input_boundary", "resilience", "media", "rate_limit"]
+RequirementDevStatus = Literal["READY", "IN_DEVELOPMENT", "BLOCKED"]
+EvidenceSource = Literal["AUTO", "MANUAL", "NONE"]
+ReviewStatus = Literal["DRAFT", "REVIEWED_FROZEN"]
 
 
 class RequirementPoint(BaseModel):
     point_id: str
     text: str
     priority: Literal["P0", "P1", "P2"] = "P1"
+    dev_status: RequirementDevStatus = "READY"
+    targets: list[str] = Field(default_factory=lambda: ["web", "api"])
     expected_oracle: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -50,6 +65,11 @@ class EvalCaseItem(BaseModel):
     diff_status: CaseDiffStatus = "ADDED"
     previous_oracle: dict[str, Any] | None = None
     inherited_evidence: dict[str, Any] | None = None
+    evidence_source: EvidenceSource = "NONE"
+    evidence_note: str = ""
+    screenshot_ref: str = ""
+    root_cause_card: dict[str, Any] | None = None
+    execution_history: list[dict[str, Any]] = Field(default_factory=list)
     blocks_release: bool = True
 
 
@@ -71,6 +91,11 @@ class EvalSuiteRevision(BaseModel):
     cases: list[EvalCaseItem] = Field(default_factory=list)
     coverage: CoverageReconciliation
     diff_summary: dict[str, int] = Field(default_factory=dict)
+    review_status: ReviewStatus = "DRAFT"
+    reviewed_by: str = ""
+    reviewed_at: str | None = None
+    review_note: str = ""
+    rounds_summary: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     revision_proof: str = ""
 
@@ -78,6 +103,7 @@ class EvalSuiteRevision(BaseModel):
 _SPLIT_LINE_RE = re.compile(r"[\n;；]+")
 _BULLET_PREFIX_RE = re.compile(r"^\s*(?:\d+[.)、]|[•\-*])\s*")
 _P0_HINT_RE = re.compile(r"(登录|鉴权|权限|越权|隔离|串号|支付|退款|安全|崩溃|主流程|auth|login|security|isolation|pay|critical)", re.I)
+_IN_DEV_HINT_RE = re.compile(r"(开发中|未提测|待后端|待联调|待实现|尚未部署|WIP|in[\s_-]?development|pending[\s_-]?backend)", re.I)
 
 
 def parse_requirement_points(raw_requirements: str | Sequence[dict[str, Any] | RequirementPoint]) -> list[RequirementPoint]:
@@ -98,7 +124,19 @@ def parse_requirement_points(raw_requirements: str | Sequence[dict[str, Any] | R
                 oracle = item.get("expected_oracle") if isinstance(item.get("expected_oracle"), dict) else {}
                 if not oracle:
                     oracle = {"expected_behavior": txt}
-                pts.append(RequirementPoint(point_id=pid, text=txt, priority=prio, expected_oracle=oracle))  # type: ignore[arg-type]
+                raw_dev = str(item.get("dev_status") or ("IN_DEVELOPMENT" if _IN_DEV_HINT_RE.search(txt) else "READY"))
+                dev_status: RequirementDevStatus = raw_dev if raw_dev in ("READY", "IN_DEVELOPMENT", "BLOCKED") else "READY"  # type: ignore[assignment]
+                targets = item.get("targets") if isinstance(item.get("targets"), list) and item.get("targets") else ["web", "api"]
+                pts.append(
+                    RequirementPoint(
+                        point_id=pid,
+                        text=txt,
+                        priority=prio,  # type: ignore[arg-type]
+                        dev_status=dev_status,
+                        targets=[str(t) for t in targets],
+                        expected_oracle=oracle,
+                    )
+                )
         return pts
 
     lines = [
@@ -109,11 +147,13 @@ def parse_requirement_points(raw_requirements: str | Sequence[dict[str, Any] | R
     points: list[RequirementPoint] = []
     for idx, text in enumerate(clean, start=1):
         prio: Literal["P0", "P1", "P2"] = "P0" if _P0_HINT_RE.search(text) else "P1"
+        dev_st: RequirementDevStatus = "IN_DEVELOPMENT" if _IN_DEV_HINT_RE.search(text) else "READY"
         points.append(
             RequirementPoint(
                 point_id=f"REQ-{idx:02d}",
                 text=text,
                 priority=prio,
+                dev_status=dev_st,
                 expected_oracle={"expected_behavior": text},
             )
         )
@@ -274,9 +314,9 @@ def diff_eval_revisions(
                 )
             )
         elif prev_case.oracle == new_oracle and prev_case.priority == pt.priority:
-            # UNCHANGED: inherit previous PASS & evidence cleanly!
+            # UNCHANGED: inherit previous PASS / MANUAL_PASS & evidence cleanly!
             inherited_status: CaseExecStatus = (
-                "PASS" if prev_case.status == "PASS" else prev_case.status
+                prev_case.status if prev_case.status in ("PASS", "MANUAL_PASS") else prev_case.status
             )
             merged_cases.append(
                 prev_case.model_copy(
@@ -386,6 +426,8 @@ def diff_eval_revisions(
         cases=merged_cases,
         coverage=_compute_coverage(new_points, merged_cases),
         diff_summary=counts,
+        review_status="DRAFT",
+        rounds_summary=list(previous.rounds_summary),
     )
     return _seal_revision(rev_next)
 
@@ -402,11 +444,16 @@ def select_execution_scope(
         selected = [
             c
             for c in revision.cases
-            if c.diff_status in ("MODIFIED", "ADDED") or c.status in ("STALE_NEED_RETEST", "FAIL", "NOT_RUN")
+            if (
+                c.diff_status in ("MODIFIED", "ADDED")
+                or c.status in ("STALE_NEED_RETEST", "FAIL", "MANUAL_FAIL", "NOT_RUN", "PENDING_BACKEND")
+            )
             and c.diff_status != "DEPRECATED"
         ]
     skipped_inherited = [
-        c.case_id for c in revision.cases if c.diff_status == "UNCHANGED" and c.status == "PASS" and c not in selected
+        c.case_id
+        for c in revision.cases
+        if c.diff_status == "UNCHANGED" and c.status in ("PASS", "MANUAL_PASS") and c not in selected
     ]
     deprecated = [c.case_id for c in revision.cases if c.diff_status == "DEPRECATED"]
     return {

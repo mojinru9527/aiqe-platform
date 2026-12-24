@@ -64,6 +64,27 @@ def _err(code: str, msg: str, status: int = 400) -> NoReturn:
     raise APIException(code=status, msg=f"{code}: {msg}", http_status=status)
 
 
+def _normalize_auth_profiles_map(raw: Any) -> dict[str, dict[str, Any]]:
+    if isinstance(raw, dict):
+        out: dict[str, dict[str, Any]] = {}
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                item = dict(v)
+                item.setdefault("name", str(k))
+                out[str(item["name"])] = item
+        return out
+    if isinstance(raw, list):
+        out = {}
+        for idx, v in enumerate(raw, start=1):
+            if isinstance(v, dict):
+                item = dict(v)
+                name = str(item.get("name") or f"role_{idx}").strip()
+                item["name"] = name
+                out[name] = item
+        return out
+    return {}
+
+
 def _merge_pack_with_db(pack: ProjectPackConfig, row: QaAgentPack | None) -> ProjectPackConfig:
     if row is None:
         return pack
@@ -77,6 +98,11 @@ def _merge_pack_with_db(pack: ProjectPackConfig, row: QaAgentPack | None) -> Pro
         ).model_dump()
     if override.get("environments"):
         data["environments"] = {**data["environments"], **override["environments"]}
+    if override.get("auth_profiles") is not None:
+        data["auth_profiles"] = {
+            **data.get("auth_profiles", {}),
+            **_normalize_auth_profiles_map(override["auth_profiles"]),
+        }
     if override.get("display_name"):
         data["display_name"] = override["display_name"]
     if override.get("description"):
@@ -184,6 +210,7 @@ def _load_effective_pack(
                 "description": override.get("description", ""),
                 "platforms": override.get("platforms") or ["api", "web", "admin"],
                 "environments": override.get("environments") or {},
+                "auth_profiles": _normalize_auth_profiles_map(override.get("auth_profiles")),
                 "target_boundary": override.get("target_boundary") or {},
                 "risk_policy": row.risk_policy_json or {},
                 "sources": override.get("sources") or {},
@@ -199,13 +226,33 @@ def _load_effective_pack(
     _err("PACK_NOT_FOUND", f"未找到项目配置包：{slug}", 404)
 
 
+def resolve_pack_for_project(
+    db: Session | None,
+    project_id: int,
+    slug: str,
+    *,
+    packs_root: Path | None = None,
+) -> ProjectPackConfig | None:
+    """Resolve disk OR DB-only dynamic project pack for a given project."""
+    if not slug:
+        return None
+    if db is not None:
+        try:
+            pack, _ = _load_effective_pack(db, project_id, slug, packs_root=packs_root)
+            return pack
+        except APIException:
+            return None
+    return discover_packs(packs_root).get(slug)
+
+
 def list_packs(db: Session, project_id: int, *, packs_root: Path | None = None) -> list[dict[str, Any]]:
     disk_packs = discover_packs(packs_root)
     db_rows = {
         r.slug: r
         for r in db.scalars(select(QaAgentPack).where(QaAgentPack.project_id == int(project_id)))
     }
-    slugs = list(dict.fromkeys([*disk_packs.keys(), *db_rows.keys()]))
+    # Project's own DB-bound packs always take priority ahead of generic sample disk packs
+    slugs = list(dict.fromkeys([*db_rows.keys(), *disk_packs.keys()]))
     results: list[dict[str, Any]] = []
     for slug in slugs:
         pack, row = _load_effective_pack(db, project_id, slug, packs_root=packs_root)
@@ -238,6 +285,7 @@ def upsert_pack(
     target_boundary: dict[str, Any] | None = None,
     risk_policy: dict[str, Any] | None = None,
     sources: dict[str, Any] | None = None,
+    auth_profiles: dict[str, Any] | list[dict[str, Any]] | None = None,
     packs_root: Path | None = None,
 ) -> dict[str, Any]:
     row = db.scalar(
@@ -254,6 +302,8 @@ def upsert_pack(
         override["target_boundary"] = TargetBoundaryConfig.model_validate(target_boundary).model_dump()
     if sources is not None:
         override["sources"] = sources
+    if auth_profiles is not None:
+        override["auth_profiles"] = _normalize_auth_profiles_map(auth_profiles)
 
     rp = RiskPolicyConfig.model_validate(risk_policy or (row.risk_policy_json if row else {})).model_dump()
     if row is None:
@@ -275,6 +325,55 @@ def upsert_pack(
     audit_service.write_audit(db, user_id=user_id, username="", project_id=project_id, action="qa_agent.pack_saved", target=slug, detail=display_name)
     pack, row = _load_effective_pack(db, project_id, slug, packs_root=packs_root)
     return _pack_detail(pack, db_bound=True)
+
+
+def update_pack_safety(
+    db: Session,
+    project_id: int,
+    user_id: int,
+    slug: str,
+    *,
+    denied_paths: list[str] | None = None,
+    allowed_origins: list[str] | None = None,
+    auth_profiles: list[dict[str, Any]] | dict[str, Any] | None = None,
+    packs_root: Path | None = None,
+) -> dict[str, Any]:
+    """Persist editable safety guardrails (denied_paths, allowed_origins, auth_profiles) for a pack."""
+    pack, row = _load_effective_pack(db, project_id, slug, packs_root=packs_root)
+    override = dict(row.config_override_json or {}) if row is not None else {}
+    boundary = pack.target_boundary.model_dump()
+    if denied_paths is not None:
+        boundary["denied_paths"] = [p.strip() for p in denied_paths if isinstance(p, str) and p.strip()]
+    if allowed_origins is not None:
+        boundary["allowed_origins"] = [o.strip() for o in allowed_origins if isinstance(o, str) and o.strip()]
+    override["target_boundary"] = TargetBoundaryConfig.model_validate(boundary).model_dump()
+    if auth_profiles is not None:
+        override["auth_profiles"] = _normalize_auth_profiles_map(auth_profiles)
+    if row is None:
+        row = QaAgentPack(
+            project_id=int(project_id),
+            slug=pack.slug,
+            display_name=pack.display_name,
+            pack_dir=pack.pack_dir,
+            risk_policy_json=pack.risk_policy.model_dump(),
+            config_override_json=override,
+            custom_suites_json=[],
+            is_active=True,
+        )
+        db.add(row)
+    else:
+        row.config_override_json = override
+    db.flush()
+    audit_service.write_audit(
+        db,
+        user_id=user_id,
+        username="",
+        project_id=project_id,
+        action="qa_agent.pack_safety_updated",
+        target=slug,
+        detail=f"denied={len(boundary['denied_paths'])}",
+    )
+    return get_pack(db, project_id, slug, packs_root=packs_root)
 
 
 def save_suite_to_pack(

@@ -54,6 +54,7 @@ jobs:
         working-directory: test-platform-v2/backend
         run: |
           pytest \
+            tests/test_eval_vnext18_qa_proof_closure.py \
             tests/test_eval_vnext17_kernel_closure.py \
             tests/test_eval_vnext16_senior_qa_brain.py \
             tests/test_eval_vnext15_codeact_canary_db.py \

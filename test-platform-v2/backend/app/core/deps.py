@@ -102,17 +102,34 @@ def require_project(
     return current
 
 
+_PROJECT_OWNER_PERMISSIONS = frozenset({
+    "mission:execute",
+    "project:manage",
+    "ai_config:manage",
+    "execution:manage",
+    "knowledge:manage",
+})
+
+
 def require_permission(code: str):
     """权限点校验依赖工厂。用法：Depends(require_permission('case:list'))
 
     P1-6/S3: 自动叠加 require_project，确保项目成员身份校验。
+    VNext.18: 项目负责人（owner_id）对其自建项目自动拥有核心项目级运维/执行权限，
+    避免新注册用户创建自有项目后在目标环境、AI 配置与 AIQE 执行中遭遇 403。
     """
 
     def _checker(
         proj: CurrentUser = Depends(require_project),
-        perm: CurrentUser = Depends(_require_permission_only(code)),
+        db: Session = Depends(get_db),
     ) -> CurrentUser:
-        return proj
+        if rbac_service.has_permission(proj.permissions, code):
+            return proj
+        if code in _PROJECT_OWNER_PERMISSIONS and proj.project_id:
+            project_obj = db.get(Project, proj.project_id)
+            if project_obj and project_obj.owner_id == proj.user.id:
+                return proj
+        raise forbidden(f"缺少权限：{code}")
 
     return _checker
 

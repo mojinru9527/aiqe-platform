@@ -1,5 +1,5 @@
 openapi_files:
-  - "../../tests/api-testing/specs/cameltv-openapi.yaml"
+  - "../../tests/api-testing/specs/demo-webapp-openapi.yaml"
 swagger_urls:
   - "https://gateway.example.test/camel-service/v3/api-docs"
 lanhu_project: "Demo Multi-End Web Platform（用户端 14.1.0 / 运营后台 8.2.0）"
@@ -8,7 +8,7 @@ knowledge_docs:
   - "knowledge/02_sports_core_and_routes.md"
   - "knowledge/03_ugc_live_ads_and_user_flows.md"
   - "knowledge/04_admin_console_17_domains_69_menus.md"
-  - "../../doc/camel1tv-线上站点探索报告与测试方案.md"
+  - "../../doc/demo-webapp-site-audit.md"
   - "../../doc/测试平台全功能验收文档-环境链接与账号汇总.md"
 business_rules:
   - id: CT-NEWS

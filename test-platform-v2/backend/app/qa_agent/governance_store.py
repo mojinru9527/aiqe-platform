@@ -190,6 +190,20 @@ def signoff_release_version(
                     http_status=409,
                 )
 
+    # VNext.18: Hard Senior QA readiness gates prevent empty/fake GO signoffs!
+    if status == "GO":
+        from app.qa_agent.acceptance_engine import compute_version_readiness
+
+        readiness = compute_version_readiness(db, project_id=project_id, version_id=version_id)
+        gates = readiness.get("blocking_gates") or []
+        if gates:
+            summary = "；".join(f"[{g['code']}] {g['message']}" for g in gates[:4])
+            raise APIException(
+                code=409,
+                msg=f"READINESS_GATE_BLOCKED: 当前版本不满足 GO 放行门禁 — {summary}",
+                http_status=409,
+            )
+
     row.status = status
     row.signed_by = signer[:120]
     row.signed_at = _utcnow()
@@ -1066,16 +1080,21 @@ def run_onboarding_preflight(
 ) -> dict[str, Any]:
     """4-item one-click onboarding preflight: reachability, auth readiness, guardrails, LLM."""
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
-    pack: ProjectPackConfig | None = discover_packs().get(pack_slug) if pack_slug else None
+    from app.qa_agent import service as qa_service
 
+    pack: ProjectPackConfig | None = (
+        qa_service.resolve_pack_for_project(db, project_id, pack_slug) if pack_slug else None
+    )
+
+    explicit_urls = {k: v.strip() for k, v in (urls or {}).items() if isinstance(v, str) and v.strip()}
     target_urls: dict[str, str] = {}
-    if pack is not None and environment in pack.environments:
+    if explicit_urls:
+        # P0-4 fix: when caller supplies explicit environment URL(s), probe ONLY those URLs
+        # and never pollute with unreachable placeholder URLs from a template pack!
+        target_urls.update(explicit_urls)
+    elif pack is not None and environment in pack.environments:
         env = pack.environments[environment]
         for k, v in (("web_url", env.web_url), ("api_url", env.api_url), ("admin_url", env.admin_url)):
-            if v:
-                target_urls[k] = v
-    if urls:
-        for k, v in urls.items():
             if v:
                 target_urls[k] = v
 

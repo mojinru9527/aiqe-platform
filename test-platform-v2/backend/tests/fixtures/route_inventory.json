@@ -1,5 +1,5 @@
 {
-  "count": 510,
+  "count": 518,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1106,6 +1106,18 @@
       "method": "PUT"
     },
     {
+      "path": "/api/v1/qa-agent/eval-revisions/{revision_id}/cases/{case_id}/manual-verify",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/eval-revisions/{revision_id}/execute",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/eval-revisions/{revision_id}/review",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/explore",
       "method": "POST"
     },
@@ -1119,6 +1131,10 @@
     },
     {
       "path": "/api/v1/qa-agent/onboarding/discover",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/onboarding/import-doc",
       "method": "POST"
     },
     {
@@ -1207,6 +1223,10 @@
     },
     {
       "path": "/api/v1/qa-agent/packs/{pack_slug}/automation-prefs",
+      "method": "PUT"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{pack_slug}/safety",
       "method": "PUT"
     },
     {
@@ -1314,6 +1334,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/sandbox-probe",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/schedules",
       "method": "GET"
     },
@@ -1340,6 +1364,14 @@
     {
       "path": "/api/v1/qa-agent/versions",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/versions/{version_id}/acceptance-report",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/versions/{version_id}/readiness",
+      "method": "GET"
     },
     {
       "path": "/api/v1/qa-agent/versions/{version_id}/signoff",
