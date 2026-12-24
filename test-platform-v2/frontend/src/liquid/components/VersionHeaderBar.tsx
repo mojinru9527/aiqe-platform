@@ -138,7 +138,13 @@ export function VersionHeaderBar({
           </div>
           <div className="lg-muted text-xs">
             {activeVersion?.signed_by
-              ? `签发人：${activeVersion.signed_by} · 备注：${activeVersion.sign_note || '无'} · 已反哺知识 ${activeVersion.fed_back_count} 条`
+              ? `签发人：${activeVersion.signed_by}${
+                  activeVersion.status === 'CONDITIONAL_GO' && activeVersion.waiver?.approver
+                    ? ` · 豁免审批：${String(activeVersion.waiver.approver)}${
+                        activeVersion.waiver.ticket ? ` (${String(activeVersion.waiver.ticket)})` : ''
+                      }`
+                    : ''
+                } · 备注：${activeVersion.sign_note || '无'} · 已反哺知识 ${activeVersion.fed_back_count} 条`
               : `配置包 ${activePackSlug} · 已反哺知识 ${activeVersion?.fed_back_count ?? 0} 条`}
           </div>
         </div>

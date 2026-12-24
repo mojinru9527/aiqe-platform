@@ -19,7 +19,7 @@ export default function LiquidShell() {
 
   const currentProjectId = useAuthStore((s) => s.currentProjectId)
 
-  const { data: packs = [] } = useQuery({
+  const { data: packs = [], isFetching, isLoading } = useQuery({
     queryKey: ['liquid-qa-packs', currentProjectId ?? 0],
     queryFn: ({ signal }) => fetchQaPacks(signal),
     enabled: Boolean(currentProjectId),
@@ -31,10 +31,10 @@ export default function LiquidShell() {
   }, [theme])
 
   useEffect(() => {
-    if (packs.length > 0 && !packs.some((p) => p.slug === activePackSlug)) {
+    if (!isFetching && packs.length > 0 && !packs.some((p) => p.slug === activePackSlug)) {
       setActivePackSlug(packs[0].slug)
     }
-  }, [packs, activePackSlug, setActivePackSlug])
+  }, [packs, isFetching, activePackSlug, setActivePackSlug])
 
   const activePack = packs.find((p) => p.slug === activePackSlug)
 
@@ -43,7 +43,7 @@ export default function LiquidShell() {
       id="liquid-app"
       className={`${theme === 'midnight' ? 'glass-dark' : 'glass-light'} flex min-h-screen flex-col`}
     >
-      <TopDock packs={packs} />
+      <TopDock packs={packs} packsLoading={isLoading} />
       <main className="mx-auto w-full max-w-7xl min-w-0 flex-1 space-y-5 px-4 py-4">
         {onboardingOpen ? (
           <OnboardingWizard onComplete={() => setOnboardingOpen(false)} />

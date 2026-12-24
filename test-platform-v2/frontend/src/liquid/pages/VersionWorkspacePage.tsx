@@ -193,6 +193,7 @@ export default function VersionWorkspacePage() {
             selectedStep={selectedStep}
             reproPack={reproPack}
             releaseDecision={releaseDecision}
+            readiness={readiness}
           />
         </div>
       </div>
