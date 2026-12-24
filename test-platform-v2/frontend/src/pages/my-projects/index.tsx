@@ -13,7 +13,6 @@ import { Input } from '@/ui'
 import { Textarea } from '@/ui'
 import { Badge } from '@/ui'
 import DataTable, { type DataTableColumn } from '@/components/DataTable'
-import PageHeader from '@/components/PageHeader'
 import { AsyncState } from '@/components/state'
 import useApi from '@/hooks/useApi'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
@@ -59,6 +58,7 @@ import {
   TableRow,
 } from '@/ui'
 import { cn } from '@/lib/utils'
+import { GlassButton, GlassPanel } from '@/liquid/primitives'
 import { Plus, Loader2, Users, Edit, Trash2, ArrowRight, RotateCcw, Link2, Copy } from '@/lib/icons'
 import type { Project } from '@/types'
 
@@ -326,19 +326,25 @@ export default function MyProjectsPage() {
   ]
 
   return (
-    <>
-      <PageHeader title="我的项目">
-        <Button variant="secondary" size="sm" onClick={refetch} data-icon="inline-start">
-          <RotateCcw />
-          刷新
-        </Button>
-        {canCreate && (
-          <Button size="sm" onClick={openCreate} data-icon="inline-start">
-            <Plus />
-            新建项目
-          </Button>
-        )}
-      </PageHeader>
+    <GlassPanel className="space-y-5 p-5 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-bold tracking-tight">我的项目</h1>
+          <p className="lg-muted text-xs">创建或进入项目空间，配置专属测试包、目标环境与版本验收工作台</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <GlassButton size="sm" onClick={refetch}>
+            <RotateCcw className="size-3.5" aria-hidden="true" />
+            <span>刷新</span>
+          </GlassButton>
+          {canCreate && (
+            <GlassButton variant="primary" size="sm" onClick={openCreate}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span>新建项目</span>
+            </GlassButton>
+          )}
+        </div>
+      </div>
 
       <AsyncState
         isLoading={isLoading}
@@ -353,7 +359,9 @@ export default function MyProjectsPage() {
         loadingRows={4}
       >
         {() => (
-          <DataTable columns={columns} data={data ?? []} rowKey={(r) => r.id} loading={isLoading} loadingRows={4} />
+          <div className="glass-sub overflow-hidden rounded-2xl p-2">
+            <DataTable columns={columns} data={data ?? []} rowKey={(r) => r.id} loading={isLoading} loadingRows={4} />
+          </div>
         )}
       </AsyncState>
 
@@ -585,6 +593,6 @@ export default function MyProjectsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </>
+    </GlassPanel>
   )
 }

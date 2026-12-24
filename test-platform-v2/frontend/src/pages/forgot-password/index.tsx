@@ -8,7 +8,8 @@ import { fetchPublicAccess, forgotPassword } from '@/api/auth'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import useAbortableEffect from '@/hooks/useAbortableEffect'
 import { AlertCircle, ArrowLeft, Loader2, User } from '@/lib/icons'
-import { Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Input } from '@/ui'
+import { Button, Input } from '@/ui'
+import { LiquidAuthShell } from '@/liquid/pages/LiquidAuthShell'
 
 const forgotSchema = z.object({
   username: z.string().trim().min(1, '请输入用户名'),
@@ -55,15 +56,18 @@ export default function ForgotPasswordPage() {
   }
 
   return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-background px-4 py-8">
-      <Card className="w-full max-w-[420px] border border-border/60 shadow-lg">
-        <CardHeader>
-          <CardTitle role="heading" aria-level={1} className="text-2xl">找回密码</CardTitle>
-          <CardDescription>
-            输入用户名。若账号存在且绑定了邮箱，系统会发送 30 分钟内有效的一次性重置链接。
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
+    <LiquidAuthShell
+      title="找回密码"
+      maxWidthClass="max-w-[420px]"
+      subtitle="输入用户名。若账号存在且绑定了邮箱，系统会发送 30 分钟内有效的一次性重置链接。"
+      footer={
+        <Link to="/login" className="inline-flex min-h-11 items-center gap-1 lg-muted hover:opacity-80">
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
+          返回登录
+        </Link>
+      }
+    >
+      <div className="space-y-4">
           {emailAvailable === false && (
             <div role="status" className="flex gap-3 rounded-lg border border-status-warning/40 bg-status-warning-muted p-3 text-sm text-status-warning">
               <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
@@ -113,14 +117,7 @@ export default function ForgotPasswordPage() {
               </Button>
             </form>
           )}
-        </CardContent>
-        <CardFooter className="justify-center">
-          <Link to="/login" className="inline-flex min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-            <ArrowLeft className="size-3.5" aria-hidden="true" />
-            返回登录
-          </Link>
-        </CardFooter>
-      </Card>
-    </div>
+      </div>
+    </LiquidAuthShell>
   )
 }

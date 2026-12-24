@@ -8,7 +8,8 @@ import { toast } from 'sonner'
 import { resetPassword } from '@/api/auth'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import { AlertCircle, ArrowLeft, Eye, EyeOff, Loader2, Lock } from '@/lib/icons'
-import { Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Input } from '@/ui'
+import { Button, Input } from '@/ui'
+import { LiquidAuthShell } from '@/liquid/pages/LiquidAuthShell'
 
 const resetSchema = z.object({
   password: z.string().min(6, '密码至少 6 位'),
@@ -53,31 +54,33 @@ export default function ResetPasswordPage() {
 
   if (!token) {
     return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-background px-4 py-8">
-        <Card className="w-full max-w-[420px] border border-border/60 shadow-lg">
-          <CardHeader>
-            <CardTitle role="heading" aria-level={1} className="text-2xl">链接无效</CardTitle>
-            <CardDescription>重置链接缺少 token，请重新申请密码重置邮件。</CardDescription>
-          </CardHeader>
-          <CardFooter className="justify-center">
-            <Button asChild variant="primary" className="min-h-11">
-              <Link to="/forgot-password">重新申请</Link>
-            </Button>
-          </CardFooter>
-        </Card>
-      </div>
+      <LiquidAuthShell
+        title="链接无效"
+        maxWidthClass="max-w-[420px]"
+        subtitle="重置链接缺少 token，请重新申请密码重置邮件。"
+      >
+        <div className="flex justify-center">
+          <Button asChild variant="primary" className="min-h-11">
+            <Link to="/forgot-password">重新申请</Link>
+          </Button>
+        </div>
+      </LiquidAuthShell>
     )
   }
 
   return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-background px-4 py-8">
-      <Card className="w-full max-w-[420px] border border-border/60 shadow-lg">
-        <CardHeader>
-          <CardTitle role="heading" aria-level={1} className="text-2xl">设置新密码</CardTitle>
-          <CardDescription>重置链接只能使用一次，成功后请立即使用新密码登录。</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+    <LiquidAuthShell
+      title="设置新密码"
+      maxWidthClass="max-w-[420px]"
+      subtitle="重置链接只能使用一次，成功后请立即使用新密码登录。"
+      footer={
+        <Link to="/login" className="inline-flex min-h-11 items-center gap-1 lg-muted hover:opacity-80">
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
+          返回登录
+        </Link>
+      }
+    >
+      <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
             <div className="flex flex-col gap-1.5">
               <label htmlFor="reset-password" className="text-sm font-medium">新密码</label>
               <div className="relative">
@@ -135,14 +138,6 @@ export default function ResetPasswordPage() {
               重置密码
             </Button>
           </form>
-        </CardContent>
-        <CardFooter className="justify-center">
-          <Link to="/login" className="inline-flex min-h-11 items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
-            <ArrowLeft className="size-3.5" aria-hidden="true" />
-            返回登录
-          </Link>
-        </CardFooter>
-      </Card>
-    </div>
+    </LiquidAuthShell>
   )
 }
