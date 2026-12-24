@@ -160,7 +160,7 @@ export default function MyProjectsPage() {
 
   const enterProject = (project: Project) => {
     setCurrentProject(project.id)
-    navigate('/workbench')
+    navigate('/v3/version')
   }
 
   const openMembers = async (project: Project) => {

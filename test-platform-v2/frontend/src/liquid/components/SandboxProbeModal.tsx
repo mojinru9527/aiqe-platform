@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { Terminal } from 'lucide-react'
 import { toast } from 'sonner'
-import { runSandboxProbe, type SandboxProbeResultData } from '../api'
+import { runSandboxProbe, runStandaloneSandboxProbe, type SandboxProbeResultData } from '../api'
 import { GlassBadge, GlassButton, GlassModal } from '../primitives'
+import { useLiquidStore } from '../store'
 
 const DEFAULT_PROBE = `emit_trace(
     "sandbox-health",
@@ -16,25 +17,31 @@ print("sandbox probe ok")`
 interface Props {
   open: boolean
   sessionId: string
+  versionId?: string
   onClose: () => void
-  onCompleted: () => void
+  onCompleted: (sessionId?: string) => void
 }
 
-export function SandboxProbeModal({ open, sessionId, onClose, onCompleted }: Props) {
+export function SandboxProbeModal({ open, sessionId, versionId, onClose, onCompleted }: Props) {
+  const { activePackSlug, activeEnvName } = useLiquidStore()
   const [code, setCode] = useState(DEFAULT_PROBE)
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<SandboxProbeResultData | null>(null)
 
   const handleRun = async () => {
-    if (!sessionId) {
-      toast.error('请先选择一个评测会话')
-      return
-    }
     setRunning(true)
     try {
-      const res = await runSandboxProbe(sessionId, { code, timeout_seconds: 30 })
+      const res = sessionId
+        ? await runSandboxProbe(sessionId, { code, timeout_seconds: 30 })
+        : await runStandaloneSandboxProbe({
+            pack_slug: activePackSlug,
+            environment: activeEnvName || 'test',
+            code,
+            timeout_seconds: 30,
+            version_id: versionId || undefined,
+          })
       setResult(res)
-      onCompleted()
+      onCompleted(res.session_id || sessionId)
       if (res.outcome === 'PASS') toast.success(`沙盒探针通过（${res.duration_ms}ms），轨迹已持久化`)
       else toast.error(`沙盒探针结果：${res.outcome} ${res.blocked_reason || ''}`)
     } catch (err) {

@@ -1,12 +1,13 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { Bot, Globe, Lock, Users } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Bot, Globe, Lock, Plus, Users } from 'lucide-react'
 import { toast } from 'sonner'
-import { fetchAiProviders, testAiProviderConnection } from '@/api/aiConfig'
+import { createAiProvider, fetchAiProviders, testAiProviderConnection } from '@/api/aiConfig'
 import type { QaPackSummary } from '@/api/qaAgent'
 import { GlassBadge, GlassButton, GlassDrawer } from '../primitives'
 import { useLiquidStore, type SettingsTab } from '../store'
 import { EnvironmentManager } from './EnvironmentManager'
+import { PackSafetyAccountsTab } from './PackSafetyAccountsTab'
 
 const TABS = [
   { id: 'envs' as SettingsTab, label: '目标环境管理', Icon: Globe },
@@ -16,8 +17,15 @@ const TABS = [
 ]
 
 export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSummary }) {
+  const queryClient = useQueryClient()
   const { settingsOpen, settingsTab, closeSettings, setSettingsTab } = useLiquidStore()
   const [testingId, setTestingId] = useState<number | null>(null)
+  const [addingLlm, setAddingLlm] = useState(false)
+  const [llmName, setLlmName] = useState('')
+  const [llmBaseUrl, setLlmBaseUrl] = useState('')
+  const [llmKey, setLlmKey] = useState('')
+  const [llmModel, setLlmModel] = useState('')
+  const [savingLlm, setSavingLlm] = useState(false)
 
   const { data: providers = [] } = useQuery({
     queryKey: ['liquid-ai-providers'],
@@ -35,6 +43,37 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
       toast.error(err instanceof Error ? err.message : '测试连接失败')
     } finally {
       setTestingId(null)
+    }
+  }
+
+  const handleSaveProvider = async () => {
+    if (!llmName.trim() || !llmBaseUrl.trim() || !llmKey.trim()) {
+      toast.error('请填写模型名称、Base URL 与 API Key')
+      return
+    }
+    setSavingLlm(true)
+    try {
+      await createAiProvider({
+        name: llmName.trim(),
+        provider_type: 'openai_compatible',
+        api_base_url: llmBaseUrl.trim(),
+        api_key: llmKey.trim(),
+        default_model: llmModel.trim() || 'gpt-4o-mini',
+        models: [llmModel.trim() || 'gpt-4o-mini'],
+        is_default: providers.length === 0,
+        enabled: true,
+      })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-ai-providers'] })
+      setLlmName('')
+      setLlmBaseUrl('')
+      setLlmKey('')
+      setLlmModel('')
+      setAddingLlm(false)
+      toast.success('AI 模型提供方已保存（密钥已加密入库）')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '保存模型配置失败')
+    } finally {
+      setSavingLlm(false)
     }
   }
 
@@ -69,7 +108,32 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
       {settingsTab === 'envs' && <EnvironmentManager />}
 
       {settingsTab === 'llm' && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="lg-muted">配置 OpenAI 兼容模型用于 AI 用例生成与读图诊断。</p>
+            <GlassButton variant="primary" size="sm" onClick={() => setAddingLlm((v) => !v)}>
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span>{addingLlm ? '收起表单' : '新增模型'}</span>
+            </GlassButton>
+          </div>
+
+          {addingLlm && (
+            <div className="glass-sub space-y-2 rounded-2xl p-3.5">
+              <div className="grid grid-cols-2 gap-2">
+                <input aria-label="模型名称" placeholder="名称，如 DeepSeek" value={llmName} onChange={(e) => setLlmName(e.target.value)} className="glass-pill rounded-xl px-3 py-1.5 text-xs focus:outline-none" />
+                <input aria-label="默认模型名" placeholder="默认模型，如 gpt-4o-mini" value={llmModel} onChange={(e) => setLlmModel(e.target.value)} className="glass-pill rounded-xl px-3 py-1.5 font-mono text-xs focus:outline-none" />
+              </div>
+              <input aria-label="模型 Base URL" placeholder="https://api.openai.com/v1" value={llmBaseUrl} onChange={(e) => setLlmBaseUrl(e.target.value)} className="glass-pill w-full rounded-xl px-3 py-1.5 font-mono text-xs focus:outline-none" />
+              <input aria-label="模型 API Key" type="password" placeholder="API Key（加密存储）" value={llmKey} onChange={(e) => setLlmKey(e.target.value)} className="glass-pill w-full rounded-xl px-3 py-1.5 font-mono text-xs focus:outline-none" />
+              <div className="flex justify-end gap-2">
+                <GlassButton size="sm" onClick={() => setAddingLlm(false)}>取消</GlassButton>
+                <GlassButton variant="success" size="sm" disabled={savingLlm} onClick={() => void handleSaveProvider()}>
+                  {savingLlm ? '保存中…' : '保存提供方'}
+                </GlassButton>
+              </div>
+            </div>
+          )}
+
           {providers.length === 0 ? (
             <div className="glass-sub rounded-2xl p-4 lg-muted">
               当前项目尚未配置 LLM 提供方（确定性巡检与回归可照常运行）。
@@ -86,11 +150,7 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
                     {p.provider_type} · {p.default_model || '未选模型'}
                   </div>
                 </div>
-                <GlassButton
-                  size="sm"
-                  disabled={testingId === p.id}
-                  onClick={() => void handleTestProvider(p.id)}
-                >
+                <GlassButton size="sm" disabled={testingId === p.id} onClick={() => void handleTestProvider(p.id)}>
                   {testingId === p.id ? '检测中…' : '测连通'}
                 </GlassButton>
               </div>
@@ -99,40 +159,8 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
         </div>
       )}
 
-      {settingsTab === 'accounts' && (
-        <div className="glass-sub space-y-2 rounded-2xl p-4">
-          <div className="flex items-center gap-1.5 font-semibold">
-            <Users className="size-4" aria-hidden="true" />
-            <span>账号角色池（仅存环境变量句柄，绝不落明文密码）</span>
-          </div>
-          <p className="lg-muted">
-            当前配置包：<span className="font-mono">{activePack?.slug || '未选择'}</span>。支持声明{' '}
-            <code className="font-mono">canary_owned: true</code> 专用于生产金丝雀受控写入。
-          </p>
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {(activePack?.platforms || ['web', 'api']).map((pf) => (
-              <GlassBadge key={pf} tone="accent">{pf}</GlassBadge>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {settingsTab === 'safety' && (
-        <div className="glass-sub space-y-2.5 rounded-2xl p-4">
-          <div className="flex items-center gap-1.5 font-semibold">
-            <Lock className="size-4" aria-hidden="true" />
-            <span>平台永久安全红线（Fail-Closed 硬锁）</span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {(activePack?.target_boundary?.denied_paths || ['/pay', '/withdraw', '/refund', '/drop']).map((path) => (
-              <GlassBadge key={path} tone="danger">{path}</GlassBadge>
-            ))}
-          </div>
-          <p className="lg-muted">
-            所有 Code-Act 沙箱出站请求与生产金丝雀操作均强制校验允许来源白名单与永久禁区路径。
-          </p>
-        </div>
-      )}
+      {settingsTab === 'accounts' && <PackSafetyAccountsTab mode="accounts" activePack={activePack} />}
+      {settingsTab === 'safety' && <PackSafetyAccountsTab mode="safety" activePack={activePack} />}
     </GlassDrawer>
   )
 }

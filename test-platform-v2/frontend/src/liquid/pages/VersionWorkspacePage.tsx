@@ -6,17 +6,20 @@ import {
   getOrchestrateReleaseDecision,
   getOrchestrateReproPack,
   getOrchestrateTrace,
+  getVersionReadiness,
   listOrchestrateSessions,
   listReleaseVersions,
   type EvalSuiteRevisionData,
   type ReleaseVersionItem,
   type RunTraceStepItem,
 } from '../api'
+import { AcceptanceReportModal } from '../components/AcceptanceReportModal'
 import { EvalSuitePanel } from '../components/EvalSuitePanel'
 import { EvidenceRootCauseInspector } from '../components/EvidenceRootCauseInspector'
 import { KnowledgeFlywheelCard } from '../components/KnowledgeFlywheelCard'
 import { SignoffModal } from '../components/SignoffModal'
 import { VersionHeaderBar } from '../components/VersionHeaderBar'
+import { VersionProgressBar } from '../components/VersionProgressBar'
 import { WhiteboxTracePanel } from '../components/WhiteboxTracePanel'
 import { useLiquidStore } from '../store'
 
@@ -27,6 +30,7 @@ export default function VersionWorkspacePage() {
   const [selectedStep, setSelectedStep] = useState<RunTraceStepItem | null>(null)
   const [revision, setRevision] = useState<EvalSuiteRevisionData | null>(null)
   const [signoffOpen, setSignoffOpen] = useState(false)
+  const [reportOpen, setReportOpen] = useState(false)
   const [livePolling, setLivePolling] = useState(false)
 
   const { data: versionsData } = useQuery({
@@ -45,7 +49,7 @@ export default function VersionWorkspacePage() {
   const activeVersion: ReleaseVersionItem | null =
     versions.find((v) => v.id === activeVersionId) || versions[0] || null
 
-  const { data: persistedRevision = null } = useQuery({
+  const { data: persistedRevision = null, isFetched: revFetched } = useQuery({
     queryKey: ['liquid-eval-revision', activePackSlug, activeVersion?.version_code || ''],
     queryFn: () => getLatestEvalRevision(activePackSlug, activeVersion?.version_code),
     enabled: Boolean(activePackSlug),
@@ -53,10 +57,17 @@ export default function VersionWorkspacePage() {
   })
 
   useEffect(() => {
-    if (persistedRevision) {
+    if (revFetched) {
       setRevision(persistedRevision)
     }
-  }, [persistedRevision])
+  }, [persistedRevision, revFetched, activeVersion?.id])
+
+  const { data: readiness = null } = useQuery({
+    queryKey: ['liquid-readiness', activeVersion?.id || ''],
+    queryFn: () => getVersionReadiness(activeVersion!.id),
+    enabled: Boolean(activeVersion?.id),
+    retry: false,
+  })
 
   const { data: environments = [] } = useQuery({
     queryKey: ['liquid-environments'],
@@ -104,8 +115,13 @@ export default function VersionWorkspacePage() {
     retry: false,
   })
 
-  const refreshVersions = () => {
+  const refreshProofState = () => {
     void queryClient.invalidateQueries({ queryKey: ['liquid-versions', activePackSlug] })
+    if (activeVersion?.id) {
+      void queryClient.invalidateQueries({ queryKey: ['liquid-readiness', activeVersion.id] })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-acceptance-report', activeVersion.id] })
+    }
+    void queryClient.invalidateQueries({ queryKey: ['liquid-defect-ledger'] })
   }
 
   const handleSessionUpdated = (sid: string) => {
@@ -114,6 +130,7 @@ export default function VersionWorkspacePage() {
     void queryClient.invalidateQueries({ queryKey: ['liquid-trace', sid] })
     void queryClient.invalidateQueries({ queryKey: ['liquid-repro', sid] })
     void queryClient.invalidateQueries({ queryKey: ['liquid-decision', sid] })
+    refreshProofState()
   }
 
   return (
@@ -125,17 +142,29 @@ export default function VersionWorkspacePage() {
         onSelectVersion={setActiveVersionId}
         onVersionCreated={(v) => {
           setActiveVersionId(v.id)
-          refreshVersions()
+          refreshProofState()
         }}
+        onOpenSignoff={() => setSignoffOpen(true)}
+      />
+
+      <VersionProgressBar
+        readiness={readiness}
+        hasVersion={Boolean(activeVersion)}
+        onOpenReport={() => setReportOpen(true)}
         onOpenSignoff={() => setSignoffOpen(true)}
       />
 
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
         <div className="min-w-0 space-y-4 lg:col-span-8">
           <EvalSuitePanel
+            versionId={activeVersion?.id || ''}
             versionCode={activeVersion?.version_code || 'v1.0.0'}
             revision={revision}
-            onRevisionChange={(rev) => setRevision(rev)}
+            onRevisionChange={(rev) => {
+              setRevision(rev)
+              refreshProofState()
+            }}
+            onExecuted={(sid) => handleSessionUpdated(sid)}
           />
           <WhiteboxTracePanel
             versionId={activeVersion?.id || ''}
@@ -155,7 +184,7 @@ export default function VersionWorkspacePage() {
           <KnowledgeFlywheelCard
             sessionId={activeSessionId}
             versionId={activeVersion?.id || ''}
-            onApplied={() => refreshVersions()}
+            onApplied={() => refreshProofState()}
           />
         </div>
 
@@ -171,8 +200,15 @@ export default function VersionWorkspacePage() {
       <SignoffModal
         open={signoffOpen}
         version={activeVersion}
+        readiness={readiness}
         onClose={() => setSignoffOpen(false)}
-        onSigned={() => refreshVersions()}
+        onSigned={() => refreshProofState()}
+      />
+      <AcceptanceReportModal
+        open={reportOpen}
+        versionId={activeVersion?.id || ''}
+        versionCode={activeVersion?.version_code || ''}
+        onClose={() => setReportOpen(false)}
       />
     </div>
   )

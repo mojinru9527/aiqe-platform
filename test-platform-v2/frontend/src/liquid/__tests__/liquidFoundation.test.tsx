@@ -22,10 +22,33 @@ vi.mock('@/api/environment', () => ({
 
 vi.mock('@/api/aiConfig', () => ({
   fetchAiProviders: vi.fn().mockResolvedValue([]),
+  createAiProvider: vi.fn().mockResolvedValue({ id: 10 }),
   testAiProviderConnection: vi.fn().mockResolvedValue({ ok: true, latency_ms: 120 }),
 }))
 
+vi.mock('@/api/qaAgent', () => ({
+  fetchQaPackDetail: vi.fn().mockResolvedValue({
+    slug: 'demo-webapp',
+    display_name: 'Demo WebApp',
+    auth_profiles: [],
+    target_boundary: { denied_paths: ['/pay', '/withdraw', '/refund'] },
+  }),
+}))
+
+const mockUpsertPack = vi.fn().mockResolvedValue({ slug: 'nova-app', display_name: 'Nova App' })
+
 vi.mock('../api', () => ({
+  upsertQaPack: (...args: unknown[]) => mockUpsertPack(...args),
+  updatePackSafety: vi.fn().mockResolvedValue({ slug: 'demo-webapp' }),
+  importOnboardingDoc: vi.fn().mockResolvedValue({
+    source_type: 'prd_markdown',
+    filename: 'prd.md',
+    endpoints: [],
+    rules: [{ id: 'DOC-01', title: '支付接口 /pay 禁止自动扣费', detail: '', redline: true }],
+    requirement_points: [],
+    redline_count: 1,
+    suggested_denied_paths: ['/pay', '/withdraw', '/refund'],
+  }),
   discoverOnboarding: vi.fn().mockResolvedValue({
     target_url: 'https://staging.example.org',
     origin: 'https://staging.example.org',
@@ -106,11 +129,13 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
     await waitFor(() => expect(useLiquidStore.getState().prodWriteModes['demo-webapp:2']).toBe('CONTROLLED_CANARY'))
   })
 
-  it('completes 3-step onboarding with site discovery and mandatory preflight gate', async () => {
+  it('completes 3-step onboarding with site discovery, dynamic pack creation and mandatory preflight gate', async () => {
     const onComplete = vi.fn()
     render(wrap(<OnboardingWizard onComplete={onComplete} />))
 
-    // Step 1 -> Step 2 (Discovery + PRD/OpenAPI import)
+    // Step 1 -> fill project & URL -> Step 2 (Discovery + PRD/OpenAPI import)
+    fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: 'Nova App' } })
+    fireEvent.change(screen.getByLabelText('Web PC 测试地址'), { target: { value: 'https://staging.example.org' } })
     fireEvent.click(screen.getByText('下一步：自动勘探 / 导入资料'))
     fireEvent.click(screen.getByText('一键自动勘探环境'))
     await waitFor(() => expect(screen.getByText(/发现 1 个路由/)).toBeTruthy())
@@ -126,6 +151,7 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
     await waitFor(() => expect(finishBtn.disabled).toBe(false))
 
     fireEvent.click(finishBtn)
+    await waitFor(() => expect(mockUpsertPack).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
   })
 

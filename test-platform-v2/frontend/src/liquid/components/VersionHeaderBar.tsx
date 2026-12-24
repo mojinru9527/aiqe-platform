@@ -116,11 +116,7 @@ export function VersionHeaderBar({
                 style={{ color: 'var(--lg-text)' }}
               >
                 {environments.length === 0 ? (
-                  <>
-                    <option value="test">Test 测试环境</option>
-                    <option value="staging">Staging 预发环境</option>
-                    <option value="prod">Production 生产环境</option>
-                  </>
+                  <option value="">未配置目标环境（点右侧管理）</option>
                 ) : (
                   environments.map((e) => (
                     <option key={e.id} value={e.env_type || e.name}>

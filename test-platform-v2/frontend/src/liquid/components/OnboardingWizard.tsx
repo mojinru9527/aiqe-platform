@@ -1,23 +1,23 @@
 import { useState } from 'react'
-import { Check, Rocket, Search, Shield, Sparkles, X } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
+import { Check, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   createReleaseVersion,
   discoverOnboarding,
   runOnboardingPreflight,
   saveOnboardingRules,
+  upsertQaPack,
+  type ImportedDocResult,
   type OnboardingDiscoverResult,
   type OnboardingPreflightResult,
 } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { OnboardingStep2Discovery } from './OnboardingStep2Discovery'
+import { OnboardingStep3Review, type DraftRule } from './OnboardingStep3Review'
 import { useLiquidStore } from '../store'
 
-interface DraftRule {
-  id: string
-  text: string
-  redline: boolean
-}
+const REDLINE_RE = /\/pay|\/payment|\/recharge|\/withdraw|\/refund|\/transfer|\/delete|\/drop|支付|充值|提现|退款|资金|扣费|越权|串号|删库/i
 
 const DEFAULT_RULES: DraftRule[] = [
   { id: 'r1', text: '多账号切换后不得残留上一个用户的会话消息或草稿', redline: true },
@@ -25,31 +25,39 @@ const DEFAULT_RULES: DraftRule[] = [
   { id: 'r3', text: '涉及 /pay、/refund、/withdraw 的路径禁止自动化写入', redline: true },
 ]
 
-export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
-  const { activePackSlug, setActiveVersionId } = useLiquidStore()
-  const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [projectName, setProjectName] = useState('新接入业务项目')
-  const [versionCode, setVersionCode] = useState('v1.0.0')
-  const [pcUrl, setPcUrl] = useState('https://staging.example.org')
-  const [h5Url, setH5Url] = useState('https://m-staging.example.org')
-  const [apiUrl, setApiUrl] = useState('https://api-staging.example.org')
-  const [prodUrl, setProdUrl] = useState('https://www.example.org')
-  const [accountSlots, setAccountSlots] = useState('STAGE_USER_A,STAGE_USER_B')
+function slugifyPackName(name: string): string {
+  const ascii = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+  return ascii.length >= 2 ? ascii.slice(0, 48) : `project-${Date.now().toString(36).slice(-6)}`
+}
 
+export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
+  const queryClient = useQueryClient()
+  const { setActivePackSlug, setActiveVersionId } = useLiquidStore()
+  const [step, setStep] = useState<1 | 2 | 3>(1)
+  const [projectName, setProjectName] = useState('')
+  const [packSlugInput, setPackSlugInput] = useState('')
+  const [versionCode, setVersionCode] = useState('v1.0.0')
+  const [pcUrl, setPcUrl] = useState('')
+  const [h5Url, setH5Url] = useState('')
+  const [apiUrl, setApiUrl] = useState('')
+  const [prodUrl, setProdUrl] = useState('')
+  const [accountSlots, setAccountSlots] = useState('STAGE_USER_A,STAGE_USER_B')
   const [discovering, setDiscovering] = useState(false)
   const [useBrowser, setUseBrowser] = useState(true)
   const [openApiUrl, setOpenApiUrl] = useState('')
   const [prdText, setPrdText] = useState('')
   const [discoverRes, setDiscoverRes] = useState<OnboardingDiscoverResult | null>(null)
   const [rules, setRules] = useState<DraftRule[]>(DEFAULT_RULES)
+  const [deniedPaths, setDeniedPaths] = useState<string[]>(['/pay', '/withdraw', '/refund', '/delete'])
   const [preflighting, setPreflighting] = useState(false)
   const [preflightRes, setPreflightRes] = useState<OnboardingPreflightResult | null>(null)
   const [finishing, setFinishing] = useState(false)
 
   const handleDiscover = async () => {
+    if (!pcUrl.trim()) { toast.error('请先在第 1 步填写 Web PC 测试地址'); return }
     setDiscovering(true)
     try {
-      const res = await discoverOnboarding({ target_url: pcUrl, api_url: openApiUrl.trim() || apiUrl, use_browser: useBrowser })
+      const res = await discoverOnboarding({ target_url: pcUrl.trim(), api_url: openApiUrl.trim() || apiUrl.trim(), use_browser: useBrowser })
       setDiscoverRes(res)
       toast.success(`自动勘探完成（${res.discovery_mode || 'static_html'}）：发现 ${res.discovered_routes.length} 个路由与 ${res.discovered_controls.length} 个控件`)
     } catch (err) {
@@ -59,31 +67,38 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
     }
   }
 
+  const handleDocImported = (doc: ImportedDocResult) => {
+    if (doc.suggested_denied_paths?.length) setDeniedPaths((prev) => Array.from(new Set([...prev, ...doc.suggested_denied_paths])))
+    setRules((prev) => {
+      const seen = new Set(prev.map((r) => r.text))
+      return [...prev, ...doc.rules.filter((r) => !seen.has(r.title)).map((r, i) => ({ id: `doc-${Date.now()}-${i}`, text: r.title, redline: Boolean(r.redline || REDLINE_RE.test(r.title)) }))]
+    })
+  }
+
   const advanceToStep3 = () => {
     const importedLines = prdText.split(/[\n;；]+/).map((s) => s.trim()).filter((s) => s.length >= 2)
     if (importedLines.length > 0) {
       setRules((prev) => {
         const seen = new Set(prev.map((r) => r.text))
-        return [...prev, ...importedLines.filter((ln) => !seen.has(ln)).map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: false }))]
+        return [...prev, ...importedLines.filter((ln) => !seen.has(ln)).map((ln, idx) => ({ id: `prd-${Date.now()}-${idx}`, text: ln, redline: REDLINE_RE.test(ln) }))]
       })
     }
     setStep(3)
   }
 
   const handlePreflight = async () => {
+    const urls: Record<string, string> = {}
+    if (pcUrl.trim()) urls.web_url = pcUrl.trim()
+    if (apiUrl.trim()) urls.api_url = apiUrl.trim()
+    if (h5Url.trim()) urls.h5_url = h5Url.trim()
+    if (Object.keys(urls).length === 0) { toast.error('请至少填写一个可探测的目标 URL'); return }
     setPreflighting(true)
     try {
       const slots = accountSlots.split(',').map((s) => s.trim()).filter(Boolean)
-      const res = await runOnboardingPreflight({
-        pack_slug: activePackSlug,
-        environment: 'test',
-        urls: { web_url: pcUrl, ...(apiUrl ? { api_url: apiUrl } : {}), ...(h5Url ? { h5_url: h5Url } : {}) },
-        auth_slots: slots,
-        denied_paths: ['/pay', '/withdraw', '/refund'],
-      })
+      const res = await runOnboardingPreflight({ environment: 'test', urls, auth_slots: slots, denied_paths: deniedPaths })
       setPreflightRes(res)
-      if (res.ok) toast.success('一键体检通过，可进入版本测试工作台')
-      else toast.error('体检存在阻断项，请检查地址与安全红线')
+      if (res.ok) toast.success('一键体检通过，可创建专属配置包并进入工作台')
+      else toast.error('体检存在阻断项，请核对目标地址可达性与安全红线')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '一键体检失败')
     } finally {
@@ -94,19 +109,38 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const handleFinish = async () => {
     setFinishing(true)
     try {
+      const displayName = projectName.trim() || '新接入业务项目'
+      const slug = slugifyPackName(packSlugInput.trim() || displayName)
+      const origins = Array.from(new Set([pcUrl, h5Url, apiUrl, prodUrl].map((u) => { try { return u.trim() ? new URL(u.trim()).origin : '' } catch { return '' } }).filter(Boolean)))
+      const slots = accountSlots.split(',').map((s) => s.trim()).filter(Boolean)
+      await upsertQaPack({
+        slug,
+        display_name: displayName,
+        description: `通过 3 步向导接入（首测版本 ${versionCode.trim() || 'v1.0.0'}）`,
+        platforms: ['web', 'h5', 'api'],
+        environments: {
+          test: { name: 'test', is_production: false, web_url: pcUrl.trim(), api_url: apiUrl.trim() },
+          ...(prodUrl.trim() ? { prod: { name: 'prod', is_production: true, prod_write_mode: 'STRICT_READONLY', web_url: prodUrl.trim() } } : {}),
+        },
+        target_boundary: { allowed_origins: origins, denied_paths: deniedPaths },
+        auth_profiles: slots.map((slot) => ({ name: slot.toLowerCase(), kind: 'http_login', secret_ref: `\${SECRET:${slot}}` })),
+      })
       const validRules = rules.filter((r) => r.text.trim())
       if (validRules.length > 0) {
         await saveOnboardingRules({
-          pack_slug: activePackSlug,
+          pack_slug: slug,
           rules: validRules.map((r) => ({ title: r.text.trim(), detail: r.redline ? '红线规则（接入认知校对）' : '常规业务规则（接入认知校对）', payload: { redline: r.redline } })),
         })
       }
-      const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: `${versionCode.trim()} · ${projectName.trim()}`, pack_slug: activePackSlug })
+      const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: `${versionCode.trim() || 'v1.0.0'} · ${displayName}`, pack_slug: slug })
+      setActivePackSlug(slug)
       setActiveVersionId(created.id)
-      toast.success(`已持久化 ${validRules.length} 条认知规则，版本 ${created.version_code} 就绪`)
+      void queryClient.invalidateQueries({ queryKey: ['liquid-qa-packs'] })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-versions'] })
+      toast.success(`已创建专属配置包 ${slug}，版本 ${created.version_code} 就绪`)
       onComplete()
-    } catch {
-      onComplete()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '完成项目接入失败')
     } finally {
       setFinishing(false)
     }
@@ -117,10 +151,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
       <GlassPanel className="space-y-5 p-6 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <GlassBadge tone="accent">
-              <Sparkles className="size-3.5" aria-hidden="true" />
-              <span>资深测试 3 步无痛接入新项目</span>
-            </GlassBadge>
+            <GlassBadge tone="accent"><Sparkles className="size-3.5" aria-hidden="true" /><span>资深测试 3 步无痛接入新项目</span></GlassBadge>
             <h1 className="text-xl font-bold tracking-tight">接入多端环境、自动勘探或导入资料、体检全绿即开测</h1>
           </div>
           <GlassButton size="sm" onClick={onComplete}>返回工作台</GlassButton>
@@ -143,20 +174,16 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
         {step === 1 && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block space-y-1"><span className="font-medium">项目名称</span><input value={projectName} onChange={(e) => setProjectName(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" /></label>
-              <label className="block space-y-1"><span className="font-medium">首个待测版本</span><input value={versionCode} onChange={(e) => setVersionCode(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" /></label>
-              <label className="block space-y-1"><span className="font-medium">Web PC 测试地址</span><input value={pcUrl} onChange={(e) => setPcUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">H5 / 移动端地址</span><input value={h5Url} onChange={(e) => setH5Url(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">API Base URL</span><input value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">生产地址（默认严格只读锁）</span><input value={prodUrl} onChange={(e) => setProdUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">项目名称</span><input aria-label="项目名称" placeholder="如：会员电商中台" value={projectName} onChange={(e) => setProjectName(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" /></label>
+              <label className="block space-y-1"><span className="font-medium">配置包标识（英文 Slug，可选）</span><input aria-label="配置包标识" placeholder="如：member-portal（留空自动生成）" value={packSlugInput} onChange={(e) => setPackSlugInput(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">首个待测版本</span><input aria-label="首个待测版本" placeholder="如：v17.0.0" value={versionCode} onChange={(e) => setVersionCode(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" /></label>
+              <label className="block space-y-1"><span className="font-medium">Web PC 测试地址</span><input aria-label="Web PC 测试地址" placeholder="https://staging.example.org" value={pcUrl} onChange={(e) => setPcUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">H5 / 移动端地址（可选）</span><input aria-label="H5 移动端地址" placeholder="https://m-staging.example.org" value={h5Url} onChange={(e) => setH5Url(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">API Base URL（可选）</span><input aria-label="API Base URL" placeholder="https://api-staging.example.org" value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">生产地址（默认严格只读锁，可选）</span><input aria-label="生产地址" placeholder="https://www.example.org" value={prodUrl} onChange={(e) => setProdUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
+              <label className="block space-y-1"><span className="font-medium">测试账号凭证槽位（环境变量句柄）</span><input aria-label="测试账号凭证槽位" value={accountSlots} onChange={(e) => setAccountSlots(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
             </div>
-            <label className="block space-y-1">
-              <span className="font-medium">测试账号凭证槽位（逗号分隔环境变量句柄，绝不落明文密码）</span>
-              <input value={accountSlots} onChange={(e) => setAccountSlots(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
-            </label>
-            <div className="flex justify-end">
-              <GlassButton variant="primary" onClick={() => setStep(2)}>下一步：自动勘探 / 导入资料</GlassButton>
-            </div>
+            <div className="flex justify-end"><GlassButton variant="primary" onClick={() => setStep(2)}>下一步：自动勘探 / 导入资料</GlassButton></div>
           </div>
         )}
 
@@ -170,6 +197,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
             onUseBrowserChange={setUseBrowser}
             onOpenApiUrlChange={setOpenApiUrl}
             onPrdTextChange={setPrdText}
+            onDocImported={handleDocImported}
             onDiscover={() => void handleDiscover()}
             onPrev={() => setStep(1)}
             onNext={advanceToStep3}
@@ -177,66 +205,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
         )}
 
         {step === 3 && (
-          <div className="space-y-4">
-            <div className="glass-sub space-y-2 rounded-2xl p-4">
-              <div className="font-bold">AI 认知校对（可随时纠偏或切换红线）</div>
-              {rules.map((r, idx) => (
-                <div key={r.id} className="glass-pill flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
-                  <input
-                    aria-label={`认知规则-${idx + 1}`}
-                    value={r.text}
-                    onChange={(e) => setRules((prev) => prev.map((it) => (it.id === r.id ? { ...it, text: e.target.value } : it)))}
-                    className="min-w-[200px] flex-1 bg-transparent focus:outline-none"
-                  />
-                  <div className="flex items-center gap-1.5">
-                    <GlassButton
-                      size="sm"
-                      onClick={() => setRules((prev) => prev.map((it) => (it.id === r.id ? { ...it, redline: !it.redline } : it)))}
-                    >
-                      {r.redline && <Shield className="size-3" aria-hidden="true" />}
-                      <span>{r.redline ? '红线' : '常规规则'}</span>
-                    </GlassButton>
-                    <GlassButton size="sm" aria-label="删除规则" onClick={() => setRules((prev) => prev.filter((it) => it.id !== r.id))}>
-                      <X className="size-3.5" aria-hidden="true" />
-                    </GlassButton>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="glass-sub space-y-3 rounded-2xl p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="font-bold">接入前四项一键体检（Preflight）</div>
-                  <div className="lg-muted">校验多端可达、账号凭证槽位、安全红线与 LLM 连通性。</div>
-                </div>
-                <GlassButton variant="primary" onClick={() => void handlePreflight()} disabled={preflighting}>
-                  <Search className="size-3.5" aria-hidden="true" />
-                  <span>{preflighting ? '体检中…' : '立即运行一键体检'}</span>
-                </GlassButton>
-              </div>
-              {preflightRes && (
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {preflightRes.checks.map((c) => (
-                    <div key={c.key} className="glass-pill flex items-center justify-between gap-2 rounded-xl px-3 py-2">
-                      <span className="font-semibold">{c.title}</span>
-                      <GlassBadge tone={c.ok ? 'success' : c.severity === 'BLOCKER' ? 'danger' : 'warning'}>
-                        {c.ok ? 'PASS' : c.severity}
-                      </GlassBadge>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between">
-              <GlassButton onClick={() => setStep(2)}>上一步</GlassButton>
-              <GlassButton variant="success" disabled={!preflightRes?.ok || finishing} onClick={() => void handleFinish()}>
-                <Rocket className="size-3.5" aria-hidden="true" />
-                <span>{finishing ? '创建版本中…' : '体检通过 · 进入版本测试工作台'}</span>
-              </GlassButton>
-            </div>
-          </div>
+          <OnboardingStep3Review
+            rules={rules}
+            preflighting={preflighting}
+            preflightRes={preflightRes}
+            finishing={finishing}
+            onUpdateRule={(id, text) => setRules((prev) => prev.map((it) => (it.id === id ? { ...it, text } : it)))}
+            onToggleRedline={(id) => setRules((prev) => prev.map((it) => (it.id === id ? { ...it, redline: !it.redline } : it)))}
+            onRemoveRule={(id) => setRules((prev) => prev.filter((it) => it.id !== id))}
+            onPreflight={() => void handlePreflight()}
+            onPrev={() => setStep(2)}
+            onFinish={() => void handleFinish()}
+          />
         )}
       </GlassPanel>
     </section>

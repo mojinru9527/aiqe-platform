@@ -29,6 +29,7 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: devPort,
+      fs: { strict: false },
       proxy: {
         [API_V1_PROXY_PATTERN]: { target: proxyTarget, changeOrigin: true, ws: true },
         [API_V2_PROXY_PATTERN]: { target: proxyTarget, changeOrigin: true, ws: true },

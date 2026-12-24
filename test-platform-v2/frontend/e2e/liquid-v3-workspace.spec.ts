@@ -104,6 +104,55 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
       }),
     )
 
+    // Register more specific routes AFTER versions** (Playwright matches routes in LIFO order)
+    await page.route('**/api/v1/qa-agent/versions/*/readiness', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            version_id: 'ver-e2e-2',
+            version_code: 'v3.0.0',
+            pack_slug: 'demo-webapp',
+            version_status: 'TESTING',
+            requirements: { total: 2, covered: 2, coverage_rate: 1, ready_count: 1, in_dev_count: 1, blocked_count: 0 },
+            review: { has_revision: true, revision_id: 'rev-1', revision_no: 1, review_status: 'REVIEWED_FROZEN', reviewed_by: 'qa.lead', reviewed_at: null, review_note: '' },
+            execution: { total_active: 2, executed_count: 2, auto_count: 1, manual_count: 1, pass_count: 1, manual_pass_count: 1, fail_count: 0, manual_fail_count: 0, pending_backend_count: 0, blocked_count: 0, not_run_count: 0, stale_count: 0, pass_rate: 1, p0_total: 1, p0_passed: 1, p0_completion_rate: 1, trace_steps_count: 2, rounds_summary: [] },
+            defects: { open_p0: 0, open_p1: 0, open_p2: 0, total_open: 0, fixed_count: 1 },
+            canary: { residue_detected: false },
+            stages: [
+              { key: 'requirements', label: '需求拆解', status: 'DONE' },
+              { key: 'review', label: '评测评审', status: 'DONE' },
+              { key: 'execution', label: '执行取证', status: 'DONE' },
+              { key: 'defects', label: '缺陷收敛', status: 'DONE' },
+              { key: 'signoff', label: '门禁签发', status: 'IN_PROGRESS' },
+            ],
+            blocking_gates: [],
+            can_go: true,
+            can_conditional_go: true,
+            recommended_verdict: 'GO',
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/versions/*/acceptance-report', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            version: { id: 'ver-e2e-2', version_code: 'v3.0.0', title: 'Liquid Glass 验收版', pack_slug: 'demo-webapp', status: 'TESTING', signed_by: null, signed_at: null, sign_note: '', waiver: {}, fed_back_count: 1, created_at: null, updated_at: null },
+            readiness: null,
+            cases_matrix: [],
+            defects: [],
+            knowledge_feedback: [],
+            generated_at: '2026-12-24T00:00:00Z',
+            report_digest: 'a'.repeat(64),
+            markdown: '# 版本验收交付报告：v3.0.0\n- 门禁建议：GO',
+          },
+        },
+      }),
+    )
+
     await page.route('**/api/v1/qa-agent/playbooks**', (route) =>
       route.fulfill({ json: { code: 0, data: { total: 0, items: [] } } }),
     )
@@ -205,6 +254,13 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     await page.goto('/v3/version')
 
     await expect(page.getByText('结构化需求评测集审阅')).toBeVisible()
+    await expect(page.getByText('版本交付证明流水线')).toBeVisible()
+    await expect(page.getByText('门禁建议：GO')).toBeVisible()
+
+    // Open Acceptance Report preview modal
+    await page.getByRole('button', { name: '验收报告预览 / 导出' }).click()
+    await expect(page.getByText('版本验收交付报告：v3.0.0')).toBeVisible()
+    await page.getByRole('button', { name: '关闭' }).click()
 
     // Strict 2-theme toggle: Daylight Glass <-> Midnight Glass
     const themeBtn = page.getByLabel('切换液态玻璃主题')

@@ -48,7 +48,113 @@ const mockImpact = vi.fn().mockResolvedValue({
   recommended_targets: [{ target_ref: 'smoke_core' }],
 })
 
+const mockReviewRevision = vi.fn().mockResolvedValue({
+  revision_id: 'rev-db-1',
+  pack_slug: 'demo-webapp',
+  version_code: 'v2.6.0',
+  revision: 1,
+  title: 'v2.6.0 Rev 1',
+  review_status: 'REVIEWED_FROZEN',
+  reviewed_by: 'qa.lead',
+  selected_playbooks: ['security_baseline'],
+  cases: [
+    {
+      case_id: 'FUNC-REQ-01',
+      dimension: 'functional',
+      priority: 'P0',
+      title: '需求核验：登录消息列表',
+      preconditions: '',
+      steps: [],
+      oracle: { status: 200 },
+      playbook_id: '',
+      requirement_ref: 'REQ-01',
+      status: 'NOT_RUN',
+      diff_status: 'ADDED',
+      previous_oracle: null,
+      blocks_release: true,
+    },
+  ],
+  coverage: { total_points: 1, covered_points: 1, coverage_rate: 1.0, uncovered_point_ids: [] },
+  diff_summary: { ADDED: 1 },
+  revision_proof: 'f'.repeat(64),
+})
+
+const mockExecuteRevision = vi.fn().mockResolvedValue({
+  session_id: 'evalexec-1',
+  trace_count: 1,
+  round_summary: { round_no: 1, total_active: 1, executed_count: 1, passed: 1, failed: 0, pending_backend: 0, blocked: 0, not_run: 0, pass_rate: 1, environment: 'test', mode: 'incremental', target_url: 'https://test.example.org', session_id: 'evalexec-1', executed_at: '2026-12-24T00:00:00Z' },
+  revision: {
+    revision_id: 'rev-db-1',
+    pack_slug: 'demo-webapp',
+    version_code: 'v2.6.0',
+    revision: 1,
+    title: 'v2.6.0 Rev 1',
+    review_status: 'REVIEWED_FROZEN',
+    reviewed_by: 'qa.lead',
+    rounds_summary: [{ round_no: 1, total_active: 1, executed_count: 1, passed: 1, failed: 0, pending_backend: 0, blocked: 0, not_run: 0, pass_rate: 1, environment: 'test', mode: 'incremental', target_url: 'https://test.example.org', session_id: 'evalexec-1', executed_at: '2026-12-24T00:00:00Z' }],
+    selected_playbooks: ['security_baseline'],
+    cases: [
+      {
+        case_id: 'FUNC-REQ-01',
+        dimension: 'functional',
+        priority: 'P0',
+        title: '需求核验：登录消息列表',
+        preconditions: '',
+        steps: [],
+        oracle: { status: 200 },
+        playbook_id: '',
+        requirement_ref: 'REQ-01',
+        status: 'PASS',
+        evidence_source: 'AUTO',
+        evidence_note: 'AI 实跑通过：HTTP 200',
+        diff_status: 'ADDED',
+        previous_oracle: null,
+        blocks_release: true,
+      },
+    ],
+    coverage: { total_points: 1, covered_points: 1, coverage_rate: 1.0, uncovered_point_ids: [] },
+    diff_summary: { ADDED: 1 },
+    revision_proof: 'f'.repeat(64),
+  },
+})
+
 vi.mock('../api', () => ({
+  getVersionReadiness: vi.fn().mockResolvedValue({
+    version_id: 'ver-1',
+    version_code: 'v2.6.0',
+    pack_slug: 'demo-webapp',
+    version_status: 'TESTING',
+    requirements: { total: 1, covered: 1, coverage_rate: 1, ready_count: 1, in_dev_count: 0, blocked_count: 0 },
+    review: { has_revision: true, revision_id: 'rev-db-1', revision_no: 1, review_status: 'REVIEWED_FROZEN', reviewed_by: 'qa.lead', reviewed_at: null, review_note: '' },
+    execution: { total_active: 1, executed_count: 1, auto_count: 1, manual_count: 0, pass_count: 1, manual_pass_count: 0, fail_count: 0, manual_fail_count: 0, pending_backend_count: 0, blocked_count: 0, not_run_count: 0, stale_count: 0, pass_rate: 1, p0_total: 1, p0_passed: 1, p0_completion_rate: 1, trace_steps_count: 1, rounds_summary: [] },
+    defects: { open_p0: 0, open_p1: 0, open_p2: 0, total_open: 0, fixed_count: 0 },
+    canary: { residue_detected: false },
+    stages: [
+      { key: 'requirements', label: '需求拆解', status: 'DONE' },
+      { key: 'review', label: '评测评审', status: 'DONE' },
+      { key: 'execution', label: '执行取证', status: 'DONE' },
+      { key: 'defects', label: '缺陷收敛', status: 'DONE' },
+      { key: 'signoff', label: '门禁签发', status: 'IN_PROGRESS' },
+    ],
+    blocking_gates: [],
+    can_go: true,
+    can_conditional_go: true,
+    recommended_verdict: 'GO',
+  }),
+  getVersionAcceptanceReport: vi.fn().mockResolvedValue({
+    version: { id: 'ver-1', version_code: 'v2.6.0', title: '核心隔离与限流', pack_slug: 'demo-webapp', status: 'TESTING', signed_by: null, signed_at: null, sign_note: '', waiver: {}, fed_back_count: 0, created_at: null, updated_at: null },
+    readiness: null,
+    cases_matrix: [],
+    defects: [],
+    knowledge_feedback: [],
+    generated_at: '2026-12-24T00:00:00Z',
+    report_digest: 'a'.repeat(64),
+    markdown: '# 版本验收交付报告：v2.6.0',
+  }),
+  reviewEvalRevision: (...args: unknown[]) => mockReviewRevision(...args),
+  executeEvalRevision: (...args: unknown[]) => mockExecuteRevision(...args),
+  manualVerifyEvalCase: vi.fn(),
+  runStandaloneSandboxProbe: vi.fn().mockResolvedValue({ run_id: 'probe-2', session_id: 'probe-2', outcome: 'PASS', duration_ms: 20, stdout: 'ok', stderr: '', blocked_reason: '', trace_steps: [] }),
   listReleaseVersions: vi.fn().mockResolvedValue({
     total: 1,
     items: [
@@ -266,13 +372,20 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
     fireEvent.change(screen.getByLabelText('生产双档模式切换'), { target: { value: 'CONTROLLED_CANARY' } })
     await waitFor(() => expect(mockUpdateEnv).toHaveBeenCalledWith(2, { prod_write_mode: 'CONTROLLED_CANARY' }))
 
-    // Impact analysis + Generate Rev 1 -> inline edit case -> compute Rev 2 diff
+    // Impact analysis + Generate Rev 1 -> Freeze Review -> Execute -> inline edit case -> compute Rev 2 diff
+    fireEvent.change(screen.getByLabelText('需求条目'), { target: { value: '1. 登录消息列表加载成功' } })
     fireEvent.click(screen.getByText('变更影响分析'))
     await waitFor(() => expect(mockImpact).toHaveBeenCalledTimes(1))
     expect(screen.getByText(/受影响目标 1 项/)).toBeTruthy()
 
     fireEvent.click(screen.getByText('生成结构化评测集'))
     await waitFor(() => expect(screen.getByText('Rev 1')).toBeTruthy())
+    fireEvent.click(screen.getByText('评审通过并冻结基线'))
+    await waitFor(() => expect(mockReviewRevision).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByText('按评测集一键执行'))
+    await waitFor(() => expect(mockExecuteRevision).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('AI 实跑')).toBeTruthy()
+
     fireEvent.click(screen.getByLabelText('编辑用例-FUNC-REQ-01'))
     fireEvent.change(screen.getByLabelText('编辑预期-FUNC-REQ-01'), { target: { value: '返回 200 且带 ETag' } })
     fireEvent.click(screen.getByText('持久化保存'))

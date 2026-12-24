@@ -35,6 +35,9 @@ export type {
   SandboxProbeResultData,
 } from './types'
 
+export * from './apiProof'
+export type * from './typesProof'
+
 export const discoverOnboarding = (body: {
   target_url: string
   api_url?: string
@@ -141,6 +144,7 @@ export const listAdversarialPlaybooks = (instruction = '') =>
 export const generateEvalRevision = (body: {
   pack_slug: string
   version_code: string
+  version_id?: string
   requirements: string | Array<Record<string, unknown>>
   changed_files?: string[]
   selected_playbooks?: string[]
