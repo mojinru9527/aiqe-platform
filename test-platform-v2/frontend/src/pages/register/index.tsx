@@ -96,6 +96,7 @@ export default function RegisterPage() {
   return (
     <LiquidAuthShell
       title="注册 AIQE 测试平台"
+      maxWidthClass="max-w-[420px]"
       subtitle={needsPlatformInvite ? '当前环境需要平台邀请码' : '无需邀请码即可创建账号'}
       footer={
         <p className="lg-muted">

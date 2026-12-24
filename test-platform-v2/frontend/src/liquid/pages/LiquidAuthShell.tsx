@@ -15,7 +15,7 @@ interface Props {
 export function LiquidAuthShell({
   title,
   subtitle,
-  maxWidthClass = 'max-w-md',
+  maxWidthClass = 'max-w-[380px]',
   children,
   footer,
 }: Props) {
@@ -28,9 +28,9 @@ export function LiquidAuthShell({
   return (
     <div
       id="liquid-app"
-      className={`${theme === 'midnight' ? 'glass-dark' : 'glass-light'} flex min-h-screen flex-col`}
+      className={`${theme === 'midnight' ? 'glass-dark' : 'glass-light'} flex min-h-[100dvh] flex-col bg-background px-4`}
     >
-      <header className="px-4 pt-4">
+      <header className="pt-4">
         <div className="glass-panel mx-auto flex max-w-5xl items-center justify-between gap-3 rounded-2xl px-4 py-2.5">
           <Link to="/" className="flex items-center gap-2.5">
             <div className="glass-btn-primary flex size-8 items-center justify-center rounded-xl text-xs font-bold">
@@ -54,8 +54,8 @@ export function LiquidAuthShell({
         </div>
       </header>
 
-      <main className="flex flex-1 items-center justify-center px-4 py-8">
-        <GlassPanel className={`w-full ${maxWidthClass} space-y-5 p-6 sm:p-7`}>
+      <main className="flex flex-1 items-center justify-center py-8">
+        <GlassPanel data-slot="card" className={`w-full ${maxWidthClass} space-y-5 p-6 sm:p-7`}>
           <div className="space-y-1 text-center">
             <h1 className="text-xl font-bold tracking-tight">{title}</h1>
             {subtitle && <p className="lg-muted text-xs">{subtitle}</p>}
