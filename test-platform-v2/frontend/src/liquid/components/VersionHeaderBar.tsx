@@ -43,7 +43,7 @@ export function VersionHeaderBar({
   const currentEnv = environments.find((e) => e.name === activeEnvName || e.env_type === activeEnvName)
   const isProd = Boolean(currentEnv?.is_production || currentEnv?.env_type === 'prod' || activeEnvName === 'prod')
   const modeKey = `${activePackSlug}:${currentEnv?.id ?? 'prod'}`
-  const prodMode: ProdWriteMode = currentEnv?.prod_write_mode || prodWriteModes[modeKey] || 'STRICT_READONLY'
+  const prodMode: ProdWriteMode = prodWriteModes[modeKey] || currentEnv?.prod_write_mode || 'STRICT_READONLY'
   const statusInfo = STATUS_META[activeVersion?.status || 'TESTING'] || STATUS_META.TESTING
 
   const handleProdModeChange = async (mode: ProdWriteMode) => {

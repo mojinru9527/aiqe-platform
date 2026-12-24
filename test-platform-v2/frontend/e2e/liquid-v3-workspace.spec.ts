@@ -3,19 +3,31 @@ import { expect, test } from '@playwright/test'
 /**
  * Apple Liquid Glass v3 Workspace End-to-End Regression Spec
  *
- * Covers the complete 4-destination Senior QA workbench:
+ * Verifies the complete production bundle end-to-end:
  * 1. Strict 2-theme toggle (daylight-glass <-> midnight-glass)
- * 2. 3-step onboarding wizard (site discovery + cognitive review + preflight gate)
- * 3. Version Testing Workspace (prod dual-mode banner, Rev1->Rev2 diff, inline edit,
- *    whitebox trace filmstrip, root-cause drilldown, signoff, dynamic knowledge flywheel)
- * 4. Knowledge, Automations (persisted smoke + alert webhook), and Releases Archive
+ * 2. Version Testing Workspace (prod dual-mode switch + persistence banner)
+ * 3. All 4 TopDock destinations (版本测试 / 项目知识库 / 自动化用例 / 版本档案)
+ * 4. Cross-version 3-column defect ledger (VERIFIED_FIXED / STILL_REPRODUCIBLE / NEW_DEFECT)
+ * 5. Legacy deleted routes cleanly redirect to /v3/* without 404
  */
 
 test.describe('Liquid Glass v3 Senior QA Workspace', () => {
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(() => {
-      localStorage.setItem('aiqe-token', 'e2e-mock-token')
-      localStorage.setItem('aiqe-project-id', '1')
+      localStorage.setItem(
+        'aiqe-auth',
+        JSON.stringify({
+          state: {
+            user: { id: 1, username: 'qa.lead', nickname: 'Senior QA', email: 'qa@example.com' },
+            projects: [{ id: 1, code: 'DEMO', name: 'Demo Project' }],
+            permissions: ['*'],
+            currentProjectId: 1,
+            mustChangePassword: false,
+            projectThemeMap: {},
+          },
+          version: 0,
+        }),
+      )
     })
 
     await page.route('**/api/v1/auth/me', (route) =>
@@ -41,13 +53,15 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
       }),
     )
 
+    let prodWriteMode = 'STRICT_READONLY'
     await page.route('**/api/v1/environments**', (route) => {
       if (route.request().method() === 'PUT') {
         const body = route.request().postDataJSON() as Record<string, unknown>
+        if (typeof body.prod_write_mode === 'string') prodWriteMode = body.prod_write_mode
         return route.fulfill({
           json: {
             code: 0,
-            data: { id: 2, name: 'Prod 生产环境', env_type: 'prod', is_production: true, ...body },
+            data: { id: 2, name: 'Prod 生产环境', env_type: 'prod', is_production: true, prod_write_mode: prodWriteMode },
           },
         })
       }
@@ -56,7 +70,7 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
           code: 0,
           data: [
             { id: 1, name: 'Test 测试环境', env_type: 'test', base_url: 'https://test.example.org', is_production: false, prod_write_mode: 'STRICT_READONLY' },
-            { id: 2, name: 'Prod 生产环境', env_type: 'prod', base_url: 'https://www.example.org', is_production: true, prod_write_mode: 'STRICT_READONLY' },
+            { id: 2, name: 'Prod 生产环境', env_type: 'prod', base_url: 'https://www.example.org', is_production: true, prod_write_mode: prodWriteMode },
           ],
         },
       })
@@ -70,7 +84,7 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
             total: 1,
             items: [
               {
-                id: 'ver-e2e-1',
+                id: 'ver-e2e-2',
                 project_id: 1,
                 version_code: 'v3.0.0',
                 title: 'Liquid Glass 验收版',
@@ -132,7 +146,19 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     )
 
     await page.route('**/api/v1/qa-agent/defect-ledger**', (route) =>
-      route.fulfill({ json: { code: 0, data: { total: 0, items: [] } } }),
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            total: 3,
+            items: [
+              { fingerprint: 'fp-1111', severity: 'P0', status: 'VERIFIED_FIXED', title: '越权已修复', root_cause: '', fix_suggestion: '', first_version_id: 'ver-e2e-1', last_version_id: 'ver-e2e-2' },
+              { fingerprint: 'fp-2222', severity: 'P1', status: 'OPEN', title: '历史遗留缺 ETag', root_cause: '缺乐观锁', fix_suggestion: '增加 If-Match', first_version_id: 'ver-e2e-1', last_version_id: 'ver-e2e-2' },
+              { fingerprint: 'fp-3333', severity: 'P0', status: 'OPEN', title: '本轮新发窄屏溢出', root_cause: '宽度溢出', fix_suggestion: '增加截断', first_version_id: 'ver-e2e-2', last_version_id: 'ver-e2e-2' },
+            ],
+          },
+        },
+      }),
     )
 
     await page.route('**/api/v1/qa-agent/packs/demo-webapp/automation-prefs', (route) =>
@@ -173,7 +199,9 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     )
   })
 
-  test('toggles 2-theme Liquid Glass, navigates all 4 destinations, and switches prod dual-mode', async ({ page }) => {
+  test('toggles 2-theme Liquid Glass, navigates all 4 destinations, switches prod dual-mode, and redirects legacy routes', async ({
+    page,
+  }) => {
     await page.goto('/v3/version')
 
     await expect(page.getByText('结构化需求评测集审阅')).toBeVisible()
@@ -183,8 +211,10 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     await expect(themeBtn).toBeVisible()
     await themeBtn.click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'midnight-glass')
+    await expect(page.locator('#liquid-app')).toHaveClass(/glass-dark/)
     await themeBtn.click()
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'daylight-glass')
+    await expect(page.locator('#liquid-app')).toHaveClass(/glass-light/)
 
     // Switch to Prod environment & verify dual-mode banner
     await page.getByLabel('切换目标环境').selectOption('prod')
@@ -193,13 +223,24 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     await expect(page.getByText(/生产受控金丝雀写模式/)).toBeVisible()
 
     // Navigate through all 3 memory/archive destinations via TopDock
-    await page.getByRole('link', { name: '知识库' }).click()
+    await page.getByRole('button', { name: '项目知识库' }).click()
     await expect(page.getByText('项目知识库（业务规则 · 勘探索引 · 元素自愈审批）')).toBeVisible()
 
-    await page.getByRole('link', { name: '自动化用例库' }).click()
+    await page.getByRole('button', { name: '自动化用例' }).click()
     await expect(page.getByText('自动化用例库（自然语言生成 · 断言微调 · 单步试跑 · 定时巡检）')).toBeVisible()
 
-    await page.getByRole('link', { name: '版本档案' }).click()
-    await expect(page.getByText('版本档案与跨版本缺陷台账')).toBeVisible()
+    await page.getByRole('button', { name: '版本档案' }).click()
+    await expect(page.getByText('版本验收档案 & 跨版本缺陷质量账本')).toBeVisible()
+    await expect(page.getByText('越权已修复')).toBeVisible()
+    await expect(page.getByText('历史遗留缺 ETag')).toBeVisible()
+    await expect(page.getByText('本轮新发窄屏溢出')).toBeVisible()
+
+    // Verify deleted legacy routes cleanly redirect to /v3/*
+    await page.goto('/schedule')
+    await expect(page).toHaveURL(/\/v3\/automations$/)
+    await page.goto('/defect')
+    await expect(page).toHaveURL(/\/v3\/releases$/)
+    await page.goto('/environment')
+    await expect(page).toHaveURL(/\/v3\/version$/)
   })
 })

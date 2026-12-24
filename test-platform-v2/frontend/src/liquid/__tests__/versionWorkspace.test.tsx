@@ -42,6 +42,11 @@ const mockUpdateRevision = vi.fn().mockImplementation((_id: string, body: { case
   }),
 )
 const mockCancelSession = vi.fn().mockResolvedValue({ session_id: 'orch-persisted-1', state: 'CANCELLED' })
+const mockImpact = vi.fn().mockResolvedValue({
+  pack_slug: 'demo-webapp',
+  overall_risk: 'L1',
+  recommended_targets: [{ target_ref: 'smoke_core' }],
+})
 
 vi.mock('../api', () => ({
   listReleaseVersions: vi.fn().mockResolvedValue({
@@ -76,6 +81,7 @@ vi.mock('../api', () => ({
     plan_digest: 'a'.repeat(64),
   }),
   executeOrchestrateSession: vi.fn().mockResolvedValue({ session_id: 'orch-persisted-1', state: 'REPORT' }),
+  analyzeChangeImpact: (...args: unknown[]) => mockImpact(...args),
   cancelOrchestrateSession: (...args: unknown[]) => mockCancelSession(...args),
   runSandboxProbe: vi.fn().mockResolvedValue({
     run_id: 'probe-1',
@@ -260,7 +266,11 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
     fireEvent.change(screen.getByLabelText('生产双档模式切换'), { target: { value: 'CONTROLLED_CANARY' } })
     await waitFor(() => expect(mockUpdateEnv).toHaveBeenCalledWith(2, { prod_write_mode: 'CONTROLLED_CANARY' }))
 
-    // Generate Rev 1 -> inline edit case -> compute Rev 2 diff
+    // Impact analysis + Generate Rev 1 -> inline edit case -> compute Rev 2 diff
+    fireEvent.click(screen.getByText('变更影响分析'))
+    await waitFor(() => expect(mockImpact).toHaveBeenCalledTimes(1))
+    expect(screen.getByText(/受影响目标 1 项/)).toBeTruthy()
+
     fireEvent.click(screen.getByText('生成结构化评测集'))
     await waitFor(() => expect(screen.getByText('Rev 1')).toBeTruthy())
     fireEvent.click(screen.getByLabelText('编辑用例-FUNC-REQ-01'))
@@ -280,6 +290,9 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
     fireEvent.click(screen.getByText(/#1 SG-01/))
     fireEvent.click(screen.getByText('根因下钻'))
     await waitFor(() => expect(screen.getByText('MISSING_OPTIMISTIC_LOCK')).toBeTruthy())
+
+    fireEvent.click(screen.getByText('开启实时轮询'))
+    expect(screen.getByText('暂停实时轮询')).toBeTruthy()
 
     fireEvent.click(screen.getByText('终止执行'))
     await waitFor(() => expect(mockCancelSession).toHaveBeenCalledTimes(1))
