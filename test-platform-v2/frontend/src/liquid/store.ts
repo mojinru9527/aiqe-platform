@@ -5,7 +5,16 @@ export type SettingsTab = 'envs' | 'llm' | 'accounts' | 'safety'
 export type ProdWriteMode = 'STRICT_READONLY' | 'CONTROLLED_CANARY'
 
 const STORAGE_THEME_KEY = 'aiqe-liquid-theme'
+const STORAGE_PACK_KEY = 'aiqe-liquid-pack-slug'
 const STORAGE_PROD_MODE_KEY = 'aiqe-prod-write-modes'
+
+function readStoredPackSlug(): string {
+  try {
+    return localStorage.getItem(STORAGE_PACK_KEY) || 'demo-webapp'
+  } catch {
+    return 'demo-webapp'
+  }
+}
 
 function readStoredTheme(): LiquidTheme {
   try {
@@ -50,7 +59,7 @@ interface LiquidState {
 
 export const useLiquidStore = create<LiquidState>((set) => ({
   theme: readStoredTheme(),
-  activePackSlug: 'demo-webapp',
+  activePackSlug: readStoredPackSlug(),
   activeEnvName: 'test',
   activeVersionId: '',
   settingsOpen: false,
@@ -75,7 +84,14 @@ export const useLiquidStore = create<LiquidState>((set) => ({
       }
       return { theme: next }
     }),
-  setActivePackSlug: (slug) => set({ activePackSlug: slug }),
+  setActivePackSlug: (slug) => {
+    try {
+      localStorage.setItem(STORAGE_PACK_KEY, slug)
+    } catch {
+      /* noop */
+    }
+    set({ activePackSlug: slug })
+  },
   setActiveEnvName: (env) => set({ activeEnvName: env }),
   setActiveVersionId: (versionId) => set({ activeVersionId: versionId }),
   openSettings: (tab = 'envs') => set({ settingsOpen: true, settingsTab: tab }),

@@ -81,6 +81,8 @@ def _load_session(project_id: int, session_id: str, *, db: Session | None = None
     if session is None and db is not None:
         persisted = governance_store.load_persisted_session(db, project_id=project_id, session_id=session_id)
         if persisted is not None:
+            if persisted.get("state") not in ("UNDERSTAND", "CLARIFY", "PLAN_FROZEN", "EXECUTE", "REPORT", "CANCELLED"):
+                persisted = {**persisted, "state": "REPORT"}
             session = OrchestrationSession.model_validate(persisted)
             with _STORE_LOCK:
                 _SESSIONS[(int(project_id), session_id)] = session
@@ -448,9 +450,22 @@ def run_standalone_sandbox_probe(
                 "pack_slug": pack_slug,
                 "environment": environment,
                 "instruction": "Code-Act 沙盒只读探针",
-                "state": "COMPLETED" if result.outcome == "PASS" else "FAILED",
+                "state": "REPORT",
                 "plan_digest": result.result_proof,
-                "report": {"sandbox_probe": result.model_dump(mode="json")},
+                "report": {
+                    "session_id": probe_session_id,
+                    "pack_slug": pack_slug,
+                    "environment": environment,
+                    "summary": {
+                        "total_sub_goals": 1,
+                        "passed": 1 if result.outcome == "PASS" else 0,
+                        "failed": 0 if result.outcome == "PASS" else 1,
+                        "blocked": 1 if result.outcome == "BLOCKED" else 0,
+                    },
+                    "sub_goal_results": [],
+                    "findings": [],
+                    "sandbox_probe": result.model_dump(mode="json"),
+                },
             },
             version_id=version_id,
             mode="sandbox_probe",

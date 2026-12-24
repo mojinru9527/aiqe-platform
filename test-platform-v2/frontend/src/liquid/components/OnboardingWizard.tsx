@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Check, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
+import { createEnvironment } from '@/api/environment'
 import {
   createReleaseVersion,
   discoverOnboarding,
@@ -133,6 +134,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
         })
       }
       const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: `${versionCode.trim() || 'v1.0.0'} · ${displayName}`, pack_slug: slug })
+      if (pcUrl.trim()) {
+        await createEnvironment({ name: `${displayName} Test`, env_type: 'test', base_url: pcUrl.trim(), description: '3 步向导自动创建' }).catch(() => undefined)
+        void queryClient.invalidateQueries({ queryKey: ['liquid-environments'] })
+      }
       setActivePackSlug(slug)
       setActiveVersionId(created.id)
       void queryClient.invalidateQueries({ queryKey: ['liquid-qa-packs'] })
