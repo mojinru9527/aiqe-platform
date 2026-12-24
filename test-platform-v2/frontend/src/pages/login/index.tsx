@@ -14,7 +14,7 @@ export default function LoginPage() {
 
   return (
     <LiquidAuthShell
-      title="登录 AIQE 资深测试平台"
+      title="AIQE 测试平台"
       subtitle="使用账号进入 Apple Liquid Glass v3 版本测试工作台"
       footer={
         <div className="flex flex-col items-center gap-1.5">

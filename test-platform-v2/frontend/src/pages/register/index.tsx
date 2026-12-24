@@ -95,7 +95,7 @@ export default function RegisterPage() {
 
   return (
     <LiquidAuthShell
-      title="注册 AIQE 资深测试平台"
+      title="注册 AIQE 测试平台"
       subtitle={needsPlatformInvite ? '当前环境需要平台邀请码' : '免费创建账号，立即接入您的业务项目'}
       footer={
         <p className="lg-muted">
