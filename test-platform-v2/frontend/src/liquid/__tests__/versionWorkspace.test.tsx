@@ -82,7 +82,7 @@ const mockReviewRevision = vi.fn().mockResolvedValue({
 const mockExecuteRevision = vi.fn().mockResolvedValue({
   session_id: 'evalexec-1',
   trace_count: 1,
-  round_summary: { round_no: 1, total_active: 1, executed_count: 1, passed: 1, failed: 0, pending_backend: 0, blocked: 0, not_run: 0, pass_rate: 1, environment: 'test', mode: 'incremental', target_url: 'https://test.example.org', session_id: 'evalexec-1', executed_at: '2026-12-24T00:00:00Z' },
+  round_summary: { round_no: 1, total_active: 1, executed_count: 1, reused_pass_count: 0, passed: 1, failed: 0, needs_verify: 0, pending_backend: 0, blocked: 0, not_run: 0, pass_rate: 1, environment: 'test', mode: 'incremental', target_url: 'https://test.example.org', session_id: 'evalexec-1', executed_at: '2026-12-24T00:00:00Z' },
   revision: {
     revision_id: 'rev-db-1',
     pack_slug: 'demo-webapp',
@@ -91,7 +91,7 @@ const mockExecuteRevision = vi.fn().mockResolvedValue({
     title: 'v2.6.0 Rev 1',
     review_status: 'REVIEWED_FROZEN',
     reviewed_by: 'qa.lead',
-    rounds_summary: [{ round_no: 1, total_active: 1, executed_count: 1, passed: 1, failed: 0, pending_backend: 0, blocked: 0, not_run: 0, pass_rate: 1, environment: 'test', mode: 'incremental', target_url: 'https://test.example.org', session_id: 'evalexec-1', executed_at: '2026-12-24T00:00:00Z' }],
+    rounds_summary: [{ round_no: 1, total_active: 1, executed_count: 1, reused_pass_count: 0, passed: 1, failed: 0, needs_verify: 0, pending_backend: 0, blocked: 0, not_run: 0, pass_rate: 1, environment: 'test', mode: 'incremental', target_url: 'https://test.example.org', session_id: 'evalexec-1', executed_at: '2026-12-24T00:00:00Z' }],
     selected_playbooks: ['security_baseline'],
     cases: [
       {
@@ -126,7 +126,7 @@ vi.mock('../api', () => ({
     version_status: 'TESTING',
     requirements: { total: 1, covered: 1, coverage_rate: 1, ready_count: 1, in_dev_count: 0, blocked_count: 0 },
     review: { has_revision: true, revision_id: 'rev-db-1', revision_no: 1, review_status: 'REVIEWED_FROZEN', reviewed_by: 'qa.lead', reviewed_at: null, review_note: '' },
-    execution: { total_active: 1, executed_count: 1, auto_count: 1, manual_count: 0, pass_count: 1, manual_pass_count: 0, fail_count: 0, manual_fail_count: 0, pending_backend_count: 0, blocked_count: 0, not_run_count: 0, stale_count: 0, pass_rate: 1, p0_total: 1, p0_passed: 1, p0_completion_rate: 1, trace_steps_count: 1, rounds_summary: [] },
+    execution: { total_active: 1, executed_count: 1, auto_count: 1, manual_count: 0, pass_count: 1, manual_pass_count: 0, fail_count: 0, manual_fail_count: 0, needs_verify_count: 0, pending_backend_count: 0, blocked_count: 0, not_run_count: 0, stale_count: 0, pass_rate: 1, p0_total: 1, p0_passed: 1, p0_completion_rate: 1, trace_steps_count: 1, rounds_summary: [] },
     defects: { open_p0: 0, open_p1: 0, open_p2: 0, total_open: 0, fixed_count: 0 },
     canary: { residue_detected: false },
     stages: [
@@ -382,7 +382,7 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
     await waitFor(() => expect(screen.getByText('Rev 1')).toBeTruthy())
     fireEvent.click(screen.getByText('评审通过并冻结基线'))
     await waitFor(() => expect(mockReviewRevision).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByText('按评测集一键执行'))
+    fireEvent.click(screen.getByText(/增量执行（实跑/))
     await waitFor(() => expect(mockExecuteRevision).toHaveBeenCalledTimes(1))
     expect(screen.getByText('AI 实跑')).toBeTruthy()
 

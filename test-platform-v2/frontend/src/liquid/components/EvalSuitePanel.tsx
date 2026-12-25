@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
@@ -40,6 +40,14 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   const [savingCase, setSavingCase] = useState(false)
   const [scopeSummary, setScopeSummary] = useState<Record<string, unknown> | null>(null)
   const [impactSummary, setImpactSummary] = useState<string>('')
+
+  // Hydrate business requirement points into the editor when loading a persisted revision (e.g. after F5)
+  useEffect(() => {
+    const pts = revision?.requirement_points || []
+    if (pts.length > 0) {
+      setReqText(pts.map((p, idx) => `${idx + 1}. ${p.text}`).join('\n'))
+    }
+  }, [revision?.revision_id, revision?.revision])
 
   const { data: playbooksRes } = useQuery({
     queryKey: ['liquid-playbooks', activePackSlug],
@@ -102,19 +110,23 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
     } finally { setLoading(false) }
   }
 
-  const handleExecuteSuite = async () => {
+  const handleExecuteSuite = async (singleCaseId?: string) => {
     if (!revision?.revision_id) return
     setExecuting(true)
     try {
       const res = await executeEvalRevision(revision.revision_id, {
         mode: execMode,
+        ...(singleCaseId ? { case_ids: [singleCaseId] } : {}),
         environment: activeEnvName || 'test',
         version_id: versionId || undefined,
       })
       onRevisionChange(res.revision)
       onExecuted?.(res.session_id)
       const r = res.round_summary
-      toast.success(`第 ${r.round_no} 轮执行完成：通过 ${r.passed} · 失败 ${r.failed} · 待联调 ${r.pending_backend}`)
+      const reuseNote = (r.reused_pass_count ?? 0) > 0 ? `（复用上次通过 ${r.reused_pass_count} 条）` : ''
+      toast.success(
+        `第 ${r.round_no} 轮完成：实跑 ${r.executed_count} 条${reuseNote} · 通过 ${r.passed} · 待实测 ${r.needs_verify ?? 0} · 待联调 ${r.pending_backend} · 失败 ${r.failed}`,
+      )
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '执行评测集失败')
     } finally { setExecuting(false) }
@@ -223,10 +235,10 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
 
       {revision && (
         <div className="space-y-2.5">
-          <EvalSuiteReviewBar revision={revision} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
+          <EvalSuiteReviewBar revision={revision} execMode={execMode} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (
-              <EvalCaseRowItem key={item.case_id} item={item} canEdit={true} saving={savingCase} onSaveCase={handleSaveCase} onManualVerify={handleManualVerify} />
+              <EvalCaseRowItem key={item.case_id} item={item} canEdit={true} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} />
             ))}
           </div>
         </div>

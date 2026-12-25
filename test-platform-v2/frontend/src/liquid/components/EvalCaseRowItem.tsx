@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Check, ChevronDown, ChevronUp, Pencil, UserCheck, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Pencil, RotateCw, UserCheck, X } from 'lucide-react'
 import type { EvalCaseRow } from '../api'
 import { GlassBadge, GlassButton } from '../primitives'
 
@@ -15,6 +15,7 @@ const STATUS_TONE: Record<string, 'success' | 'danger' | 'warning' | 'neutral'> 
   MANUAL_PASS: 'success',
   FAIL: 'danger',
   MANUAL_FAIL: 'danger',
+  NEEDS_VERIFY: 'warning',
   PENDING_BACKEND: 'warning',
   STALE_NEED_RETEST: 'warning',
   BLOCKED: 'warning',
@@ -25,6 +26,7 @@ interface Props {
   canEdit: boolean
   saving: boolean
   onSaveCase: (updated: EvalCaseRow) => Promise<void>
+  onRerunCase?: (caseId: string) => Promise<void>
   onManualVerify?: (
     caseId: string,
     status: 'MANUAL_PASS' | 'MANUAL_FAIL' | 'PENDING_BACKEND',
@@ -32,7 +34,7 @@ interface Props {
   ) => Promise<void>
 }
 
-export function EvalCaseRowItem({ item, canEdit, saving, onSaveCase, onManualVerify }: Props) {
+export function EvalCaseRowItem({ item, canEdit, saving, onSaveCase, onRerunCase, onManualVerify }: Props) {
   const [editing, setEditing] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -73,9 +75,17 @@ export function EvalCaseRowItem({ item, canEdit, saving, onSaveCase, onManualVer
         <div className="flex flex-wrap items-center gap-1.5">
           <GlassBadge tone={item.priority === 'P0' ? 'danger' : 'neutral'}>{item.priority}</GlassBadge>
           <GlassBadge tone={DIFF_TONE[item.diff_status] || 'neutral'}>{item.diff_status}</GlassBadge>
-          <GlassBadge tone={STATUS_TONE[item.status] || 'neutral'}>{item.status}</GlassBadge>
+          <GlassBadge tone={STATUS_TONE[item.status] || 'neutral'}>
+            {item.status === 'NEEDS_VERIFY' ? 'NEEDS_VERIFY · 待实测' : item.status}
+          </GlassBadge>
           {item.evidence_source === 'AUTO' && <GlassBadge tone="accent">AI 实跑</GlassBadge>}
           {item.evidence_source === 'MANUAL' && <GlassBadge tone="warning">人工复核</GlassBadge>}
+          {onRerunCase && item.diff_status !== 'DEPRECATED' && (
+            <GlassButton size="sm" disabled={saving} aria-label={`重跑用例-${item.case_id}`} onClick={() => void onRerunCase(item.case_id)}>
+              <RotateCw className="size-3" aria-hidden="true" />
+              <span>重跑</span>
+            </GlassButton>
+          )}
           {onManualVerify && item.diff_status !== 'DEPRECATED' && (
             <GlassButton size="sm" aria-label={`人工复核-${item.case_id}`} onClick={() => { setVerifying((v) => !v); setEditing(false) }}>
               <UserCheck className="size-3" aria-hidden="true" />

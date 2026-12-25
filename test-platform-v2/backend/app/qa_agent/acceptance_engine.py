@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import urljoin
 
 import httpx
 import yaml
@@ -40,7 +41,7 @@ from app.models.qa_governance import (
     QaRunTrace,
 )
 from app.qa_agent import governance_store
-from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep
+from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep, SandboxHttpGuard
 from app.qa_agent.eval_revision import (
     EvalSuiteRevision,
     parse_requirement_points,
@@ -313,9 +314,11 @@ def execute_eval_revision(
 
     if case_ids:
         selected_ids = set(case_ids)
+        reused_pass_count = 0
     else:
         scope = select_execution_scope(rev, mode=mode)
         selected_ids = set(scope["selected_case_ids"])
+        reused_pass_count = int(scope.get("reused_pass_count") or 0)
 
     resolved_url = _resolve_target_url(
         db,
@@ -325,7 +328,16 @@ def execute_eval_revision(
         explicit_url=target_url,
     )
 
-    # Single safe read-only probe of the target environment to gather real HTTP telemetry
+    from app.qa_agent import service as qa_service
+
+    pack_obj = qa_service.resolve_pack_for_project(db, project_id, rev.pack_slug)
+    denied_paths = list(PERMANENT_DENIED_PATHS)
+    if pack_obj and pack_obj.target_boundary.denied_paths:
+        denied_paths = sorted(set([*denied_paths, *pack_obj.target_boundary.denied_paths]))
+    allowed_origins = [normalize_origin(resolved_url)] if resolved_url and normalize_origin(resolved_url) else []
+    guard = SandboxHttpGuard(allowed_origins=allowed_origins, denied_paths=denied_paths)
+
+    # Safe read-only baseline probe of target environment
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
     probe_ok = False
     probe_status = 0
@@ -368,30 +380,24 @@ def execute_eval_revision(
         executed_count += 1
         req_pt = req_by_id.get(case.requirement_ref)
         in_dev = (req_pt is not None and req_pt.dev_status == "IN_DEVELOPMENT") or bool(_IN_DEV_RE.search(case.title))
+        oracle = case.oracle if isinstance(case.oracle, dict) else {}
+        verifiability = str(oracle.get("verifiability") or "")
+        target_paths = [str(p) for p in (oracle.get("target_paths") or []) if isinstance(p, str)]
         new_rc: dict[str, Any] | None = None
+        case_latency = probe_latency_ms
+        case_status_code = probe_status
 
-        if in_dev and case.dimension == "functional":
-            new_status = "PENDING_BACKEND"
-            obs_text = (
-                f"关联需求处于开发中（IN_DEVELOPMENT），基线环境探测 HTTP {probe_status or 'N/A'}（{probe_latency_ms}ms），"
-                "已标记为待联调（PENDING_BACKEND），避免误报为测试失败"
-            )
-            trace_status: Literal["PASS", "FAIL", "BLOCKED", "SKIPPED"] = "SKIPPED"
-        elif not probe_ok:
-            new_status = "FAIL"
-            reason = probe_error or f"目标环境 {resolved_url} 返回 HTTP {probe_status}"
+        def _record_failure(reason_msg: str, http_st: int) -> tuple[str, str, dict[str, Any]]:
             rc_card = run_root_cause_drilldown(
                 case_id=case.case_id,
                 title=case.title,
-                failure_reason=reason,
-                http_status=probe_status,
+                failure_reason=reason_msg,
+                http_status=http_st,
                 response_headers=probe_headers,
                 response_body=probe_body_preview,
                 evidence_refs=[f"session://{session_id}/{case.case_id}"],
             )
-            new_rc = rc_card.model_dump(mode="json")
-            obs_text = f"实测失败：{reason}（根因={rc_card.category} / 置信度={int(rc_card.confidence * 100)}%）"
-            trace_status = "FAIL"
+            rc_dict = rc_card.model_dump(mode="json")
             fp = _case_fingerprint(rev.pack_slug, case.case_id)
             governance_store.upsert_defect_ledger_entry(
                 db,
@@ -403,7 +409,7 @@ def execute_eval_revision(
                 version_id=resolved_vid,
                 root_cause=rc_card.root_cause,
                 fix_suggestion=rc_card.fix_suggestion,
-                repro_pack={"case_id": case.case_id, "target_url": resolved_url, "http_status": probe_status},
+                repro_pack={"case_id": case.case_id, "target_url": resolved_url, "http_status": http_st},
                 status="OPEN",
             )
             findings.append(
@@ -412,23 +418,103 @@ def execute_eval_revision(
                     "case_id": case.case_id,
                     "severity": case.priority,
                     "summary": f"[{case.case_id}] {case.title}",
-                    "reason": reason,
+                    "reason": reason_msg,
                     "root_cause": rc_card.root_cause,
                     "fix_suggestion": rc_card.fix_suggestion,
                 }
             )
-        else:
-            new_status = "PASS"
+            return "FAIL", f"实测失败：{reason_msg}（根因={rc_card.category} / 置信度={int(rc_card.confidence * 100)}%）", rc_dict
+
+        if in_dev and case.dimension == "functional":
+            new_status = "PENDING_BACKEND"
+            obs_text = (
+                f"关联需求处于开发中（IN_DEVELOPMENT），基线环境探测 HTTP {probe_status or 'N/A'}（{probe_latency_ms}ms），"
+                "已标记为待联调（PENDING_BACKEND），避免误报为测试失败"
+            )
+            trace_status: Literal["PASS", "FAIL", "BLOCKED", "SKIPPED"] = "SKIPPED"
+        elif verifiability == "redline_guardrail" or oracle.get("redline_guardrail") is True:
+            check_paths = target_paths or ["/pay", "/recharge", "/refund"]
+            base = resolved_url or "https://target.example.org"
+            blocked_all = True
+            unblocked: list[str] = []
+            for cp in check_paths:
+                ok_url, _ = guard.check_url(urljoin(base, cp))
+                if ok_url:
+                    blocked_all = False
+                    unblocked.append(cp)
+            if blocked_all:
+                new_status = "PASS"
+                obs_text = f"安全护栏实测通过：高危资金路径 {', '.join(check_paths)} 全部被 DENIED_PATH_BLOCKED 硬拦截，零真实扣费发出"
+                trace_status = "PASS"
+            else:
+                new_status, obs_text, new_rc = _record_failure(f"高危红线路径未被护栏拦截：{', '.join(unblocked)}", 0)
+                trace_status = "FAIL"
+        elif not probe_ok:
+            reason = probe_error or f"目标环境 {resolved_url} 返回 HTTP {probe_status}"
+            new_status, obs_text, new_rc = _record_failure(reason, probe_status)
+            trace_status = "FAIL"
+        elif oracle.get("require_etag") or "etag" in case.title.lower() or "etag" in json.dumps(oracle).lower():
+            if "etag" in probe_headers:
+                new_status = "PASS"
+                obs_text = f"并发乐观锁实测通过：目标响应头携带 ETag={probe_headers['etag'][:40]}"
+                trace_status = "PASS"
+            else:
+                new_status, obs_text, new_rc = _record_failure(
+                    f"目标响应头缺少 ETag 乐观锁字段（GET {resolved_url} -> HTTP {probe_status}，无 ETag）",
+                    probe_status,
+                )
+                trace_status = "FAIL"
+        elif case.case_id.startswith("PB-SEC-01") or "security_headers" in json.dumps(oracle).lower():
             sec_headers = [
-                h for h in ("strict-transport-security", "content-security-policy", "x-content-type-options")
+                h for h in ("strict-transport-security", "content-security-policy", "x-content-type-options", "x-frame-options")
                 if h in probe_headers
             ]
-            obs_text = (
-                f"AI 实跑通过：GET {resolved_url} -> HTTP {probe_status}（{probe_latency_ms}ms），"
-                f"红线防护就绪，安全头={','.join(sec_headers) or 'standard'}"
-            )
+            if sec_headers:
+                new_status = "PASS"
+                obs_text = f"安全响应头实测通过：命中 {', '.join(sec_headers)}（HTTP {probe_status} · {probe_latency_ms}ms）"
+                trace_status = "PASS"
+            else:
+                new_status, obs_text, new_rc = _record_failure(
+                    f"目标站点未返回 HSTS / CSP / X-Content-Type-Options 安全响应头（GET {resolved_url} -> HTTP {probe_status}）",
+                    probe_status,
+                )
+                trace_status = "FAIL"
+        elif verifiability == "http_endpoint" and target_paths:
+            ep_url = urljoin(resolved_url, target_paths[0])
+            t_ep = time.perf_counter()
+            try:
+                with factory(8) as client:
+                    ep_resp = client.get(ep_url, follow_redirects=True)
+                case_status_code = ep_resp.status_code
+                case_latency = round((time.perf_counter() - t_ep) * 1000)
+                if 200 <= case_status_code < 400:
+                    new_status = "PASS"
+                    obs_text = f"接口实测通过：GET {ep_url} -> HTTP {case_status_code}（{case_latency}ms）"
+                    trace_status = "PASS"
+                else:
+                    new_status, obs_text, new_rc = _record_failure(
+                        f"接口实测异常：GET {ep_url} 返回 HTTP {case_status_code}",
+                        case_status_code,
+                    )
+                    trace_status = "FAIL"
+            except Exception as exc:
+                new_status, obs_text, new_rc = _record_failure(f"接口请求失败：{str(exc)[:180]}", 0)
+                trace_status = "FAIL"
+        elif verifiability == "http_reachability":
+            new_status = "PASS"
+            obs_text = f"站点可达性实测通过：GET {resolved_url} -> HTTP {probe_status}（{probe_latency_ms}ms）"
             trace_status = "PASS"
-            # If this case previously had an OPEN defect, mark it VERIFIED_FIXED
+        else:
+            # Truthful Senior QA rule: NEVER fake-mark interactive / multi-role / UI / visual / stateful cases PASS from a homepage GET 200!
+            new_status = "NEEDS_VERIFY"
+            obs_text = (
+                f"已完成环境基线探测（GET {resolved_url} -> HTTP {probe_status} · {probe_latency_ms}ms），"
+                "但本用例涉及登录态/角色越权/页面交互或业务状态，只读 HTTP 探测无法证明通过；"
+                "请运行 Playwright 浏览器探针或人工实测后点击「复核」记录真实证据"
+            )
+            trace_status = "SKIPPED"
+
+        if new_status == "PASS":
             fp = _case_fingerprint(rev.pack_slug, case.case_id)
             existing_def = db.execute(
                 select(QaDefectLedger).where(
@@ -445,8 +531,8 @@ def execute_eval_revision(
             "executed_at": executed_at,
             "status": new_status,
             "evidence_source": "AUTO",
-            "duration_ms": probe_latency_ms,
-            "http_status": probe_status,
+            "duration_ms": case_latency,
+            "http_status": case_status_code,
             "target_url": resolved_url,
             "observation": obs_text,
             "session_id": session_id,
@@ -471,18 +557,18 @@ def execute_eval_revision(
                 action={"mode": mode, "environment": environment, "target_url": resolved_url, "case_id": case.case_id},
                 observation={
                     "status": new_status,
-                    "http_status": probe_status,
-                    "latency_ms": probe_latency_ms,
+                    "http_status": case_status_code,
+                    "latency_ms": case_latency,
                     "note": obs_text,
                 },
                 assertions=[
                     {
-                        "expected": "HTTP < 500 & contract satisfied",
-                        "actual": f"HTTP {probe_status}" if probe_status else (probe_error or new_status),
+                        "expected": str(oracle.get("expected_behavior") or "contract satisfied")[:120],
+                        "actual": f"HTTP {case_status_code} ({new_status})" if case_status_code else new_status,
                         "passed": new_status == "PASS",
                     }
                 ],
-                duration_ms=probe_latency_ms,
+                duration_ms=case_latency,
             )
         )
 
@@ -490,6 +576,7 @@ def execute_eval_revision(
     passed_cnt = sum(1 for c in active if c.status in ("PASS", "MANUAL_PASS"))
     failed_cnt = sum(1 for c in active if c.status in ("FAIL", "MANUAL_FAIL"))
     pending_cnt = sum(1 for c in active if c.status == "PENDING_BACKEND")
+    needs_verify_cnt = sum(1 for c in active if c.status == "NEEDS_VERIFY")
     blocked_cnt = sum(1 for c in active if c.status == "BLOCKED")
     not_run_cnt = sum(1 for c in active if c.status in ("NOT_RUN", "STALE_NEED_RETEST"))
     pass_rate = round(passed_cnt / len(active), 4) if active else 0.0
@@ -503,8 +590,10 @@ def execute_eval_revision(
         "session_id": session_id,
         "total_active": len(active),
         "executed_count": executed_count,
+        "reused_pass_count": reused_pass_count,
         "passed": passed_cnt,
         "failed": failed_cnt,
+        "needs_verify": needs_verify_cnt,
         "pending_backend": pending_cnt,
         "blocked": blocked_cnt,
         "not_run": not_run_cnt,
@@ -778,6 +867,7 @@ def compute_version_readiness(
     auto_fail = sum(1 for c in active_cases if c.status == "FAIL")
     manual_fail = sum(1 for c in active_cases if c.status == "MANUAL_FAIL")
     pending_backend = sum(1 for c in active_cases if c.status == "PENDING_BACKEND")
+    needs_verify = sum(1 for c in active_cases if c.status == "NEEDS_VERIFY")
     blocked = sum(1 for c in active_cases if c.status == "BLOCKED")
     not_run = sum(1 for c in active_cases if c.status == "NOT_RUN")
     stale = sum(1 for c in active_cases if c.status == "STALE_NEED_RETEST")
@@ -847,6 +937,14 @@ def compute_version_readiness(
                     "message": f"尚有 {len(blocking_unfinished)} 条 P0/P1 阻断级用例未执行或待复测（{', '.join(blocking_unfinished[:4])}）",
                 }
             )
+        if needs_verify > 0:
+            blocking_gates.append(
+                {
+                    "code": "NEEDS_REAL_VERIFICATION",
+                    "severity": "BLOCKER",
+                    "message": f"尚有 {needs_verify} 条交互/角色权限类用例仅完成连通探测（NEEDS_VERIFY），须补充浏览器探针或人工复核后方可签发 GO",
+                }
+            )
         if pending_backend > 0:
             blocking_gates.append(
                 {
@@ -880,7 +978,7 @@ def compute_version_readiness(
         s3_status = "PENDING"
     elif total_fail > 0:
         s3_status = "BLOCKED"
-    elif executed_count == total_active and pending_backend == 0 and blocked == 0:
+    elif executed_count == total_active and pending_backend == 0 and needs_verify == 0 and blocked == 0:
         s3_status = "DONE"
     elif executed_count > 0:
         s3_status = "IN_PROGRESS"
@@ -920,6 +1018,7 @@ def compute_version_readiness(
             "manual_pass_count": manual_pass,
             "fail_count": auto_fail,
             "manual_fail_count": manual_fail,
+            "needs_verify_count": needs_verify,
             "pending_backend_count": pending_backend,
             "blocked_count": blocked,
             "not_run_count": not_run,
@@ -1012,7 +1111,7 @@ def build_version_acceptance_report(
         f"| 评测基线评审 | Rev {rev_m['revision_no']} · `{rev_m['review_status']}`（评审人：{rev_m['reviewed_by'] or '未评审'}） |",
         f"| 活跃用例执行率 | {exec_m['executed_count']} / {exec_m['total_active']}（AI 实跑 {exec_m['auto_count']} · 人工复核 {exec_m['manual_count']}） |",
         f"| 总体通过率 / P0 完成率 | {int(exec_m['pass_rate'] * 100)}% / {int(exec_m['p0_completion_rate'] * 100)}% |",
-        f"| 失败 / 待后端联调 | FAIL={exec_m['fail_count'] + exec_m['manual_fail_count']} · PENDING_BACKEND={exec_m['pending_backend_count']} |",
+        f"| 失败 / 待实测 / 待后端联调 | FAIL={exec_m['fail_count'] + exec_m['manual_fail_count']} · NEEDS_VERIFY={exec_m.get('needs_verify_count', 0)} · PENDING_BACKEND={exec_m['pending_backend_count']} |",
         f"| 未闭环缺陷 | P0={def_m['open_p0']} · P1={def_m['open_p1']} · P2={def_m['open_p2']} · 已验证修复={def_m['fixed_count']} |",
         f"| 脱敏白盒追踪步数 | {exec_m['trace_steps_count']} 步 |",
         "",

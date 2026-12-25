@@ -33,6 +33,7 @@ CaseExecStatus = Literal[
     "STALE_NEED_RETEST",
     "DEPRECATED",
     "PENDING_BACKEND",
+    "NEEDS_VERIFY",
     "MANUAL_PASS",
     "MANUAL_FAIL",
 ]
@@ -104,6 +105,102 @@ _SPLIT_LINE_RE = re.compile(r"[\n;；]+")
 _BULLET_PREFIX_RE = re.compile(r"^\s*(?:\d+[.)、]|[•\-*])\s*")
 _P0_HINT_RE = re.compile(r"(登录|鉴权|权限|越权|隔离|串号|支付|退款|安全|崩溃|主流程|auth|login|security|isolation|pay|critical)", re.I)
 _IN_DEV_HINT_RE = re.compile(r"(开发中|未提测|待后端|待联调|待实现|尚未部署|WIP|in[\s_-]?development|pending[\s_-]?backend)", re.I)
+_REDLINE_PATH_RE = re.compile(r"(/pay|/payment|/recharge|/withdraw|/refund|/transfer|/delete|/drop|支付|充值|提现|退款|扣费|资金)", re.I)
+_URL_PATH_RE = re.compile(r"(/[a-zA-Z0-9_./:-]{2,80})")
+_ETAG_HINT_RE = re.compile(r"(etag|if-match|乐观锁|并发覆盖)", re.I)
+_INTERACTIVE_HINT_RE = re.compile(
+    r"(越权|登录|未登录|普通用户|vip|会员|权益|弹窗|引导|免广告|广告|高清|播放|宽限期|降级|串号|隔离|多账号|rtl|溢出|视觉|交互|切换|展示)",
+    re.I,
+)
+_HOMEPAGE_ONLY_RE = re.compile(r"(首页|首屏|站点|健康|可达|连通|health|ping)", re.I)
+
+
+def _extract_roles(text: str) -> list[str]:
+    roles: list[str] = []
+    for pat, label in (
+        (r"未登录|游客|匿名", "未登录游客"),
+        (r"普通用户|非\s*vip|普通账号", "普通用户"),
+        (r"vip|会员", "VIP 会员"),
+        (r"后台|管理员|运营", "运营后台管理员"),
+    ):
+        if re.search(pat, text, re.I):
+            roles.append(label)
+    return roles or ["普通用户"]
+
+
+def _build_business_case_spec(pt: RequirementPoint, pack_slug: str) -> tuple[str, list[str], dict[str, Any]]:
+    """Build concrete business-aware preconditions, steps, and machine-checkable oracle."""
+    text = pt.text.strip()
+    paths = sorted(set(_URL_PATH_RE.findall(text)))[:5]
+    roles = _extract_roles(text)
+    is_redline = bool(_REDLINE_PATH_RE.search(text))
+    needs_etag = bool(_ETAG_HINT_RE.search(text))
+    is_interactive = bool(_INTERACTIVE_HINT_RE.search(text))
+    is_homepage_only = bool(_HOMEPAGE_ONLY_RE.search(text)) and not is_interactive
+
+    has_custom_oracle = bool(pt.expected_oracle) and set(pt.expected_oracle.keys()) != {"expected_behavior"}
+    base_oracle = dict(pt.expected_oracle or {"expected_behavior": text})
+    if not has_custom_oracle:
+        base_oracle.setdefault("expected_behavior", text)
+        base_oracle["roles"] = roles
+        if paths:
+            base_oracle["target_paths"] = paths
+
+    if is_redline:
+        if not has_custom_oracle:
+            base_oracle["verifiability"] = "redline_guardrail"
+            base_oracle["redline_guardrail"] = True
+        pre = f"安全护栏已启用（pack={pack_slug}，资金/不可逆路径永久硬锁）"
+        steps = [
+            f"核验目标高危路径（{', '.join(paths) if paths else '/pay, /recharge, /refund'}）已纳入安全红线拦截表",
+            "在受控沙盒护栏中模拟发起受保护写请求，确认在出站前即被 DENIED_PATH_BLOCKED 拦截",
+            "确认目标环境零真实扣费/零不可逆写请求发出",
+        ]
+        return pre, steps, base_oracle
+
+    if needs_etag:
+        if not has_custom_oracle:
+            base_oracle["verifiability"] = "header_contract"
+            base_oracle["require_etag"] = True
+        pre = f"目标环境配置接口可达（pack={pack_slug}，角色={'/'.join(roles)}）"
+        steps = [
+            f"以{'/'.join(roles)}身份读取目标配置资源，核验响应头携带 ETag 版本指纹",
+            "构造过期 If-Match / 并发写请求，验证服务端返回 409/412 阻止静默覆盖",
+            "核验目标业务语义：" + text[:100],
+        ]
+        return pre, steps, base_oracle
+
+    if paths and not is_interactive:
+        if not has_custom_oracle:
+            base_oracle["verifiability"] = "http_endpoint"
+        pre = f"目标环境已通过 Preflight 体检（pack={pack_slug}，探测路径={', '.join(paths)}）"
+        steps = [
+            f"向目标接口/页面路径发起只读探测：{', '.join(paths)}",
+            "校验 HTTP 状态码、响应体契约与业务字段完整性",
+            "核验目标业务语义：" + text[:100],
+        ]
+        return pre, steps, base_oracle
+
+    if is_homepage_only:
+        if not has_custom_oracle:
+            base_oracle["verifiability"] = "http_reachability"
+        pre = f"目标环境已通过 Preflight 体检（pack={pack_slug}）"
+        steps = [
+            "访问目标站点首页并采集 HTTP 状态码与首包耗时",
+            "校验页面非空且无 5xx 服务端异常",
+        ]
+        return pre, steps, base_oracle
+
+    # Business UI / multi-role / permission / state-machine verification -> honest browser_or_manual!
+    if not has_custom_oracle:
+        base_oracle["verifiability"] = "browser_or_manual"
+    pre = f"准备对照角色账号（{' / '.join(roles)}），目标环境可达（pack={pack_slug}）"
+    steps = [
+        f"按角色分工（{' / '.join(roles)}）进入对应业务页面或接口入口（{pt.point_id}）",
+        f"执行并比对业务行为：{text[:110]}",
+        "采集真实页面截屏 / 接口响应状态码，确认无越权、无异常报错并留证归档",
+    ]
+    return pre, steps, base_oracle
 
 
 def parse_requirement_points(raw_requirements: str | Sequence[dict[str, Any] | RequirementPoint]) -> list[RequirementPoint]:
@@ -209,21 +306,18 @@ def generate_eval_suite(
 
     cases: list[EvalCaseItem] = []
 
-    # 1. Functional cases mapped 1:1 to every requirement point
+    # 1. Functional cases mapped 1:1 to every requirement point (business-aware!)
     for idx, pt in enumerate(points, start=1):
+        pre, steps, oracle = _build_business_case_spec(pt, pack_slug)
         cases.append(
             EvalCaseItem(
                 case_id=f"FUNC-{pt.point_id}",
                 dimension="functional",
                 priority=pt.priority,
                 title=f"需求核验：{pt.text[:120]}",
-                preconditions=f"目标环境已通过 Preflight 体检（pack={pack_slug}）",
-                steps=[
-                    f"准备测试前置条件并进入相关页面/接口（{pt.point_id}）",
-                    f"执行核心业务操作：{pt.text[:100]}",
-                    "核验响应状态、界面表现与数据一致性 Oracle",
-                ],
-                oracle=dict(pt.expected_oracle or {"expected_behavior": pt.text}),
+                preconditions=pre,
+                steps=steps,
+                oracle=oracle,
                 requirement_ref=pt.point_id,
                 status="NOT_RUN",
                 diff_status="ADDED",
@@ -292,7 +386,7 @@ def diff_eval_revisions(
     # 1. Reconcile requirement-backed functional cases (3-way: UNCHANGED / MODIFIED / ADDED / DEPRECATED)
     for pt in new_points:
         prev_case = prev_cases_by_req.get(pt.point_id)
-        new_oracle = dict(pt.expected_oracle or {"expected_behavior": pt.text})
+        pre, steps, new_oracle = _build_business_case_spec(pt, previous.pack_slug)
         if prev_case is None:
             merged_cases.append(
                 EvalCaseItem(
@@ -300,12 +394,8 @@ def diff_eval_revisions(
                     dimension="functional",
                     priority=pt.priority,
                     title=f"需求核验：{pt.text[:120]}",
-                    preconditions=f"目标环境已通过 Preflight 体检（pack={previous.pack_slug}）",
-                    steps=[
-                        f"准备测试前置条件并进入相关页面/接口（{pt.point_id}）",
-                        f"执行核心业务操作：{pt.text[:100]}",
-                        "核验响应状态、界面表现与数据一致性 Oracle",
-                    ],
+                    preconditions=pre,
+                    steps=steps,
                     oracle=new_oracle,
                     requirement_ref=pt.point_id,
                     status="NOT_RUN",
@@ -440,26 +530,24 @@ def select_execution_scope(
     """Select cases to run for 'incremental' (changed+added+stale) vs 'full' (all non-deprecated)."""
     if mode == "full":
         selected = [c for c in revision.cases if c.diff_status != "DEPRECATED"]
+        skipped_inherited: list[str] = []
     else:
         selected = [
             c
             for c in revision.cases
-            if (
-                c.diff_status in ("MODIFIED", "ADDED")
-                or c.status in ("STALE_NEED_RETEST", "FAIL", "MANUAL_FAIL", "NOT_RUN", "PENDING_BACKEND")
-            )
-            and c.diff_status != "DEPRECATED"
+            if c.diff_status != "DEPRECATED" and c.status not in ("PASS", "MANUAL_PASS", "DEPRECATED")
         ]
-    skipped_inherited = [
-        c.case_id
-        for c in revision.cases
-        if c.diff_status == "UNCHANGED" and c.status in ("PASS", "MANUAL_PASS") and c not in selected
-    ]
+        skipped_inherited = [
+            c.case_id
+            for c in revision.cases
+            if c.diff_status != "DEPRECATED" and c.status in ("PASS", "MANUAL_PASS")
+        ]
     deprecated = [c.case_id for c in revision.cases if c.diff_status == "DEPRECATED"]
     return {
         "mode": mode,
         "revision": revision.revision,
         "selected_count": len(selected),
+        "reused_pass_count": len(skipped_inherited),
         "selected_case_ids": [c.case_id for c in selected],
         "inherited_pass_skipped_ids": skipped_inherited,
         "deprecated_archived_ids": deprecated,
