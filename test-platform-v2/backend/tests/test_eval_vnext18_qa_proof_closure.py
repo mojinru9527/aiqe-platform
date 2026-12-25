@@ -413,3 +413,64 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert "MANUAL_PASS" in rep["markdown"]
     assert rep["version"]["status"] == "GO"
     _ = project_id
+
+
+def test_prn_batch_playbook_execution_with_real_failure_and_root_cause(client, db_session):
+    """Batch execution with playbooks must never 500 when ETag/security-header checks FAIL and record root-cause cards."""
+    _, headers, _ = _make_newcomer_tester(db_session, username="prn_batch_qa")
+    client.post(
+        "/api/v1/environments",
+        json={"name": "Batch Test Env", "env_type": "test", "base_url": "https://batch-test.example.org"},
+        headers=headers,
+    )
+    r_ver = client.post(
+        "/api/v1/qa-agent/versions",
+        json={"version_code": "v17.1.0", "title": "批量执行根因下钻回归", "pack_slug": "demo-webapp"},
+        headers=headers,
+    )
+    version_id = r_ver.json()["data"]["id"]
+
+    r_gen = client.post(
+        "/api/v1/qa-agent/eval-revisions/generate",
+        json={
+            "pack_slug": "demo-webapp",
+            "version_code": "v17.1.0",
+            "version_id": version_id,
+            "requirements": [
+                {"point_id": "REQ-01", "text": "支付接口 /pay/subscribe 红线阻断", "priority": "P0", "dev_status": "READY"},
+            ],
+            "selected_playbooks": ["security_baseline", "concurrency_idempotency"],
+            "include_historical_defects": False,
+        },
+        headers=headers,
+    )
+    assert r_gen.status_code == 200, r_gen.text
+    revision_id = r_gen.json()["data"]["revision_id"]
+    assert client.post(f"/api/v1/qa-agent/eval-revisions/{revision_id}/review", json={"note": "ok"}, headers=headers).status_code == 200
+
+    # Mock target returning 200 WITHOUT security headers and WITHOUT ETag -> must trigger real FAIL + root-cause card (HTTP 200, zero 500!)
+    def _bare_transport(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text="<html><body>Bare</body></html>", headers={})
+
+    bare_factory = lambda t: httpx.Client(transport=httpx.MockTransport(_bare_transport), timeout=t)
+    orig_exec = acceptance_engine.execute_eval_revision
+
+    def _patched_exec(*args, **kwargs):
+        kwargs["client_factory"] = bare_factory
+        return orig_exec(*args, **kwargs)
+
+    with patch.object(acceptance_engine, "execute_eval_revision", side_effect=_patched_exec):
+        r_exec = client.post(
+            f"/api/v1/qa-agent/eval-revisions/{revision_id}/execute",
+            json={"mode": "incremental", "environment": "test", "version_id": version_id},
+            headers=headers,
+        )
+    assert r_exec.status_code == 200, r_exec.text
+    summary = r_exec.json()["data"]["round_summary"]
+    assert summary["failed"] >= 1
+    assert summary["passed"] >= 1
+    assert summary["needs_verify"] >= 1
+    failed_cases = [c for c in r_exec.json()["data"]["revision"]["cases"] if c["status"] == "FAIL"]
+    assert len(failed_cases) >= 1
+    assert failed_cases[0]["root_cause_card"] is not None
+    assert failed_cases[0]["root_cause_card"]["root_cause_summary"]

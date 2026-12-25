@@ -407,7 +407,7 @@ def execute_eval_revision(
                 title=f"[{case.case_id}] {case.title}",
                 severity=case.priority,
                 version_id=resolved_vid,
-                root_cause=rc_card.root_cause,
+                root_cause=rc_card.root_cause_summary,
                 fix_suggestion=rc_card.fix_suggestion,
                 repro_pack={"case_id": case.case_id, "target_url": resolved_url, "http_status": http_st},
                 status="OPEN",
@@ -419,11 +419,15 @@ def execute_eval_revision(
                     "severity": case.priority,
                     "summary": f"[{case.case_id}] {case.title}",
                     "reason": reason_msg,
-                    "root_cause": rc_card.root_cause,
+                    "root_cause": rc_card.root_cause_summary,
                     "fix_suggestion": rc_card.fix_suggestion,
                 }
             )
-            return "FAIL", f"实测失败：{reason_msg}（根因={rc_card.category} / 置信度={int(rc_card.confidence * 100)}%）", rc_dict
+            return (
+                "FAIL",
+                f"实测失败：{reason_msg}（根因={rc_card.root_cause_category} / 置信度={int(rc_card.confidence * 100)}%）",
+                rc_dict,
+            )
 
         if in_dev and case.dimension == "functional":
             new_status = "PENDING_BACKEND"
