@@ -264,7 +264,7 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert r_block_0.status_code == 409
     assert "READINESS_GATE_BLOCKED" in r_block_0.text
 
-    # 2. Generate Rev 1 with 1 READY requirement and 1 IN_DEVELOPMENT requirement
+    # 2. Generate Rev 1 with 1 redline guardrail, 1 interactive VIP UI/role case, and 1 IN_DEVELOPMENT case
     r_gen = client.post(
         "/api/v1/qa-agent/eval-revisions/generate",
         json={
@@ -272,8 +272,9 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
             "version_code": "v17.0.0",
             "version_id": version_id,
             "requirements": [
-                {"point_id": "REQ-01", "text": "VIP 权益落地页正常展示", "priority": "P0", "dev_status": "READY"},
-                {"point_id": "REQ-02", "text": "VIP 专属无广告播放接口（开发中）", "priority": "P1", "dev_status": "IN_DEVELOPMENT"},
+                {"point_id": "REQ-01", "text": "VIP 开通支付接口 /pay/vip/subscribe 严禁自动化扣费", "priority": "P0", "dev_status": "READY"},
+                {"point_id": "REQ-02", "text": "未登录与普通用户访问 VIP 权益页正常展示并防越权", "priority": "P0", "dev_status": "READY"},
+                {"point_id": "REQ-03", "text": "VIP 专属无广告播放接口（开发中）", "priority": "P1", "dev_status": "IN_DEVELOPMENT"},
             ],
             "selected_playbooks": [],
             "include_historical_defects": False,
@@ -295,14 +296,17 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     # 3. Review Freeze (DRAFT -> REVIEWED_FROZEN)
     r_review = client.post(
         f"/api/v1/qa-agent/eval-revisions/{revision_id}/review",
-        json={"note": "评审确认：覆盖 VIP 主路径与开发中待联调项"},
+        json={"note": "评审确认：覆盖 VIP 红线、交互防越权与开发中待联调项"},
         headers=headers,
     )
     assert r_review.status_code == 200, r_review.text
     assert r_review.json()["data"]["review_status"] == "REVIEWED_FROZEN"
     assert r_review.json()["data"]["reviewed_by"] == "senior_proof_qa"
 
-    # 4. Execute Rev 1 against mocked reachable target -> REQ-01 PASS (AUTO), REQ-02 PENDING_BACKEND!
+    # 4. Execute Rev 1 against mocked reachable target:
+    #    - REQ-01 (redline guardrail) -> PASS (real SandboxHttpGuard block proof!)
+    #    - REQ-02 (interactive VIP/role UI) -> NEEDS_VERIFY (NEVER fake PASS from GET / 200!)
+    #    - REQ-03 (in-development) -> PENDING_BACKEND
     def _ok_transport(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -326,9 +330,12 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert r_exec.status_code == 200, r_exec.text
     exec_data = r_exec.json()["data"]
     assert exec_data["round_summary"]["round_no"] == 1
+    assert exec_data["round_summary"]["executed_count"] == 3
+    assert exec_data["round_summary"]["reused_pass_count"] == 0
     assert exec_data["round_summary"]["passed"] == 1
+    assert exec_data["round_summary"]["needs_verify"] == 1
     assert exec_data["round_summary"]["pending_backend"] == 1
-    assert exec_data["trace_count"] == 2
+    assert exec_data["trace_count"] == 3
     eval_sid = exec_data["session_id"]
 
     # Verify evalexec session integrates seamlessly with feedback-candidates, repro-pack, release-decision & sandbox-probe (0 HTTP 500s!)
@@ -345,28 +352,41 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     cases_by_id = {c["case_id"]: c for c in exec_data["revision"]["cases"]}
     assert cases_by_id["FUNC-REQ-01"]["status"] == "PASS"
     assert cases_by_id["FUNC-REQ-01"]["evidence_source"] == "AUTO"
-    assert cases_by_id["FUNC-REQ-02"]["status"] == "PENDING_BACKEND"
+    assert cases_by_id["FUNC-REQ-02"]["status"] == "NEEDS_VERIFY"
+    assert cases_by_id["FUNC-REQ-03"]["status"] == "PENDING_BACKEND"
 
-    # GO is STILL blocked by IN_DEV_PENDING_BACKEND, recommending CONDITIONAL_GO!
+    # Round 2 in incremental mode must transparently report reused_pass_count == 1 (only re-runs REQ-02 & REQ-03)
+    with patch.object(acceptance_engine, "execute_eval_revision", side_effect=_patched_exec):
+        r_exec_inc = client.post(
+            f"/api/v1/qa-agent/eval-revisions/{revision_id}/execute",
+            json={"mode": "incremental", "environment": "test", "version_id": version_id},
+            headers=headers,
+        )
+    assert r_exec_inc.status_code == 200
+    assert r_exec_inc.json()["data"]["round_summary"]["reused_pass_count"] == 1
+    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == 2
+
+    # GO is blocked by BOTH NEEDS_REAL_VERIFICATION and IN_DEV_PENDING_BACKEND!
     r_ready_2 = client.get(f"/api/v1/qa-agent/versions/{version_id}/readiness", headers=headers)
     ready_2 = r_ready_2.json()["data"]
     assert ready_2["can_go"] is False
-    assert ready_2["recommended_verdict"] == "CONDITIONAL_GO"
-    assert any(g["code"] == "IN_DEV_PENDING_BACKEND" for g in ready_2["blocking_gates"])
+    gate_codes_2 = {g["code"] for g in ready_2["blocking_gates"]}
+    assert "NEEDS_REAL_VERIFICATION" in gate_codes_2
+    assert "IN_DEV_PENDING_BACKEND" in gate_codes_2
 
-    # 5. Backend lands -> QA manually verifies FUNC-REQ-02 as MANUAL_PASS -> Readiness flips to GO!
-    r_manual = client.post(
-        f"/api/v1/qa-agent/eval-revisions/{revision_id}/cases/FUNC-REQ-02/manual-verify",
-        json={
-            "status": "MANUAL_PASS",
-            "evidence_note": "联调环境已部署，实测 VIP 账号播放无广告响应正常",
-            "screenshot_ref": "evidence://vip-no-ads.png",
-        },
-        headers=headers,
-    )
-    assert r_manual.status_code == 200, r_manual.text
-    assert r_manual.json()["data"]["case"]["status"] == "MANUAL_PASS"
-    assert r_manual.json()["data"]["case"]["evidence_source"] == "MANUAL"
+    # 5. QA manually verifies FUNC-REQ-02 (interactive VIP UI) & FUNC-REQ-03 (in-dev landed) -> Readiness flips to GO!
+    for cid, note in (
+        ("FUNC-REQ-02", "实测未登录弹出登录引导，普通账号访问 VIP 接口返回 403"),
+        ("FUNC-REQ-03", "联调环境已部署，实测 VIP 账号播放无广告响应正常"),
+    ):
+        r_manual = client.post(
+            f"/api/v1/qa-agent/eval-revisions/{revision_id}/cases/{cid}/manual-verify",
+            json={"status": "MANUAL_PASS", "evidence_note": note, "screenshot_ref": f"evidence://{cid}.png"},
+            headers=headers,
+        )
+        assert r_manual.status_code == 200, r_manual.text
+        assert r_manual.json()["data"]["case"]["status"] == "MANUAL_PASS"
+        assert r_manual.json()["data"]["case"]["evidence_source"] == "MANUAL"
 
     r_ready_3 = client.get(f"/api/v1/qa-agent/versions/{version_id}/readiness", headers=headers)
     ready_3 = r_ready_3.json()["data"]

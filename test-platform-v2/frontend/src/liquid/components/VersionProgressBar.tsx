@@ -97,6 +97,9 @@ export function VersionProgressBar({ readiness, hasVersion, onOpenReport, onOpen
           <span className="glass-pill rounded-full px-2.5 py-1">
             证据溯源：AI 实跑 {exec?.auto_count ?? 0} · 人工复核 {exec?.manual_count ?? 0}
           </span>
+          {(exec?.needs_verify_count ?? 0) > 0 && (
+            <GlassBadge tone="warning">待实测（需浏览器/人工）{exec?.needs_verify_count} 项</GlassBadge>
+          )}
           {(exec?.pending_backend_count ?? 0) > 0 && (
             <GlassBadge tone="warning">待后端联调 {exec?.pending_backend_count} 项</GlassBadge>
           )}

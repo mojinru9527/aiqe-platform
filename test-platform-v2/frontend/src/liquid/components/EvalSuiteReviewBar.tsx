@@ -11,6 +11,7 @@ const DIFF_TONE: Record<string, 'neutral' | 'warning' | 'accent' | 'danger'> = {
 
 interface Props {
   revision: EvalSuiteRevisionData
+  execMode: 'incremental' | 'full'
   loading: boolean
   executing: boolean
   dimensions: string[]
@@ -22,6 +23,7 @@ interface Props {
 
 export function EvalSuiteReviewBar({
   revision,
+  execMode,
   loading,
   executing,
   dimensions,
@@ -31,6 +33,18 @@ export function EvalSuiteReviewBar({
   onExecuteSuite,
 }: Props) {
   const rounds = revision.rounds_summary || []
+  const activeCases = revision.cases.filter((c) => c.diff_status !== 'DEPRECATED')
+  const reusableCount = activeCases.filter((c) => c.status === 'PASS' || c.status === 'MANUAL_PASS').length
+  const willRunCount = execMode === 'full' ? activeCases.length : activeCases.length - reusableCount
+  const willReuseCount = execMode === 'full' ? 0 : reusableCount
+  const execLabel = executing
+    ? '正在执行评测集…'
+    : execMode === 'full'
+      ? `全量重跑（全部 ${willRunCount} 条）`
+      : `增量执行（实跑 ${willRunCount} 条 · 复用 ${willReuseCount} 条）`
+
+  const funcCount = revision.cases.filter((c) => c.dimension === 'functional').length
+
   return (
     <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--lg-border-outer)' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -41,14 +55,16 @@ export function EvalSuiteReviewBar({
               <span>评审通过并冻结基线</span>
             </GlassButton>
           )}
-          <GlassButton variant="primary" size="sm" disabled={executing} onClick={onExecuteSuite}>
+          <GlassButton variant="primary" size="sm" disabled={executing || willRunCount === 0} onClick={onExecuteSuite}>
             <Play className="size-3.5" aria-hidden="true" />
-            <span>{executing ? '正在执行评测集…' : '按评测集一键执行'}</span>
+            <span>{execLabel}</span>
           </GlassButton>
           {rounds.map((r) => (
-            <GlassBadge key={r.round_no} tone={r.failed > 0 ? 'danger' : 'success'}>
-              R{r.round_no}: {r.passed}/{r.total_active} 通过
-              {r.pending_backend > 0 ? ` · ${r.pending_backend} 待联调` : ''}
+            <GlassBadge key={r.round_no} tone={r.failed > 0 ? 'danger' : (r.needs_verify ?? 0) > 0 ? 'warning' : 'success'}>
+              R{r.round_no}: 实跑 {r.executed_count}
+              {(r.reused_pass_count ?? 0) > 0 ? `/复用 ${r.reused_pass_count}` : ''} · 通过 {r.passed}
+              {(r.needs_verify ?? 0) > 0 ? ` · 待实测 ${r.needs_verify}` : ''}
+              {r.pending_backend > 0 ? ` · 待联调 ${r.pending_backend}` : ''}
             </GlassBadge>
           ))}
         </div>
@@ -73,7 +89,7 @@ export function EvalSuiteReviewBar({
               color: dimensionFilter === d ? 'var(--lg-text)' : 'var(--lg-muted)',
             }}
           >
-            {d === 'all' ? `全部 (${revision.cases.length})` : d}
+            {d === 'all' ? `全部 (${revision.cases.length})` : d === 'functional' ? `业务需求 (${funcCount})` : d}
           </button>
         ))}
       </div>

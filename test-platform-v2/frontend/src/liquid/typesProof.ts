@@ -32,8 +32,10 @@ export interface EvalRoundSummary {
   session_id: string
   total_active: number
   executed_count: number
+  reused_pass_count?: number
   passed: number
   failed: number
+  needs_verify?: number
   pending_backend: number
   blocked: number
   not_run: number
@@ -87,6 +89,7 @@ export interface VersionReadinessData {
     manual_pass_count: number
     fail_count: number
     manual_fail_count: number
+    needs_verify_count?: number
     pending_backend_count: number
     blocked_count: number
     not_run_count: number
