@@ -1,22 +1,22 @@
-import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
-import { GitCompare, Radar, Sparkles } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { FileUp, GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   analyzeChangeImpact,
   diffEvalRevision,
   executeEvalRevision,
   generateEvalRevision,
-  listAdversarialPlaybooks,
   manualVerifyEvalCase,
   reviewEvalRevision,
   updateEvalRevision,
   type EvalCaseRow,
   type EvalSuiteRevisionData,
 } from '../api'
+import { ClarificationBar } from './ClarificationBar'
 import { EvalCaseRowItem } from './EvalCaseRowItem'
 import { EvalSuiteReviewBar } from './EvalSuiteReviewBar'
 import { PlaybookPickerBar } from './PlaybookPickerBar'
+import { useEvalSuiteDepth } from './useEvalSuiteDepth'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -32,7 +32,6 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   const { activePackSlug, activeEnvName } = useLiquidStore()
   const [reqText, setReqText] = useState('')
   const [changedFiles, setChangedFiles] = useState('')
-  const [selectedPbs, setSelectedPbs] = useState<string[]>(['security_baseline', 'concurrency_consistency', 'session_isolation_resilience'])
   const [execMode, setExecMode] = useState<'incremental' | 'full'>('incremental')
   const [dimensionFilter, setDimensionFilter] = useState<string>('all')
   const [loading, setLoading] = useState(false)
@@ -40,23 +39,16 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   const [savingCase, setSavingCase] = useState(false)
   const [scopeSummary, setScopeSummary] = useState<Record<string, unknown> | null>(null)
   const [impactSummary, setImpactSummary] = useState<string>('')
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
 
-  // Hydrate business requirement points into the editor when loading a persisted revision (e.g. after F5)
+  const { playbooks, selectedPbs, togglePlaybook, applyRecommended, sourceDocSummary, handleImportDocFile } =
+    useEvalSuiteDepth(activePackSlug, reqText, (lines) => setReqText(lines))
+
   useEffect(() => {
     const pts = revision?.requirement_points || []
-    if (pts.length > 0) {
-      setReqText(pts.map((p, idx) => `${idx + 1}. ${p.text}`).join('\n'))
-    }
+    if (pts.length > 0) setReqText(pts.map((p, idx) => `${idx + 1}. ${p.text}`).join('\n'))
   }, [revision?.revision_id, revision?.revision])
 
-  const { data: playbooksRes } = useQuery({
-    queryKey: ['liquid-playbooks', activePackSlug],
-    queryFn: () => listAdversarialPlaybooks(),
-    retry: false,
-  })
-  const playbooks = playbooksRes?.items || []
-  const togglePlaybook = (id: string) =>
-    setSelectedPbs((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   const parsedFiles = () => changedFiles.split('\n').map((s) => s.trim()).filter(Boolean)
 
   const handleGenerate = async () => {
@@ -70,6 +62,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         requirements: reqText,
         changed_files: parsedFiles(),
         selected_playbooks: selectedPbs,
+        source_doc_summary: sourceDocSummary,
       })
       setScopeSummary(null)
       onRevisionChange(rev)
@@ -88,6 +81,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         new_requirements: reqText,
         changed_files: parsedFiles(),
         execution_mode: execMode,
+        source_doc_summary: sourceDocSummary,
         version_id: versionId || undefined,
       })
       setScopeSummary(res.execution_scope)
@@ -124,9 +118,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
       onExecuted?.(res.session_id)
       const r = res.round_summary
       const reuseNote = (r.reused_pass_count ?? 0) > 0 ? `（复用上次通过 ${r.reused_pass_count} 条）` : ''
-      toast.success(
-        `第 ${r.round_no} 轮完成：实跑 ${r.executed_count} 条${reuseNote} · 通过 ${r.passed} · 待实测 ${r.needs_verify ?? 0} · 待联调 ${r.pending_backend} · 失败 ${r.failed}`,
-      )
+      toast.success(`第 ${r.round_no} 轮完成：实跑 ${r.executed_count} 条${reuseNote} · 通过 ${r.passed} · 待实测 ${r.needs_verify ?? 0} · 待联调 ${r.pending_backend} · 失败 ${r.failed}`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '执行评测集失败')
     } finally { setExecuting(false) }
@@ -135,18 +127,13 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   const handleAnalyzeImpact = async () => {
     setLoading(true)
     try {
-      const res = await analyzeChangeImpact({
-        pack_slug: activePackSlug,
-        changed_files: parsedFiles(),
-        change_summary: reqText.slice(0, 300),
-        environment: activeEnvName || 'test',
-      })
+      const res = await analyzeChangeImpact({ pack_slug: activePackSlug, changed_files: parsedFiles(), change_summary: reqText.slice(0, 300), environment: activeEnvName || 'test' })
       const suiteLen = (Array.isArray(res.recommended_suites) ? res.recommended_suites.length : 0) + (Array.isArray(res.recommended_scenarios) ? res.recommended_scenarios.length : 0)
       const targets = Array.isArray(res.recommended_targets) ? res.recommended_targets.length : suiteLen
       const risk = String(res.change_risk_tier || res.overall_risk || res.risk_level || 'L0')
       if (targets === 0 && parsedFiles().length > 0) {
         setImpactSummary('未绑定代码仓索引（命中 0 项 · 以需求与对抗模式库为准）')
-        toast.info('当前动态配置包尚未绑定代码仓文件索引，影响面以需求评测集与 7 大对抗模式库为准')
+        toast.info('当前动态配置包尚未绑定代码仓文件索引，影响面以需求评测集与 8 大对抗模式库为准')
       } else {
         setImpactSummary(`受影响目标 ${targets} 项 · 风险 ${risk}`)
         toast.success(`变更影响分析完成：命中 ${targets} 个推荐回归目标`)
@@ -160,9 +147,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
     if (!revision?.revision_id) return
     setSavingCase(true)
     try {
-      const saved = await updateEvalRevision(revision.revision_id, {
-        cases: revision.cases.map((c) => (c.case_id === updatedCase.case_id ? updatedCase : c)),
-      })
+      const saved = await updateEvalRevision(revision.revision_id, { cases: revision.cases.map((c) => (c.case_id === updatedCase.case_id ? updatedCase : c)) })
       onRevisionChange(saved)
       toast.success(`用例 ${updatedCase.case_id} 修改已持久化入库`)
     } catch (err) {
@@ -199,7 +184,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
               {revision.review_status === 'REVIEWED_FROZEN' ? `已评审冻结 (${revision.reviewed_by || 'QA'})` : '待评审 (DRAFT)'}
             </GlassBadge>
             <GlassBadge tone="success">
-              覆盖 {revision.coverage.covered_points}/{revision.coverage.total_points} ({Math.round(revision.coverage.coverage_rate * 100)}%)
+              需求条数对齐 {revision.coverage.covered_points}/{revision.coverage.total_points} ({Math.round(revision.coverage.coverage_rate * 100)}%)
             </GlassBadge>
           </div>
         )}
@@ -207,8 +192,12 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
 
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="block space-y-1">
-          <span className="font-medium">本版本需求条目（标注「开发中」的条目执行时自动记为待联调）</span>
-          <textarea aria-label="需求条目" rows={3} placeholder="1. VIP 权益页正常展示；&#10;2. 支付接口 /pay 禁止自动扣费；&#10;3. 会员高清线路（开发中）" value={reqText} onChange={(e) => setReqText(e.target.value)} className="glass-sub w-full rounded-2xl px-3 py-2 focus:outline-none" />
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">本版本需求条目（支持直接导入 PRD / OpenAPI 文档）</span>
+            <input ref={fileInputRef} type="file" accept=".md,.txt,.yaml,.yml,.json" className="hidden" onChange={(e) => void handleImportDocFile(e)} />
+            <GlassButton size="sm" onClick={() => fileInputRef.current?.click()}><FileUp className="size-3.5" aria-hidden="true" /><span>导入文档</span></GlassButton>
+          </div>
+          <textarea aria-label="需求条目" rows={3} placeholder="1. VIP 权益页正常展示；&#10;2. 支付接口 /pay 禁止自动扣费；&#10;3. 运营后台 VIP 配置（开发中）" value={reqText} onChange={(e) => setReqText(e.target.value)} className="glass-sub w-full rounded-2xl px-3 py-2 focus:outline-none" />
         </label>
         <label className="block space-y-1">
           <span className="font-medium">PR 变更文件列表（每行一个路径，可选）</span>
@@ -216,7 +205,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         </label>
       </div>
 
-      <PlaybookPickerBar playbooks={playbooks} selectedIds={selectedPbs} onToggle={togglePlaybook} />
+      <PlaybookPickerBar playbooks={playbooks} selectedIds={selectedPbs} onToggle={togglePlaybook} onApplyRecommended={applyRecommended} />
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -236,6 +225,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
 
       {revision && (
         <div className="space-y-2.5">
+          <ClarificationBar questions={revision.clarification_questions || []} packRulesApplied={revision.pack_rules_applied || []} sourceDocSummary={revision.source_doc_summary} />
           <EvalSuiteReviewBar revision={revision} execMode={execMode} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (

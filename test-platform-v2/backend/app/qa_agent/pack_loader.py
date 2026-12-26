@@ -251,6 +251,20 @@ def discover_packs(packs_root: Path | None = None) -> dict[str, ProjectPackConfi
     return packs
 
 
+def load_pack_business_rules(pack_slug: str) -> list[dict[str, Any]]:
+    """Safely load `sources.yaml` -> `business_rules` for the active pack (returns [] when absent)."""
+    if not pack_slug:
+        return []
+    for root in configured_packs_roots():
+        sources_path = root / pack_slug / "sources.yaml"
+        if sources_path.is_file():
+            raw = _load_yaml_file(sources_path)
+            rules = raw.get("business_rules")
+            if isinstance(rules, list):
+                return [r for r in rules if isinstance(r, dict)]
+    return []
+
+
 def parse_suite_yaml(yaml_text: str) -> SuiteSpec:
     raw = yaml.safe_load(yaml_text)
     if not isinstance(raw, dict):

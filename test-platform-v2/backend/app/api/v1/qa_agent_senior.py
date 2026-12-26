@@ -35,7 +35,7 @@ from app.qa_agent.eval_revision import (
     generate_eval_suite,
     select_execution_scope,
 )
-from app.qa_agent.pack_loader import discover_packs
+from app.qa_agent.pack_loader import discover_packs, load_pack_business_rules
 from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 from app.schemas.common import R
 
@@ -52,6 +52,7 @@ class EvalGenerateIn(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     selected_playbooks: list[str] | None = None
     include_historical_defects: bool = True
+    source_doc_summary: dict[str, Any] = Field(default_factory=dict)
     title: str = Field(default="", max_length=240)
 
 
@@ -61,6 +62,7 @@ class EvalDiffIn(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     selected_playbooks: list[str] | None = None
     execution_mode: Literal["incremental", "full"] = "incremental"
+    source_doc_summary: dict[str, Any] = Field(default_factory=dict)
     version_id: str | None = Field(default=None, max_length=36)
 
 
@@ -154,6 +156,8 @@ def generate_eval_revision(
         changed_files=body.changed_files,
         selected_playbooks=body.selected_playbooks,
         historical_retest_cases=hist_cases,
+        pack_business_rules=load_pack_business_rules(body.pack_slug),
+        source_doc_summary=body.source_doc_summary or None,
         title=body.title,
     )
     persisted = governance_store.save_eval_revision(
@@ -179,6 +183,8 @@ def diff_eval_revision(
         body.new_requirements,
         changed_files=body.changed_files,
         selected_playbooks=body.selected_playbooks,
+        pack_business_rules=load_pack_business_rules(prev.pack_slug),
+        source_doc_summary=body.source_doc_summary or None,
     )
     persisted = governance_store.save_eval_revision(
         db,

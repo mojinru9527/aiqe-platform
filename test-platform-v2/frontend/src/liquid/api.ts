@@ -148,6 +148,7 @@ export const generateEvalRevision = (body: {
   requirements: string | Array<Record<string, unknown>>
   changed_files?: string[]
   selected_playbooks?: string[]
+  source_doc_summary?: Record<string, unknown>
 }) => client.post<unknown, EvalSuiteRevisionData>('/qa-agent/eval-revisions/generate', body)
 
 export const diffEvalRevision = (body: {
@@ -155,6 +156,7 @@ export const diffEvalRevision = (body: {
   new_requirements: string | Array<Record<string, unknown>>
   changed_files?: string[]
   execution_mode?: 'incremental' | 'full'
+  source_doc_summary?: Record<string, unknown>
   version_id?: string
 }) =>
   client.post<unknown, { revision: EvalSuiteRevisionData; execution_scope: Record<string, unknown> }>(

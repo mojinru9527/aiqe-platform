@@ -5,6 +5,8 @@ import { GlassBadge, GlassButton } from '../primitives'
 const DIM_LABELS: Record<string, string> = {
   functional: '业务需求',
   lifecycle_ui: '生命周期与前端态',
+  admin_ops: '运营后台闭环',
+  domain_cross: '业务知识交叉',
   security: '安全基线',
   concurrency: '并发一致性',
   resilience: '隔离与韧性',

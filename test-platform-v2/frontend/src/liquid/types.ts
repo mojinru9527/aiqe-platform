@@ -1,4 +1,4 @@
-import type { EvalCaseExecutionRecord, EvalRoundSummary, RequirementPointItem } from './typesProof'
+import type { ClarificationQuestionItem, EvalCaseExecutionRecord, EvalRoundSummary, RequirementPointItem } from './typesProof'
 export type * from './typesProof'
 
 export interface OnboardingDiscoverResult {
@@ -115,6 +115,9 @@ export interface EvalSuiteRevisionData {
   reviewed_by?: string
   reviewed_at?: string | null
   review_note?: string
+  clarification_questions?: ClarificationQuestionItem[]
+  pack_rules_applied?: string[]
+  source_doc_summary?: Record<string, unknown>
   rounds_summary?: EvalRoundSummary[]
   revision_proof: string
 }

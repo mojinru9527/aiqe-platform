@@ -22,6 +22,12 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from app.qa_agent.adversarial_playbooks import match_adversarial_playbooks
+from app.qa_agent.eval_depth import (
+    ClarificationQuestion,
+    build_atomic_lifecycle_and_admin_cases,
+    build_clarification_questions,
+    build_pack_cross_collision_cases,
+)
 from app.qa_agent.pack_loader import stable_digest
 
 CaseDiffStatus = Literal["UNCHANGED", "MODIFIED", "ADDED", "DEPRECATED"]
@@ -40,6 +46,8 @@ CaseExecStatus = Literal[
 CaseDimension = Literal[
     "functional",
     "lifecycle_ui",
+    "admin_ops",
+    "domain_cross",
     "security",
     "concurrency",
     "i18n",
@@ -106,6 +114,9 @@ class EvalSuiteRevision(BaseModel):
     reviewed_by: str = ""
     reviewed_at: str | None = None
     review_note: str = ""
+    clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
+    pack_rules_applied: list[str] = Field(default_factory=list)
+    source_doc_summary: dict[str, Any] = Field(default_factory=dict)
     rounds_summary: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     revision_proof: str = ""
@@ -429,6 +440,8 @@ def generate_eval_suite(
     changed_files: Sequence[str] = (),
     selected_playbooks: Sequence[str] | None = None,
     historical_retest_cases: Sequence[EvalCaseItem] = (),
+    pack_business_rules: Sequence[dict[str, Any]] = (),
+    source_doc_summary: dict[str, Any] | None = None,
     title: str = "",
 ) -> EvalSuiteRevision:
     """Generate Rev 1 structured eval suite with coverage reconciliation & matched playbooks."""
@@ -465,8 +478,15 @@ def generate_eval_suite(
             )
         )
 
-    # 1.5 Senior QA automatic state-machine & frontend display expansion for stateful entities (e.g. VIP/membership)
-    cases.extend(_build_lifecycle_expansion_cases(points, pack_slug))
+    # 1.5 Senior QA atomic state-machine, payment sandbox, single-surface UI & admin-console closed-loop cases
+    cases.extend(build_atomic_lifecycle_and_admin_cases(points, pack_slug, EvalCaseItem))
+    cross_cases, applied_rules = build_pack_cross_collision_cases(points, pack_business_rules, pack_slug, EvalCaseItem)
+    cases.extend(cross_cases)
+    clarifications = build_clarification_questions(
+        points,
+        pack_rules=pack_business_rules,
+        source_doc_summary=source_doc_summary,
+    )
 
     # 2. Adversarial playbook cases
     for pb in active_playbooks:
@@ -507,6 +527,9 @@ def generate_eval_suite(
         cases=cases,
         coverage=coverage,
         diff_summary={"UNCHANGED": 0, "MODIFIED": 0, "ADDED": len(cases), "DEPRECATED": 0},
+        clarification_questions=clarifications,
+        pack_rules_applied=applied_rules,
+        source_doc_summary=dict(source_doc_summary or {}),
     )
     return _seal_revision(rev)
 
@@ -517,6 +540,8 @@ def diff_eval_revisions(
     *,
     changed_files: Sequence[str] = (),
     selected_playbooks: Sequence[str] | None = None,
+    pack_business_rules: Sequence[dict[str, Any]] = (),
+    source_doc_summary: dict[str, Any] | None = None,
 ) -> EvalSuiteRevision:
     """Compute same-version 3-way incremental diff (`Rev N -> Rev N+1`)."""
     new_points = parse_requirement_points(new_requirements)
@@ -595,8 +620,10 @@ def diff_eval_revisions(
                 )
             )
 
-    # 1.5 Reconcile Senior QA lifecycle & frontend display expansion cases
-    for exp_case in _build_lifecycle_expansion_cases(new_points, previous.pack_slug):
+    # 1.5 Reconcile Senior QA atomic lifecycle, UI, admin-console & pack cross-collision cases
+    depth_cases = build_atomic_lifecycle_and_admin_cases(new_points, previous.pack_slug, EvalCaseItem)
+    cross_cases, applied_rules = build_pack_cross_collision_cases(new_points, pack_business_rules, previous.pack_slug, EvalCaseItem)
+    for exp_case in (*depth_cases, *cross_cases):
         prev_exp = prev_cases_by_id.get(exp_case.case_id)
         if prev_exp is not None and prev_exp.oracle == exp_case.oracle:
             merged_cases.append(
@@ -604,6 +631,11 @@ def diff_eval_revisions(
             )
         else:
             merged_cases.append(exp_case)
+    clarifications = build_clarification_questions(
+        new_points,
+        pack_rules=pack_business_rules,
+        source_doc_summary=source_doc_summary or previous.source_doc_summary,
+    )
 
     # 2. Reconcile playbook cases
     eff_playbooks = list(selected_playbooks) if selected_playbooks is not None else list(previous.selected_playbooks)
@@ -674,6 +706,9 @@ def diff_eval_revisions(
         coverage=_compute_coverage(new_points, merged_cases),
         diff_summary=counts,
         review_status="DRAFT",
+        clarification_questions=clarifications,
+        pack_rules_applied=applied_rules or list(previous.pack_rules_applied),
+        source_doc_summary=dict(source_doc_summary or previous.source_doc_summary),
         rounds_summary=list(previous.rounds_summary),
     )
     return _seal_revision(rev_next)
