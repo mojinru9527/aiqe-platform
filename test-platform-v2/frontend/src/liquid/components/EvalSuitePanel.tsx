@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { FileUp, GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -12,6 +13,7 @@ import {
   type EvalCaseRow,
   type EvalSuiteRevisionData,
 } from '../api'
+import { createUnifiedRun } from '../apiRuns'
 import { ClarificationBar } from './ClarificationBar'
 import { EvalCaseRowItem } from './EvalCaseRowItem'
 import { EvalSuiteReviewBar } from './EvalSuiteReviewBar'
@@ -29,7 +31,8 @@ interface Props {
 }
 
 export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionChange, onExecuted }: Props) {
-  const { activePackSlug, activeEnvName } = useLiquidStore()
+  const navigate = useNavigate()
+  const { activePackSlug, activeEnvName, setActiveRunId } = useLiquidStore()
   const [reqText, setReqText] = useState('')
   const [changedFiles, setChangedFiles] = useState('')
   const [execMode, setExecMode] = useState<'incremental' | 'full'>('incremental')
@@ -167,6 +170,13 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
     } finally { setSavingCase(false) }
   }
 
+  const handleDispatchAgent = (cid: string) => {
+    if (!revision?.revision_id) return
+    void createUnifiedRun({ pack_slug: activePackSlug, revision_id: revision.revision_id, case_ids: [cid], environment: activeEnvName || 'test', version_id: versionId || undefined })
+      .then((run) => { setActiveRunId(run.run_id); navigate('/v3/workspace') })
+      .catch((err: Error) => toast.error(err.message || '派发 Agent 实测失败'))
+  }
+
   const dimensions = revision ? ['all', ...Array.from(new Set(revision.cases.map((c) => c.dimension)))] : ['all']
   const visibleCases = revision ? revision.cases.filter((c) => dimensionFilter === 'all' || c.dimension === dimensionFilter) : []
 
@@ -229,7 +239,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
           <EvalSuiteReviewBar revision={revision} execMode={execMode} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (
-              <EvalCaseRowItem key={item.case_id} item={item} canEdit={true} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} />
+              <EvalCaseRowItem key={item.case_id} item={item} canEdit={true} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} onDispatchAgent={revision.revision_id ? handleDispatchAgent : undefined} />
             ))}
           </div>
         </div>

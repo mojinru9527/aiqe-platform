@@ -305,6 +305,7 @@ def execute_eval_revision(
     environment: str = "test",
     target_url: str = "",
     version_id: str | None = None,
+    use_llm_root_cause: bool = True,
     client_factory: Callable[[int], httpx.Client] | None = None,
 ) -> dict[str, Any]:
     """Execute selected eval cases safely against target environment and write evidence back to every case."""
@@ -388,15 +389,30 @@ def execute_eval_revision(
         case_status_code = probe_status
 
         def _record_failure(reason_msg: str, http_st: int) -> tuple[str, str, dict[str, Any]]:
-            rc_card = run_root_cause_drilldown(
-                case_id=case.case_id,
-                title=case.title,
-                failure_reason=reason_msg,
-                http_status=http_st,
-                response_headers=probe_headers,
-                response_body=probe_body_preview,
-                evidence_refs=[f"session://{session_id}/{case.case_id}"],
-            )
+            if use_llm_root_cause:
+                from app.qa_agent.engine.llm_brain import diagnose_root_cause_with_llm
+
+                rc_card = diagnose_root_cause_with_llm(
+                    db,
+                    project_id,
+                    case_id=case.case_id,
+                    title=case.title,
+                    failure_reason=reason_msg,
+                    http_status=http_st,
+                    response_headers=probe_headers,
+                    response_body=probe_body_preview,
+                    evidence_refs=[f"session://{session_id}/{case.case_id}"],
+                )
+            else:
+                rc_card = run_root_cause_drilldown(
+                    case_id=case.case_id,
+                    title=case.title,
+                    failure_reason=reason_msg,
+                    http_status=http_st,
+                    response_headers=probe_headers,
+                    response_body=probe_body_preview,
+                    evidence_refs=[f"session://{session_id}/{case.case_id}"],
+                )
             rc_dict = rc_card.model_dump(mode="json")
             fp = _case_fingerprint(rev.pack_slug, case.case_id)
             governance_store.upsert_defect_ledger_entry(

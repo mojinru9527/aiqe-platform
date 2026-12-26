@@ -33,8 +33,10 @@ from app.qa_agent.eval_revision import (
     EvalSuiteRevision,
     diff_eval_revisions,
     generate_eval_suite,
+    parse_requirement_points,
     select_execution_scope,
 )
+from app.qa_agent.engine.llm_brain import generate_eval_cases_with_llm
 from app.qa_agent.pack_loader import discover_packs, load_pack_business_rules
 from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 from app.schemas.common import R
@@ -144,10 +146,24 @@ def generate_eval_revision(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
+    project_id = current.project_id or 0
     hist_cases = (
-        build_historical_retest_queue(db, project_id=current.project_id or 0, pack_slug=body.pack_slug)
+        build_historical_retest_queue(db, project_id=project_id, pack_slug=body.pack_slug)
         if body.include_historical_defects
         else []
+    )
+    pack_rules = load_pack_business_rules(body.pack_slug)
+    pack_obj = service.resolve_pack_for_project(db, project_id, body.pack_slug)
+    points = parse_requirement_points(body.requirements)
+    llm_result = generate_eval_cases_with_llm(
+        db,
+        project_id,
+        pack=pack_obj,
+        version_code=body.version_code,
+        points=points,
+        changed_files=body.changed_files,
+        pack_business_rules=pack_rules,
+        source_doc_summary=body.source_doc_summary or None,
     )
     rev = generate_eval_suite(
         pack_slug=body.pack_slug,
@@ -156,9 +172,14 @@ def generate_eval_revision(
         changed_files=body.changed_files,
         selected_playbooks=body.selected_playbooks,
         historical_retest_cases=hist_cases,
-        pack_business_rules=load_pack_business_rules(body.pack_slug),
+        pack_business_rules=pack_rules,
         source_doc_summary=body.source_doc_summary or None,
         title=body.title,
+        llm_cases=llm_result.get("cases") or (),
+        llm_clarifications=llm_result.get("clarification_questions") or (),
+        generation_mode=llm_result.get("generation_mode", "DETERMINISTIC_FALLBACK"),
+        model_used=llm_result.get("model_used", ""),
+        degraded_reason=llm_result.get("degraded_reason", ""),
     )
     persisted = governance_store.save_eval_revision(
         db,

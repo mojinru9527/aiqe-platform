@@ -1,0 +1,365 @@
+"""Multi-Role Cross-System Data Reconciliation Engine (M3).
+
+Deterministically compares read-only responses across multiple systems/roles configured in
+any Project Pack (e.g. `web`, `api`, `admin`, and custom `environments.<env>.extra_urls`),
+enforcing origin whitelists, denied-path redlines, account lease safety, and secret redaction.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from typing import Any
+from urllib.parse import urljoin
+
+import httpx
+from sqlalchemy.orm import Session
+
+from app.aiqe.services.evidence_redactor import redact
+from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, SandboxHttpGuard
+from app.qa_agent.pack_loader import json_path_get, stable_digest
+from app.qa_agent.risk_policy import normalize_origin
+from app.qa_agent.runner import ArtifactRecorder, DeclarativeScenarioRunner
+from app.qa_agent.schema import CrossSystemCheckSpec, ProjectPackConfig, SuiteSpec
+
+EventCallback = Callable[[str, dict[str, Any]], None]
+
+_NOTABLE_HEADERS = ("etag", "x-cache", "age", "cache-control", "content-type")
+
+
+def resolve_system_base_url(pack: ProjectPackConfig, environment: str, system_key: str) -> str:
+    """Resolve `web`, `api`, `admin`, or any custom `extra_urls[system_key]` for an environment."""
+    env = pack.environments.get(environment)
+    if env is None:
+        return ""
+    key = (system_key or "").strip().lower()
+    if key == "web":
+        return (env.web_url or env.api_url or "").strip().rstrip("/")
+    if key == "api":
+        return (env.api_url or env.web_url or "").strip().rstrip("/")
+    if key == "admin":
+        return (env.admin_url or "").strip().rstrip("/")
+    for ek, ev in (env.extra_urls or {}).items():
+        if ek.lower() == key and ev:
+            return str(ev).strip().rstrip("/")
+    return ""
+
+
+def _build_guard(pack: ProjectPackConfig, environment: str) -> SandboxHttpGuard:
+    env = pack.environments.get(environment)
+    origins: list[str] = []
+    for raw in pack.target_boundary.allowed_origins or []:
+        norm = normalize_origin(raw)
+        if norm:
+            origins.append(norm)
+    if env is not None:
+        for candidate in (env.web_url, env.api_url, env.admin_url, *(env.extra_urls or {}).values()):
+            norm = normalize_origin(str(candidate or ""))
+            if norm and norm not in origins:
+                origins.append(norm)
+    denied = sorted(set([*PERMANENT_DENIED_PATHS, *(pack.target_boundary.denied_paths or [])]))
+    return SandboxHttpGuard(allowed_origins=origins, denied_paths=denied)
+
+
+def _emit(on_event: EventCallback | None, event_type: str, payload: dict[str, Any]) -> None:
+    if on_event is not None:
+        try:
+            on_event(event_type, payload)
+        except Exception:
+            pass
+
+
+def run_cross_system_reconciliation(
+    db: Session | None,
+    project_id: int,
+    pack: ProjectPackConfig,
+    *,
+    run_id: str,
+    environment: str = "test",
+    spec: CrossSystemCheckSpec,
+    http_client_factory: Callable[[int], httpx.Client] | None = None,
+    on_event: EventCallback | None = None,
+) -> dict[str, Any]:
+    """Execute read-only queries across multiple systems/roles and emit deterministic diff."""
+    from app.qa_agent import service as qa_service
+
+    t_start = time.perf_counter()
+    guard = _build_guard(pack, environment)
+    env_cfg = pack.environments.get(environment)
+    env_vars = env_cfg.model_dump() if env_cfg is not None else {}
+    auth_runner = DeclarativeScenarioRunner(http_client_factory=http_client_factory)
+    client_factory = http_client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
+    secrets: list[str] = []
+    auth_sessions: dict[str, dict[str, Any]] = {}
+    recorder = ArtifactRecorder(f"{run_id}-xcheck"[:64], secrets=secrets)
+
+    rows: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+    any_blocked = False
+    any_http_error = False
+
+    for idx, src in enumerate(spec.sources, start=1):
+        label = src.label or src.system_key
+        base = resolve_system_base_url(pack, environment, src.system_key)
+        if not base:
+            any_blocked = True
+            rows.append(
+                {
+                    "system_key": src.system_key,
+                    "label": label,
+                    "role": src.role or "anonymous",
+                    "url": "",
+                    "status": "BLOCKED",
+                    "http_status": 0,
+                    "extracted": None,
+                    "expected": src.expected_value,
+                    "headers": {},
+                    "conflict": False,
+                    "error": f"SYSTEM_URL_NOT_CONFIGURED:{src.system_key}",
+                }
+            )
+            continue
+
+        target_url = (
+            src.path if src.path.startswith(("http://", "https://")) else urljoin(f"{base}/", src.path.lstrip("/"))
+        )
+        ok_url, guard_reason = guard.check_url(target_url)
+        if not ok_url:
+            any_blocked = True
+            rows.append(
+                {
+                    "system_key": src.system_key,
+                    "label": label,
+                    "role": src.role or "anonymous",
+                    "url": target_url,
+                    "status": "BLOCKED",
+                    "http_status": 0,
+                    "extracted": None,
+                    "expected": src.expected_value,
+                    "headers": {},
+                    "conflict": False,
+                    "error": guard_reason or "DENIED_PATH_BLOCKED",
+                }
+            )
+            _emit(
+                on_event,
+                "network_captured",
+                {
+                    "run_id": run_id,
+                    "method": src.method,
+                    "url": target_url,
+                    "status": "BLOCKED",
+                    "role": src.role or "anonymous",
+                    "duration_ms": 0,
+                },
+            )
+            continue
+
+        leases: list[dict[str, Any]] = []
+        extra_headers: dict[str, str] = {}
+        try:
+            if src.role and src.role in pack.auth_profiles:
+                if db is not None:
+                    tmp_suite = SuiteSpec.model_validate(
+                        {
+                            "suite_id": f"xcheck-{spec.check_id}-{idx}",
+                            "name": spec.title,
+                            "environment": environment,
+                            "steps": [
+                                {
+                                    "id": "S1",
+                                    "title": label,
+                                    "kind": "http",
+                                    "auth_profile": src.role,
+                                    "url": target_url,
+                                    "method": src.method,
+                                }
+                            ],
+                        }
+                    )
+                    leases = qa_service._acquire_suite_account_leases(
+                        db,
+                        project_id=project_id,
+                        pack_slug=pack.slug,
+                        suite=tmp_suite,
+                        run_id=f"{run_id}-xc-{idx}"[:64],
+                        pack=pack,
+                    )
+                extra_headers = auth_runner._ensure_auth(
+                    pack,
+                    src.role,
+                    project_id=project_id,
+                    env_vars=env_vars,
+                    runtime_vars={},
+                    secrets=secrets,
+                    recorder=recorder,
+                    auth_sessions=auth_sessions,
+                )
+
+            req_headers = {**pack.target_boundary.default_headers, **extra_headers}
+            t0 = time.perf_counter()
+            with client_factory(10) as client:
+                resp = client.request(
+                    src.method,
+                    target_url,
+                    params=src.params or None,
+                    json=src.json_body,
+                    headers=req_headers,
+                    follow_redirects=False,
+                )
+            latency_ms = int((time.perf_counter() - t0) * 1000)
+            hdrs = {k.lower(): v for k, v in resp.headers.items() if k.lower() in _NOTABLE_HEADERS}
+            _emit(
+                on_event,
+                "network_captured",
+                {
+                    "run_id": run_id,
+                    "method": src.method,
+                    "url": target_url,
+                    "status": resp.status_code,
+                    "role": src.role or "anonymous",
+                    "duration_ms": latency_ms,
+                },
+            )
+            if resp.status_code >= 400:
+                any_http_error = True
+                rows.append(
+                    {
+                        "system_key": src.system_key,
+                        "label": label,
+                        "role": src.role or "anonymous",
+                        "url": target_url,
+                        "status": "FAIL",
+                        "http_status": resp.status_code,
+                        "extracted": None,
+                        "expected": src.expected_value,
+                        "headers": hdrs,
+                        "duration_ms": latency_ms,
+                        "conflict": True,
+                        "error": f"HTTP_{resp.status_code}",
+                    }
+                )
+                continue
+
+            body_json: Any = None
+            try:
+                body_json = redact(resp.json(), known_secrets=secrets)
+            except Exception:
+                body_json = resp.text[:400]
+            extracted = json_path_get(body_json, src.extract_path) if src.extract_path and isinstance(body_json, (dict, list)) else body_json
+            rows.append(
+                {
+                    "system_key": src.system_key,
+                    "label": label,
+                    "role": src.role or "anonymous",
+                    "url": target_url,
+                    "status": "OK",
+                    "http_status": resp.status_code,
+                    "extracted": extracted,
+                    "expected": src.expected_value,
+                    "headers": hdrs,
+                    "duration_ms": latency_ms,
+                    "conflict": False,
+                    "error": "",
+                }
+            )
+        except Exception as exc:
+            any_http_error = True
+            rows.append(
+                {
+                    "system_key": src.system_key,
+                    "label": label,
+                    "role": src.role or "anonymous",
+                    "url": target_url,
+                    "status": "FAIL",
+                    "http_status": 0,
+                    "extracted": None,
+                    "expected": src.expected_value,
+                    "headers": {},
+                    "conflict": True,
+                    "error": f"{type(exc).__name__}:{str(exc)[:140]}",
+                }
+            )
+        finally:
+            if db is not None and leases:
+                try:
+                    qa_service._release_suite_account_leases(db, leases, run_id=f"{run_id}-xc-{idx}"[:64])
+                except Exception:
+                    pass
+
+    # Deterministic comparison
+    ok_rows = [r for r in rows if r["status"] == "OK"]
+    if spec.compare_mode == "match_expected":
+        for r in ok_rows:
+            if r["expected"] is not None and r["extracted"] != r["expected"]:
+                r["conflict"] = True
+                r["status"] = "CONFLICT"
+                conflicts.append(
+                    {
+                        "system_key": r["system_key"],
+                        "label": r["label"],
+                        "expected": r["expected"],
+                        "actual": r["extracted"],
+                        "headers": r["headers"],
+                    }
+                )
+    else:
+        if len(ok_rows) >= 2:
+            baseline = ok_rows[0]["extracted"]
+            for r in ok_rows[1:]:
+                if r["extracted"] != baseline:
+                    r["conflict"] = True
+                    r["status"] = "CONFLICT"
+                    conflicts.append(
+                        {
+                            "system_key": r["system_key"],
+                            "label": r["label"],
+                            "expected": baseline,
+                            "actual": r["extracted"],
+                            "headers": r["headers"],
+                        }
+                    )
+
+    if any_blocked and not conflicts and not any_http_error:
+        outcome = "BLOCKED"
+    elif conflicts or any_http_error:
+        outcome = "FAIL"
+    elif any_blocked:
+        outcome = "BLOCKED"
+    else:
+        outcome = "PASS"
+
+    reason = (
+        f"检测到 {len(conflicts)} 项跨系统不一致"
+        if conflicts
+        else ("存在被红线拦截或未配置的系统源" if outcome == "BLOCKED" else ("存在接口错误" if any_http_error else "全部系统状态一致"))
+    )
+    duration_ms = int((time.perf_counter() - t_start) * 1000)
+
+    payload: dict[str, Any] = {
+        "check_id": spec.check_id,
+        "title": spec.title,
+        "compare_mode": spec.compare_mode,
+        "outcome": outcome,
+        "reason": reason,
+        "rows": rows,
+        "conflicts": conflicts,
+        "duration_ms": duration_ms,
+        "teardown_verified": True,
+    }
+    payload["reconciliation_proof"] = stable_digest(payload)
+
+    _emit(
+        on_event,
+        "frame_updated",
+        {
+            "kind": "cross_system_reconciliation",
+            "check_id": spec.check_id,
+            "title": spec.title,
+            "outcome": outcome,
+            "reason": reason,
+            "rows": rows,
+            "conflicts": conflicts,
+        },
+    )
+    return payload

@@ -409,6 +409,45 @@ class ScenarioSpec(BaseModel):
         return self
 
 
+class PackProbeSpec(BaseModel):
+    """AST-audited custom Python probe registered inside a Project Pack (`probes/*.py`)."""
+
+    probe_id: str = Field(min_length=1, max_length=80)
+    title: str = ""
+    description: str = ""
+    path: str = ""
+    code: str = ""
+    risk_level: RiskLevel = "L0"
+    timeout_seconds: int = Field(default=30, ge=3, le=120)
+    tags: list[str] = Field(default_factory=list)
+
+
+class CrossSystemQuerySpec(BaseModel):
+    """Single system/role read-only query inside a multi-system reconciliation check."""
+
+    system_key: str = Field(min_length=1, max_length=64)
+    label: str = ""
+    role: str = ""
+    method: Literal["GET", "POST"] = "GET"
+    path: str = "/"
+    params: dict[str, Any] = Field(default_factory=dict)
+    json_body: dict[str, Any] | None = None
+    extract_path: str = ""
+    expected_value: Any = None
+
+
+class CrossSystemCheckSpec(BaseModel):
+    """Declarative multi-role cross-system data reconciliation template (`cross_checks.yaml`)."""
+
+    check_id: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=200)
+    description: str = ""
+    environment: str = "test"
+    compare_mode: Literal["all_equal", "match_expected"] = "match_expected"
+    sources: list[CrossSystemQuerySpec] = Field(min_length=2)
+    tags: list[str] = Field(default_factory=list)
+
+
 class ProjectPackConfig(BaseModel):
     slug: str = Field(min_length=1, max_length=80)
     display_name: str = Field(min_length=1, max_length=160)
@@ -426,6 +465,8 @@ class ProjectPackConfig(BaseModel):
     actors: dict[str, ActorSpec] = Field(default_factory=dict)
     oracles: dict[str, OracleRuleSpec] = Field(default_factory=dict)
     scenarios: dict[str, ScenarioSpec] = Field(default_factory=dict)
+    custom_probes: dict[str, PackProbeSpec] = Field(default_factory=dict)
+    cross_checks: dict[str, CrossSystemCheckSpec] = Field(default_factory=dict)
     pack_dir: str = ""
 
     @model_validator(mode="after")

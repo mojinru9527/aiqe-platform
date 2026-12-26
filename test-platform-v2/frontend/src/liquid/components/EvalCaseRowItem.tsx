@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Check, ChevronDown, ChevronUp, Pencil, RotateCw, UserCheck, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Pencil, Play, RotateCw, UserCheck, X } from 'lucide-react'
 import type { EvalCaseRow } from '../api'
 import { GlassBadge, GlassButton } from '../primitives'
 
@@ -27,6 +27,7 @@ interface Props {
   saving: boolean
   onSaveCase: (updated: EvalCaseRow) => Promise<void>
   onRerunCase?: (caseId: string) => Promise<void>
+  onDispatchAgent?: (caseId: string) => void
   onManualVerify?: (
     caseId: string,
     status: 'MANUAL_PASS' | 'MANUAL_FAIL' | 'PENDING_BACKEND',
@@ -34,7 +35,7 @@ interface Props {
   ) => Promise<void>
 }
 
-export function EvalCaseRowItem({ item, canEdit, saving, onSaveCase, onRerunCase, onManualVerify }: Props) {
+export function EvalCaseRowItem({ item, canEdit, saving, onSaveCase, onRerunCase, onDispatchAgent, onManualVerify }: Props) {
   const [editing, setEditing] = useState(false)
   const [verifying, setVerifying] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -80,6 +81,12 @@ export function EvalCaseRowItem({ item, canEdit, saving, onSaveCase, onRerunCase
           </GlassBadge>
           {item.evidence_source === 'AUTO' && <GlassBadge tone="accent">AI 实跑</GlassBadge>}
           {item.evidence_source === 'MANUAL' && <GlassBadge tone="warning">人工复核</GlassBadge>}
+          {onDispatchAgent && item.diff_status !== 'DEPRECATED' && (
+            <GlassButton size="sm" disabled={saving} aria-label={`派发Agent实测-${item.case_id}`} onClick={() => onDispatchAgent(item.case_id)}>
+              <Play className="size-3" aria-hidden="true" />
+              <span>Agent 实测</span>
+            </GlassButton>
+          )}
           {onRerunCase && item.diff_status !== 'DEPRECATED' && (
             <GlassButton size="sm" disabled={saving} aria-label={`重跑用例-${item.case_id}`} onClick={() => void onRerunCase(item.case_id)}>
               <RotateCw className="size-3" aria-hidden="true" />

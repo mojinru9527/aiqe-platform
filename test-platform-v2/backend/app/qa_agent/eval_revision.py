@@ -118,6 +118,9 @@ class EvalSuiteRevision(BaseModel):
     pack_rules_applied: list[str] = Field(default_factory=list)
     source_doc_summary: dict[str, Any] = Field(default_factory=dict)
     rounds_summary: list[dict[str, Any]] = Field(default_factory=list)
+    generation_mode: Literal["LLM_FIRST", "DETERMINISTIC_FALLBACK"] = "DETERMINISTIC_FALLBACK"
+    model_used: str = ""
+    degraded_reason: str = ""
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     revision_proof: str = ""
 
@@ -443,8 +446,13 @@ def generate_eval_suite(
     pack_business_rules: Sequence[dict[str, Any]] = (),
     source_doc_summary: dict[str, Any] | None = None,
     title: str = "",
+    llm_cases: Sequence[EvalCaseItem] = (),
+    llm_clarifications: Sequence[ClarificationQuestion] = (),
+    generation_mode: Literal["LLM_FIRST", "DETERMINISTIC_FALLBACK"] = "DETERMINISTIC_FALLBACK",
+    model_used: str = "",
+    degraded_reason: str = "",
 ) -> EvalSuiteRevision:
-    """Generate Rev 1 structured eval suite with coverage reconciliation & matched playbooks."""
+    """Generate Rev 1 structured eval suite (LLM-First when supplied, deterministic fallback otherwise)."""
     points = parse_requirement_points(requirements)
     if not points and not changed_files:
         raise ValueError("At least one requirement point or changed_file is required")
@@ -458,35 +466,75 @@ def generate_eval_suite(
         active_playbooks = [m.playbook for m in matched if m.recommended]
 
     cases: list[EvalCaseItem] = []
+    applied_rules: list[str] = []
 
-    # 1. Functional cases mapped 1:1 to every requirement point (business-aware!)
-    for idx, pt in enumerate(points, start=1):
-        pre, steps, oracle = _build_business_case_spec(pt, pack_slug)
-        cases.append(
-            EvalCaseItem(
-                case_id=f"FUNC-{pt.point_id}",
-                dimension="functional",
-                priority=pt.priority,
-                title=f"需求核验：{pt.text[:120]}",
-                preconditions=pre,
-                steps=steps,
-                oracle=oracle,
-                requirement_ref=pt.point_id,
-                status="NOT_RUN",
-                diff_status="ADDED",
-                blocks_release=pt.priority in ("P0", "P1"),
-            )
+    if llm_cases:
+        seen_ids: set[str] = set()
+        covered_refs: set[str] = set()
+        for item in llm_cases:
+            copied = item.model_copy(deep=True)
+            if copied.case_id in seen_ids:
+                continue
+            seen_ids.add(copied.case_id)
+            if copied.requirement_ref:
+                covered_refs.add(copied.requirement_ref)
+            cases.append(copied)
+        # Ensure every requirement point has at least one covering case
+        for pt in points:
+            if pt.point_id not in covered_refs:
+                pre, steps, oracle = _build_business_case_spec(pt, pack_slug)
+                cid = f"FUNC-{pt.point_id}"
+                if cid not in seen_ids:
+                    seen_ids.add(cid)
+                    cases.append(
+                        EvalCaseItem(
+                            case_id=cid,
+                            dimension="functional",
+                            priority=pt.priority,
+                            title=f"需求核验：{pt.text[:120]}",
+                            preconditions=pre,
+                            steps=steps,
+                            oracle=oracle,
+                            requirement_ref=pt.point_id,
+                            status="NOT_RUN",
+                            diff_status="ADDED",
+                            blocks_release=pt.priority in ("P0", "P1"),
+                        )
+                    )
+        clarifications = list(llm_clarifications) or build_clarification_questions(
+            points,
+            pack_rules=pack_business_rules,
+            source_doc_summary=source_doc_summary,
         )
+    else:
+        # 1. Functional cases mapped 1:1 to every requirement point (business-aware!)
+        for idx, pt in enumerate(points, start=1):
+            pre, steps, oracle = _build_business_case_spec(pt, pack_slug)
+            cases.append(
+                EvalCaseItem(
+                    case_id=f"FUNC-{pt.point_id}",
+                    dimension="functional",
+                    priority=pt.priority,
+                    title=f"需求核验：{pt.text[:120]}",
+                    preconditions=pre,
+                    steps=steps,
+                    oracle=oracle,
+                    requirement_ref=pt.point_id,
+                    status="NOT_RUN",
+                    diff_status="ADDED",
+                    blocks_release=pt.priority in ("P0", "P1"),
+                )
+            )
 
-    # 1.5 Senior QA atomic state-machine, payment sandbox, single-surface UI & admin-console closed-loop cases
-    cases.extend(build_atomic_lifecycle_and_admin_cases(points, pack_slug, EvalCaseItem))
-    cross_cases, applied_rules = build_pack_cross_collision_cases(points, pack_business_rules, pack_slug, EvalCaseItem)
-    cases.extend(cross_cases)
-    clarifications = build_clarification_questions(
-        points,
-        pack_rules=pack_business_rules,
-        source_doc_summary=source_doc_summary,
-    )
+        # 1.5 Deterministic Senior QA fallback expansion
+        cases.extend(build_atomic_lifecycle_and_admin_cases(points, pack_slug, EvalCaseItem))
+        cross_cases, applied_rules = build_pack_cross_collision_cases(points, pack_business_rules, pack_slug, EvalCaseItem)
+        cases.extend(cross_cases)
+        clarifications = build_clarification_questions(
+            points,
+            pack_rules=pack_business_rules,
+            source_doc_summary=source_doc_summary,
+        )
 
     # 2. Adversarial playbook cases
     for pb in active_playbooks:
@@ -530,6 +578,9 @@ def generate_eval_suite(
         clarification_questions=clarifications,
         pack_rules_applied=applied_rules,
         source_doc_summary=dict(source_doc_summary or {}),
+        generation_mode=generation_mode if llm_cases else "DETERMINISTIC_FALLBACK",
+        model_used=model_used,
+        degraded_reason="" if (llm_cases and generation_mode == "LLM_FIRST") else degraded_reason,
     )
     return _seal_revision(rev)
 

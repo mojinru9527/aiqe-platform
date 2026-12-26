@@ -13,8 +13,10 @@ import yaml
 from app.qa_agent.schema import (
     ActorSpec,
     AuthProfile,
+    CrossSystemCheckSpec,
     EnvironmentProfile,
     OracleRuleSpec,
+    PackProbeSpec,
     ProjectPackConfig,
     ResolverSpec,
     RiskPolicyConfig,
@@ -166,6 +168,35 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
             scenarios[sc.scenario_id] = sc
 
     has_v2 = bool(ui_map or actors or oracles or scenarios or project_raw.get("pack_version") == "v2")
+    custom_probes: dict[str, PackProbeSpec] = {}
+    probes_dir = pack_dir / "probes"
+    if probes_dir.is_dir():
+        import ast as _ast
+
+        for py_file in sorted(probes_dir.glob("*.py")):
+            if py_file.name.startswith("_"):
+                continue
+            code_text = py_file.read_text(encoding="utf-8", errors="ignore")[:32768]
+            title = py_file.stem
+            try:
+                doc = _ast.get_docstring(_ast.parse(code_text))
+                if doc:
+                    title = doc.strip().splitlines()[0][:120]
+            except SyntaxError:
+                pass
+            custom_probes[py_file.stem] = PackProbeSpec(
+                probe_id=py_file.stem,
+                title=title,
+                path=str(py_file),
+                code=code_text,
+            )
+
+    cross_checks_raw = _load_yaml_file(pack_dir / "cross_checks.yaml")
+    cross_checks: dict[str, CrossSystemCheckSpec] = {}
+    for chk_id, chk_val in (cross_checks_raw.get("checks") or cross_checks_raw or {}).items():
+        if isinstance(chk_val, dict):
+            cross_checks[chk_id] = CrossSystemCheckSpec.model_validate({"check_id": chk_id, **chk_val})
+
     pack = ProjectPackConfig(
         slug=str(project_raw.get("slug") or pack_dir.name),
         display_name=str(project_raw.get("display_name") or pack_dir.name),
@@ -183,6 +214,8 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
         actors=actors,
         oracles=oracles,
         scenarios=scenarios,
+        custom_probes=custom_probes,
+        cross_checks=cross_checks,
         pack_dir=str(pack_dir),
     )
     violations = validate_pack_security(pack)
@@ -232,6 +265,17 @@ def validate_pack_security(pack: ProjectPackConfig) -> list[str]:
                         violations.append(
                             f"scenario {sc.scenario_id} requires non-empty teardown_steps for production canary mode"
                         )
+    if pack.custom_probes:
+        from app.qa_agent.code_sandbox import validate_sandbox_script
+
+        for probe in pack.custom_probes.values():
+            if not probe.code.strip():
+                continue
+            audit = validate_sandbox_script(probe.code)
+            if not audit.ok:
+                violations.append(
+                    f"probe {probe.probe_id} failed AST security audit: {'; '.join(audit.violations[:3])}"
+                )
     return violations
 
 

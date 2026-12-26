@@ -503,9 +503,11 @@ def run_frozen_session(
     session_id: str,
     plan_digest: str,
     human_confirmed: bool = False,
+    user_id: int = 0,
     scenario_executor: PackV2ScenarioExecutor | None = None,
     suite_runner: Any = None,
     react_runner: Any = None,
+    sandbox_runner: Any = None,
     circuit_breaker: CircuitBreaker | None = None,
     max_retries: int = 0,
     existing_fingerprints: list[str] | None = None,
@@ -514,6 +516,26 @@ def run_frozen_session(
 ) -> dict[str, Any]:
     session = _load_session(project_id, session_id, db=db)
     pack = _resolve_pack(session.pack_slug, db=db, project_id=project_id)
+    if (
+        scenario_executor is None
+        or suite_runner is None
+        or react_runner is None
+        or sandbox_runner is None
+    ):
+        from app.qa_agent.engine.executors import build_default_executors
+
+        defaults = build_default_executors(
+            db,
+            project_id,
+            user_id,
+            run_id=session_id,
+            pack=pack,
+            environment=session.environment,
+        )
+        scenario_executor = scenario_executor or defaults["scenario_executor"]
+        suite_runner = suite_runner or defaults["suite_runner"]
+        react_runner = react_runner or defaults["react_runner"]
+        sandbox_runner = sandbox_runner or defaults["sandbox_runner"]
     try:
         completed = asyncio.run(
             execute_frozen_plan(
@@ -523,6 +545,7 @@ def run_frozen_session(
                 scenario_executor=scenario_executor,
                 suite_runner=suite_runner,
                 react_runner=react_runner,
+                sandbox_runner=sandbox_runner,
                 human_confirmed=human_confirmed,
                 circuit_breaker=circuit_breaker,
                 max_retries=max_retries,

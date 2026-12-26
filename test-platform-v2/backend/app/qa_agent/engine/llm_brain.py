@@ -1,0 +1,432 @@
+"""LLM-First Senior QA Brain (Eval Design, Clarifications & Multimodal Root-Cause).
+
+Always prefers the configured LLM / VLM (`app.services.ai_client`) grounded in the active
+Project Pack's business rules, knowledge docs, and OpenAPI catalog. Reports explicit
+`generation_mode` (`LLM_FIRST` vs `DETERMINISTIC_FALLBACK`) and `degraded_reason` — never
+pretending a regex template was produced by an LLM.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+from collections.abc import Sequence
+from typing import Any, Literal
+
+from sqlalchemy.orm import Session
+
+from app.qa_agent.eval_depth import ClarificationQuestion
+from app.qa_agent.eval_revision import CaseDimension, EvalCaseItem, RequirementPoint
+from app.qa_agent.root_cause_drilldown import (
+    DiagnosticStepRecord,
+    RootCauseCategory,
+    RootCauseDefectCard,
+    run_root_cause_drilldown,
+)
+from app.qa_agent.schema import ProjectPackConfig
+from app.services import ai_client
+
+_VALID_DIMENSIONS: frozenset[str] = frozenset(
+    {
+        "functional",
+        "lifecycle_ui",
+        "admin_ops",
+        "domain_cross",
+        "security",
+        "concurrency",
+        "i18n",
+        "input_boundary",
+        "resilience",
+        "media",
+        "rate_limit",
+    }
+)
+_VALID_PRIORITIES: frozenset[str] = frozenset({"P0", "P1", "P2"})
+_VALID_CLR_CATS: frozenset[str] = frozenset(
+    {"spec_source", "time_boundary", "payment", "domain_scope", "admin_ops", "contract_oracle"}
+)
+_VALID_RC_CATS: frozenset[str] = frozenset(
+    {
+        "MISSING_OPTIMISTIC_LOCK",
+        "RATE_LIMIT_MISCONFIGURED",
+        "SECURITY_HEADER_OR_COOKIE_GAP",
+        "VALIDATION_SCHEMA_OR_TRACE_LEAK",
+        "WS_PROTOCOL_OR_RECONNECT_ERROR",
+        "BACKEND_5XX_INTERNAL_ERROR",
+        "AUTH_OR_PERMISSION_BOUNDARY",
+        "CONFIG_RULE_MISMATCH",
+        "UNKNOWN_ASSERTION_FAILURE",
+    }
+)
+_VALID_EXEC_HINTS: frozenset[str] = frozenset(
+    {
+        "browser_vlm",
+        "api_multi_role",
+        "code_act",
+        "mobile_device",
+        "redline_guardrail",
+        "http_endpoint",
+        "http_reachability",
+        "browser_or_manual",
+    }
+)
+
+_EVAL_SYSTEM_PROMPT = """你是一名资深测试架构师（Senior QA Architect）。请根据输入的需求条目、项目私有业务规则、领域知识与变更文件，设计可执行的结构化评测用例与上线前关键澄清问题。
+
+必须只返回一个合法 JSON 对象，结构如下：
+{
+  "cases": [
+    {
+      "case_id": "简短唯一大写ID，如 FUNC-REQ-01 / LIFE-EXP-01 / CROSS-RULE-01",
+      "dimension": "functional|lifecycle_ui|admin_ops|domain_cross|security|concurrency|i18n|input_boundary|resilience|media|rate_limit",
+      "priority": "P0|P1|P2",
+      "title": "清晰的中文测试标题",
+      "preconditions": "前置条件与账号角色",
+      "steps": ["可执行步骤1", "可执行步骤2"],
+      "oracle": {
+        "expected_behavior": "可证伪的预期结果",
+        "verifiability": "browser_vlm|api_multi_role|code_act|mobile_device|redline_guardrail|http_endpoint",
+        "execution_hint": "browser_vlm|api_multi_role|code_act|mobile_device|redline_guardrail|http_endpoint",
+        "roles": ["普通用户"],
+        "target_paths": []
+      },
+      "requirement_ref": "对应的 REQ-xx，跨规则可留空"
+    }
+  ],
+  "clarification_questions": [
+    {
+      "question_id": "CLR-01",
+      "category": "spec_source|time_boundary|payment|domain_scope|admin_ops|contract_oracle",
+      "severity": "BLOCKER|WARN",
+      "question": "需要研发/产品在冻结基线前明确的具体问题",
+      "why_it_matters": "为什么遗漏会导致线上事故或测试无法判定"
+    }
+  ]
+}
+
+要求：
+- 每个需求条目至少有 1 条对应 `requirement_ref` 的用例。
+- 涉及状态机、权限越权、多角色/跨系统一致性、资金红线、缓存 TTL、移动端 RTL 或并发乐观锁时，主动拆分原子可判定用例。
+- 禁止编造未经提供的内部域名或凭据。"""
+
+_ROOT_CAUSE_SYSTEM_PROMPT = """你是一名资深灰盒测试诊断工程师。结合失败现象、HTTP 状态、脱敏响应头、响应体、Console/WS 错误与可选截图，输出精准的根因缺陷卡片 JSON：
+{
+  "root_cause_category": "MISSING_OPTIMISTIC_LOCK|RATE_LIMIT_MISCONFIGURED|SECURITY_HEADER_OR_COOKIE_GAP|VALIDATION_SCHEMA_OR_TRACE_LEAK|WS_PROTOCOL_OR_RECONNECT_ERROR|BACKEND_5XX_INTERNAL_ERROR|AUTH_OR_PERMISSION_BOUNDARY|CONFIG_RULE_MISMATCH|UNKNOWN_ASSERTION_FAILURE",
+  "severity": "P0|P1|P2",
+  "root_cause_summary": "一句直击根因的中文结论（禁止泛泛复述失败现象）",
+  "fix_suggestion": "具体可执行的工程修复建议",
+  "confidence": 0.85
+}"""
+
+
+def _safe_pack_context(pack: ProjectPackConfig | None, query: str) -> tuple[str, list[dict[str, Any]]]:
+    if pack is None:
+        return "", []
+    try:
+        from app.qa_agent.react_agent import (
+            _search_catalog,
+            load_pack_api_catalog,
+            load_pack_knowledge_context,
+        )
+
+        knowledge = load_pack_knowledge_context(pack, max_chars=4000)
+        catalog = load_pack_api_catalog(pack)
+        endpoints = _search_catalog(catalog, query, limit=12) if catalog else []
+        return knowledge, endpoints
+    except Exception:
+        return "", []
+
+
+def _normalize_llm_case(raw: dict[str, Any], idx: int, valid_req_ids: set[str]) -> EvalCaseItem | None:
+    title = str(raw.get("title") or "").strip()
+    if not title:
+        return None
+    cid = str(raw.get("case_id") or f"LLM-CASE-{idx:02d}").strip()[:80]
+    dim_raw = str(raw.get("dimension") or "functional").strip()
+    dim: CaseDimension = dim_raw if dim_raw in _VALID_DIMENSIONS else "functional"  # type: ignore[assignment]
+    prio_raw = str(raw.get("priority") or "P1").strip().upper()
+    prio: Literal["P0", "P1", "P2"] = prio_raw if prio_raw in _VALID_PRIORITIES else "P1"  # type: ignore[assignment]
+    raw_steps = raw.get("steps")
+    steps = [str(s).strip() for s in raw_steps if str(s).strip()][:10] if isinstance(raw_steps, list) else []
+    oracle_raw = raw.get("oracle") if isinstance(raw.get("oracle"), dict) else {}
+    oracle = dict(oracle_raw)
+    hint = str(oracle.get("execution_hint") or oracle.get("verifiability") or "browser_vlm").strip()
+    if hint not in _VALID_EXEC_HINTS:
+        hint = "browser_vlm"
+    oracle["execution_hint"] = hint
+    oracle.setdefault("verifiability", hint)
+    oracle.setdefault("expected_behavior", title)
+    req_ref = str(raw.get("requirement_ref") or "").strip()
+    if req_ref and req_ref not in valid_req_ids:
+        req_ref = ""
+    return EvalCaseItem(
+        case_id=cid,
+        dimension=dim,
+        priority=prio,
+        title=title[:220],
+        preconditions=str(raw.get("preconditions") or "").strip()[:500],
+        steps=steps or [f"执行核验：{title[:120]}"],
+        oracle=oracle,
+        requirement_ref=req_ref,
+        status="NOT_RUN",
+        diff_status="ADDED",
+        blocks_release=prio in ("P0", "P1"),
+    )
+
+
+def _normalize_llm_clarification(raw: dict[str, Any], idx: int) -> ClarificationQuestion | None:
+    question = str(raw.get("question") or "").strip()
+    if not question:
+        return None
+    cat_raw = str(raw.get("category") or "contract_oracle").strip()
+    cat = cat_raw if cat_raw in _VALID_CLR_CATS else "contract_oracle"
+    sev_raw = str(raw.get("severity") or "WARN").strip().upper()
+    sev: Literal["BLOCKER", "WARN"] = "BLOCKER" if sev_raw == "BLOCKER" else "WARN"
+    return ClarificationQuestion(
+        question_id=str(raw.get("question_id") or f"CLR-LLM-{idx:02d}").strip()[:40],
+        category=cat,  # type: ignore[arg-type]
+        severity=sev,
+        question=question[:500],
+        why_it_matters=str(raw.get("why_it_matters") or "影响断言准确性与发布准出判断").strip()[:500],
+    )
+
+
+def _safe_resolve_ai_config(db: Session | None, project_id: int) -> Any | None:
+    if db is None:
+        return None
+    try:
+        return ai_client.resolve_config(db, project_id)
+    except Exception:
+        return None
+
+
+def generate_eval_cases_with_llm(
+    db: Session | None,
+    project_id: int,
+    *,
+    pack: ProjectPackConfig | None,
+    version_code: str,
+    points: Sequence[RequirementPoint],
+    changed_files: Sequence[str] = (),
+    pack_business_rules: Sequence[dict[str, Any]] = (),
+    source_doc_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Generate structured eval cases & clarifications via LLM, or honestly report fallback."""
+    if _safe_resolve_ai_config(db, project_id) is None:
+        return {
+            "used_llm": False,
+            "generation_mode": "DETERMINISTIC_FALLBACK",
+            "model_used": "",
+            "degraded_reason": "未配置可用 LLM 模型，已降级为确定性规则生成",
+            "cases": [],
+            "clarification_questions": [],
+        }
+
+    query_text = " ".join(p.text for p in points)[:400]
+    knowledge_ctx, matched_endpoints = _safe_pack_context(pack, query_text)
+    pack_slug = pack.slug if pack else ""
+
+    from app.qa_agent.engine.flywheel import (
+        load_approved_selector_overrides,
+        load_effective_knowledge_rules,
+    )
+
+    effective_rules = load_effective_knowledge_rules(
+        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=30
+    )
+    selector_overrides = load_approved_selector_overrides(
+        db, project_id=project_id, pack_slug=pack_slug
+    )
+    flywheel_rules = [r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal")]
+    merged_rules: list[dict[str, Any]] = []
+    seen_rule_titles: set[str] = set()
+    for r in [*effective_rules, *[br for br in pack_business_rules if isinstance(br, dict)]]:
+        key = str(r.get("title") or r.get("name") or r.get("id") or "").strip().lower()
+        if not key or key in seen_rule_titles:
+            continue
+        seen_rule_titles.add(key)
+        merged_rules.append(r)
+
+    payload = {
+        "pack_slug": pack_slug,
+        "version_code": version_code,
+        "requirement_points": [p.model_dump(mode="json") for p in points[:40]],
+        "changed_files": list(changed_files[:40]),
+        "business_rules": merged_rules[:30],
+        "flywheel_learned_rules": flywheel_rules[:20],
+        "approved_selector_overrides": selector_overrides,
+        "domain_knowledge_excerpt": knowledge_ctx[:3000],
+        "matched_api_endpoints": matched_endpoints,
+        "source_doc_summary": dict(source_doc_summary or {}),
+    }
+
+    try:
+        resp = ai_client.chat_completions_full(
+            db,
+            project_id,
+            system_prompt=_EVAL_SYSTEM_PROMPT,
+            user_message=json.dumps(payload, ensure_ascii=False),
+            max_tokens=3200,
+            temperature=0.2,
+            json_mode=True,
+        )
+        parsed = ai_client.parse_json_object(resp.get("content") or "")
+        model_used = str(resp.get("model_name") or "")
+    except Exception as exc:
+        return {
+            "used_llm": False,
+            "generation_mode": "DETERMINISTIC_FALLBACK",
+            "model_used": "",
+            "degraded_reason": f"LLM 调用失败（{type(exc).__name__}），已降级为确定性规则生成",
+            "cases": [],
+            "clarification_questions": [],
+        }
+
+    valid_req_ids = {p.point_id for p in points}
+    cases: list[EvalCaseItem] = []
+    seen_ids: set[str] = set()
+    for idx, raw_case in enumerate(parsed.get("cases") or [], start=1):
+        if not isinstance(raw_case, dict):
+            continue
+        item = _normalize_llm_case(raw_case, idx, valid_req_ids)
+        if item is not None and item.case_id not in seen_ids:
+            seen_ids.add(item.case_id)
+            cases.append(item)
+
+    clarifications: list[ClarificationQuestion] = []
+    seen_q: set[str] = set()
+    for idx, raw_q in enumerate(parsed.get("clarification_questions") or [], start=1):
+        if not isinstance(raw_q, dict):
+            continue
+        q = _normalize_llm_clarification(raw_q, idx)
+        if q is not None and q.question_id not in seen_q:
+            seen_q.add(q.question_id)
+            clarifications.append(q)
+
+    if not cases:
+        return {
+            "used_llm": False,
+            "generation_mode": "DETERMINISTIC_FALLBACK",
+            "model_used": model_used,
+            "degraded_reason": "LLM 返回用例列表为空，已降级为确定性规则生成",
+            "cases": [],
+            "clarification_questions": clarifications,
+        }
+
+    return {
+        "used_llm": True,
+        "generation_mode": "LLM_FIRST",
+        "model_used": model_used,
+        "degraded_reason": "",
+        "cases": cases,
+        "clarification_questions": clarifications,
+        "flywheel_rules_injected": len(flywheel_rules),
+    }
+
+
+def diagnose_root_cause_with_llm(
+    db: Session | None,
+    project_id: int,
+    *,
+    case_id: str,
+    title: str,
+    failure_reason: str,
+    pack_slug: str = "",
+    http_status: int = 0,
+    response_headers: dict[str, str] | None = None,
+    response_body: str = "",
+    ws_frames: Sequence[dict[str, Any]] = (),
+    console_errors: Sequence[Any] = (),
+    screenshot_png: bytes | None = None,
+    evidence_refs: Sequence[str] = (),
+) -> RootCauseDefectCard:
+    """Synthesize a grey-box RootCauseDefectCard via LLM/VLM, falling back cleanly to rules."""
+    baseline = run_root_cause_drilldown(
+        case_id=case_id,
+        title=title,
+        failure_reason=failure_reason,
+        http_status=http_status,
+        response_headers=response_headers,
+        response_body=response_body,
+        ws_frames=ws_frames,
+        evidence_refs=evidence_refs,
+    )
+    if _safe_resolve_ai_config(db, project_id) is None:
+        return baseline
+
+    diag_payload: dict[str, Any] = {
+        "case_id": case_id,
+        "title": title,
+        "failure_reason": failure_reason,
+        "http_status": http_status,
+        "response_headers": {k.lower(): str(v)[:200] for k, v in list((response_headers or {}).items())[:20]},
+        "response_body_excerpt": (response_body or "")[:1200],
+        "ws_frames_excerpt": list(ws_frames[:5]),
+        "console_errors": [str(e)[:240] for e in list(console_errors)[:8]],
+        "baseline_category": baseline.root_cause_category,
+    }
+    if pack_slug:
+        from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+
+        learned = [
+            r
+            for r in load_effective_knowledge_rules(db, project_id=project_id, pack_slug=pack_slug, max_rules=16)
+            if r.get("source") in ("feedback_flywheel", "approved_heal")
+        ][:8]
+        if learned:
+            diag_payload["learned_business_rules"] = learned
+    images = None
+    if screenshot_png:
+        images = [
+            {
+                "mime_type": "image/png",
+                "data_base64": base64.b64encode(screenshot_png).decode("ascii"),
+            }
+        ]
+
+    try:
+        resp = ai_client.chat_completions_full(
+            db,
+            project_id,
+            system_prompt=_ROOT_CAUSE_SYSTEM_PROMPT,
+            user_message=json.dumps(diag_payload, ensure_ascii=False),
+            max_tokens=1000,
+            temperature=0.1,
+            json_mode=True,
+            images=images,
+        )
+        parsed = ai_client.parse_json_object(resp.get("content") or "")
+    except Exception:
+        return baseline
+
+    cat_raw = str(parsed.get("root_cause_category") or baseline.root_cause_category).strip()
+    cat: RootCauseCategory = cat_raw if cat_raw in _VALID_RC_CATS else baseline.root_cause_category  # type: ignore[assignment]
+    sev_raw = str(parsed.get("severity") or baseline.severity).strip().upper()
+    sev: Literal["P0", "P1", "P2"] = sev_raw if sev_raw in _VALID_PRIORITIES else baseline.severity  # type: ignore[assignment]
+    summary = str(parsed.get("root_cause_summary") or baseline.root_cause_summary).strip()[:500]
+    fix = str(parsed.get("fix_suggestion") or baseline.fix_suggestion).strip()[:500]
+    try:
+        conf = max(0.0, min(1.0, float(parsed.get("confidence", baseline.confidence))))
+    except (TypeError, ValueError):
+        conf = baseline.confidence
+
+    steps = list(baseline.diagnostic_steps)
+    if len(steps) < 3:
+        steps.append(
+            DiagnosticStepRecord(
+                step_no=len(steps) + 1,
+                kind="error_body_ws_analysis",
+                summary=f"LLM/VLM 综合诊断完成（model={resp.get('model_name') or 'configured'}, vlm={bool(images)}）",
+                evidence={"category": cat, "confidence": conf, "used_vlm": bool(images)},
+            )
+        )
+    return baseline.model_copy(
+        update={
+            "root_cause_category": cat,
+            "severity": sev,
+            "root_cause_summary": summary,
+            "fix_suggestion": fix,
+            "confidence": conf,
+            "diagnostic_steps": steps[:3],
+        }
+    )

@@ -680,8 +680,32 @@ def run_react_qa_session(
         for s in pack.suites.values()
         if "local-mock-only" not in (s.tags or [])
     ]
+    flywheel_rules: list[dict[str, Any]] = []
+    approved_selectors: dict[str, str] = {}
+    try:
+        from app.qa_agent.engine.flywheel import (
+            load_approved_selector_overrides,
+            load_effective_knowledge_rules,
+        )
+
+        flywheel_rules = [
+            r
+            for r in load_effective_knowledge_rules(
+                db, project_id=project_id, pack_slug=pack.slug, pack=pack, max_rules=20
+            )
+            if r.get("source") in ("feedback_flywheel", "approved_heal")
+        ][:15]
+        approved_selectors = load_approved_selector_overrides(
+            db, project_id=project_id, pack_slug=pack.slug
+        )
+    except Exception:
+        flywheel_rules = []
+        approved_selectors = {}
+
     initial_context = {
         "matched_rules": rule_hits(pack, instruction),
+        "learned_flywheel_rules": flywheel_rules,
+        "approved_selectors": approved_selectors,
         "matched_endpoints": _search_catalog(catalog, instruction, limit=3),
         "project": {
             "slug": pack.slug,

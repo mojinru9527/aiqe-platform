@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Globe, Lock, Plus, Users } from 'lucide-react'
+import { Bot, Globe, Lock, Plus, Smartphone, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { createAiProvider, fetchAiProviders, testAiProviderConnection } from '@/api/aiConfig'
 import type { QaPackSummary } from '@/api/qaAgent'
 import { GlassBadge, GlassButton, GlassDrawer } from '../primitives'
 import { useLiquidStore, type SettingsTab } from '../store'
+import { DevicePoolTab } from './DevicePoolTab'
 import { EnvironmentManager } from './EnvironmentManager'
 import { PackSafetyAccountsTab } from './PackSafetyAccountsTab'
 
 const TABS = [
   { id: 'envs' as SettingsTab, label: '目标环境管理', Icon: Globe },
+  { id: 'devices' as SettingsTab, label: '真机设备池', Icon: Smartphone },
   { id: 'llm' as SettingsTab, label: 'AI 模型', Icon: Bot },
   { id: 'accounts' as SettingsTab, label: '账号角色池', Icon: Users },
   { id: 'safety' as SettingsTab, label: '安全红线', Icon: Lock },
@@ -106,6 +108,8 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
       </div>
 
       {settingsTab === 'envs' && <EnvironmentManager />}
+
+      {settingsTab === 'devices' && <DevicePoolTab />}
 
       {settingsTab === 'llm' && (
         <div className="space-y-3">

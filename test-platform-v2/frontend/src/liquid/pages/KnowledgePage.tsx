@@ -3,6 +3,7 @@ import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { fetchQaPackDetail } from '@/api/qaAgent'
 import { listHealProposals, listKnowledgeFeedback, reviewHealProposal } from '../api'
+import { PackExtensionsCard } from '../components/PackExtensionsCard'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
@@ -210,6 +211,7 @@ export default function KnowledgePage() {
           )}
         </GlassPanel>
       </div>
+      <PackExtensionsCard />
     </div>
   )
 }

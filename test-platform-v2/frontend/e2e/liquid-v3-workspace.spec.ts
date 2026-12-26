@@ -246,11 +246,55 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     await page.route('**/api/v1/qa-agent/schedules**', (route) =>
       route.fulfill({ json: { code: 0, data: [] } }),
     )
+
+    await page.route('**/api/v1/qa-agent/health-summary**', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            environment: 'test',
+            target_url: 'https://test.example.org',
+            env_status: 'healthy',
+            env_latency_ms: 90,
+            online_devices: 1,
+            llm_ready: true,
+            vlm_ready: true,
+            model_name: 'gemini-2.5-pro',
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/devices**', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: {
+            desktop_client: { device_id: 'desktop_chromium', platform: 'desktop', model: 'Chromium', status: 'ready' },
+            devices: [],
+            summary: { total: 0, ready: 0, android: 0, ios: 0 },
+          },
+        },
+      }),
+    )
+
+    await page.route('**/api/v1/qa-agent/v2/runs**', (route) =>
+      route.fulfill({
+        json: {
+          code: 0,
+          data: { total: 0, items: [] },
+        },
+      }),
+    )
   })
 
   test('toggles 2-theme Liquid Glass, navigates all 4 destinations, switches prod dual-mode, and redirects legacy routes', async ({
     page,
   }) => {
+    await page.goto('/v3/workspace')
+    await expect(page.getByText('今天要测试什么？')).toBeVisible()
+    await expect(page.getByRole('button', { name: '新建测试' })).toBeVisible()
+
     await page.goto('/v3/version')
 
     await expect(page.getByText('结构化需求评测集审阅')).toBeVisible()

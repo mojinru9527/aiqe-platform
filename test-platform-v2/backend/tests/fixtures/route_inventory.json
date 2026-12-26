@@ -1,5 +1,5 @@
 {
-  "count": 518,
+  "count": 530,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1122,6 +1122,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/health-summary",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/knowledge-feedback",
       "method": "GET"
     },
@@ -1242,6 +1246,10 @@
       "method": "DELETE"
     },
     {
+      "path": "/api/v1/qa-agent/packs/{slug}/extensions",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/packs/{slug}/integrations",
       "method": "POST"
     },
@@ -1251,6 +1259,10 @@
     },
     {
       "path": "/api/v1/qa-agent/packs/{slug}/preflight",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/probes/{probe_id}/run",
       "method": "POST"
     },
     {
@@ -1356,6 +1368,42 @@
     {
       "path": "/api/v1/qa-agent/sources",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/cross-system-check",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/artifacts/{artifact_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/crystallize",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/events",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/feedback",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/intervene",
+      "method": "POST"
     },
     {
       "path": "/api/v1/qa-agent/versions",
