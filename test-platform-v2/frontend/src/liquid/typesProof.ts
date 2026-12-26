@@ -9,6 +9,16 @@ export interface RequirementPointItem {
   expected_oracle?: Record<string, unknown>
 }
 
+export interface ClarificationQuestionItem {
+  question_id: string
+  category: string
+  severity: 'BLOCKER' | 'WARN'
+  question: string
+  why_it_matters: string
+  status: 'OPEN' | 'CLARIFIED'
+  answer: string
+}
+
 export interface EvalCaseExecutionRecord {
   round_no: number
   executed_at: string

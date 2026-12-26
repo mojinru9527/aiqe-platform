@@ -305,13 +305,14 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
 
     # 4. Execute Rev 1 against mocked reachable target:
     #    - REQ-01 (redline guardrail) -> PASS (real SandboxHttpGuard block proof!)
-    #    - REQ-02 (interactive VIP/role UI) -> NEEDS_VERIFY (NEVER fake PASS from GET / 200!)
+    #    - FUNC-ADMIN-CONFIG-LOCK (require_etag) -> PASS when ETag header present
+    #    - REQ-02 + atomic lifecycle/UI/admin/cross cases -> NEEDS_VERIFY (NEVER fake PASS!)
     #    - REQ-03 (in-development) -> PENDING_BACKEND
     def _ok_transport(_req: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
             text="<html><body>VIP Benefits</body></html>",
-            headers={"strict-transport-security": "max-age=31536000"},
+            headers={"strict-transport-security": "max-age=31536000", "etag": '"v1"'},
         )
 
     ok_factory = lambda t: httpx.Client(transport=httpx.MockTransport(_ok_transport), timeout=t)
@@ -330,13 +331,15 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert r_exec.status_code == 200, r_exec.text
     exec_data = r_exec.json()["data"]
     assert exec_data["round_summary"]["round_no"] == 1
-    # 3 primary business cases + 5 auto-expanded lifecycle/frontend-display cases = 8 cases
-    assert exec_data["round_summary"]["executed_count"] == 8
+    total_cases = len(exec_data["revision"]["cases"])
+    assert total_cases >= 18
+    assert exec_data["round_summary"]["executed_count"] == total_cases
     assert exec_data["round_summary"]["reused_pass_count"] == 0
-    assert exec_data["round_summary"]["passed"] == 1
-    assert exec_data["round_summary"]["needs_verify"] == 6
+    # REQ-01 (redline guardrail) + FUNC-ADMIN-CONFIG-LOCK (ETag present) = 2 PASS
+    assert exec_data["round_summary"]["passed"] == 2
     assert exec_data["round_summary"]["pending_backend"] == 1
-    assert exec_data["trace_count"] == 8
+    assert exec_data["round_summary"]["needs_verify"] == total_cases - 3
+    assert exec_data["trace_count"] == total_cases
     eval_sid = exec_data["session_id"]
 
     # Verify evalexec session integrates seamlessly with feedback-candidates, repro-pack, release-decision & sandbox-probe (0 HTTP 500s!)
@@ -355,18 +358,30 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert cases_by_id["FUNC-REQ-01"]["evidence_source"] == "AUTO"
     assert cases_by_id["FUNC-REQ-02"]["status"] == "NEEDS_VERIFY"
     assert cases_by_id["FUNC-REQ-03"]["status"] == "PENDING_BACKEND"
-    # Verify Senior QA 1->N automatic lifecycle & frontend display expansion (PR-O)
+    # Verify Senior QA PR-P atomic lifecycle, payment sandbox, single-surface UI & admin-console cases
     for exp_id in (
         "FUNC-LIFE-ACTIVE",
         "FUNC-LIFE-EXPIRED",
+        "FUNC-LIFE-TIME-TZ",
         "FUNC-LIFE-RENEWAL",
-        "FUNC-LIFE-UI-DISPLAY",
+        "FUNC-LIFE-PAY-SANDBOX",
         "FUNC-LIFE-SWITCH-HYGIENE",
+        "FUNC-LIFE-ERROR-FALLBACK",
+        "FUNC-UI-HEADER-BADGE",
+        "FUNC-UI-CARD-CTA",
+        "FUNC-UI-BIZ-SURFACE",
+        "FUNC-UI-PC-H5-I18N",
+        "FUNC-ADMIN-GRANT-REVOKE",
+        "FUNC-ADMIN-CONFIG-LOCK",
+        "FUNC-ADMIN-AUDIT-RBAC",
+        "FUNC-ADMIN-SESSION-MUTEX",
     ):
         assert exp_id in cases_by_id
-        assert cases_by_id[exp_id]["status"] == "NEEDS_VERIFY"
+        expected_st = "PASS" if exp_id == "FUNC-ADMIN-CONFIG-LOCK" else "NEEDS_VERIFY"
+        assert cases_by_id[exp_id]["status"] == expected_st
+    assert len(exec_data["revision"]["clarification_questions"]) >= 4
 
-    # Round 2 in incremental mode must transparently report reused_pass_count == 1 (only re-runs the 7 non-PASS cases)
+    # Round 2 in incremental mode must transparently report reused_pass_count == 2 (only re-runs non-PASS cases)
     with patch.object(acceptance_engine, "execute_eval_revision", side_effect=_patched_exec):
         r_exec_inc = client.post(
             f"/api/v1/qa-agent/eval-revisions/{revision_id}/execute",
@@ -374,8 +389,8 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
             headers=headers,
         )
     assert r_exec_inc.status_code == 200
-    assert r_exec_inc.json()["data"]["round_summary"]["reused_pass_count"] == 1
-    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == 7
+    assert r_exec_inc.json()["data"]["round_summary"]["reused_pass_count"] == 2
+    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == total_cases - 2
 
     # GO is blocked by BOTH NEEDS_REAL_VERIFICATION and IN_DEV_PENDING_BACKEND!
     r_ready_2 = client.get(f"/api/v1/qa-agent/versions/{version_id}/readiness", headers=headers)
@@ -386,23 +401,17 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert "IN_DEV_PENDING_BACKEND" in gate_codes_2
 
     # 5. QA manually verifies all NEEDS_VERIFY & PENDING_BACKEND cases -> Readiness flips to GO!
-    for cid, note in (
-        ("FUNC-REQ-02", "实测未登录弹出登录引导，普通账号访问 VIP 接口返回 403"),
-        ("FUNC-REQ-03", "联调环境已部署，实测 VIP 账号播放无广告响应正常"),
-        ("FUNC-LIFE-ACTIVE", "实测 VIP 开通即时生效且刷新/重登持久一致"),
-        ("FUNC-LIFE-EXPIRED", "实测过期 VIP 自动降级，前端缓存失效且后端返回 403"),
-        ("FUNC-LIFE-RENEWAL", "实测续费顺延与过期重激活状态转换正确"),
-        ("FUNC-LIFE-UI-DISPLAY", "实测未开通/生效中/已过期三态徽章与权益页卡片一致"),
-        ("FUNC-LIFE-SWITCH-HYGIENE", "实测 VIP 退出切普通账号后无任何标识与缓存残留"),
-    ):
-        r_manual = client.post(
-            f"/api/v1/qa-agent/eval-revisions/{revision_id}/cases/{cid}/manual-verify",
-            json={"status": "MANUAL_PASS", "evidence_note": note, "screenshot_ref": f"evidence://{cid}.png"},
-            headers=headers,
-        )
-        assert r_manual.status_code == 200, r_manual.text
-        assert r_manual.json()["data"]["case"]["status"] == "MANUAL_PASS"
-        assert r_manual.json()["data"]["case"]["evidence_source"] == "MANUAL"
+    for c in exec_data["revision"]["cases"]:
+        if c["status"] in ("NEEDS_VERIFY", "PENDING_BACKEND"):
+            cid = c["case_id"]
+            r_manual = client.post(
+                f"/api/v1/qa-agent/eval-revisions/{revision_id}/cases/{cid}/manual-verify",
+                json={"status": "MANUAL_PASS", "evidence_note": f"已实测核验 {cid}", "screenshot_ref": f"evidence://{cid}.png"},
+                headers=headers,
+            )
+            assert r_manual.status_code == 200, r_manual.text
+            assert r_manual.json()["data"]["case"]["status"] == "MANUAL_PASS"
+            assert r_manual.json()["data"]["case"]["evidence_source"] == "MANUAL"
 
     r_ready_3 = client.get(f"/api/v1/qa-agent/versions/{version_id}/readiness", headers=headers)
     ready_3 = r_ready_3.json()["data"]
@@ -490,3 +499,27 @@ def test_prn_batch_playbook_execution_with_real_failure_and_root_cause(client, d
     assert len(failed_cases) >= 1
     assert failed_cases[0]["root_cause_card"] is not None
     assert failed_cases[0]["root_cause_card"]["root_cause_summary"]
+
+
+def test_prp_pack_cross_collision_and_clarification_checklist():
+    """PR-P cross-collides generic pack business_rules with stateful/admin requirements and emits clarifications."""
+    from app.qa_agent.eval_revision import generate_eval_suite
+
+    sample_rules = [
+        {"id": "DEMO-ADS-01", "title": "中场广告关闭后恢复", "detail": "广告活动关闭需核验画面恢复", "aliases": ["广告"]},
+        {"id": "DEMO-MIRROR-01", "title": "多镜像 node 投放", "detail": "多站点共享后端按 node 头区分", "aliases": ["镜像"]},
+        {"id": "DEMO-ADMIN-01", "title": "运营后台互斥会话", "detail": "后台请求需携带 Referer 并在结束时登出", "aliases": ["后台"]},
+    ]
+    rev = generate_eval_suite(
+        pack_slug="demo-webapp",
+        version_code="v17.0.0",
+        requirements="1. VIP 会员权益生效与过期展示\n2. 运营后台管理 VIP 配置",
+        selected_playbooks=[],
+        pack_business_rules=sample_rules,
+    )
+    assert set(rev.pack_rules_applied) == {"DEMO-ADS-01", "DEMO-MIRROR-01", "DEMO-ADMIN-01"}
+    cross_ids = {c.case_id for c in rev.cases if c.dimension == "domain_cross"}
+    assert cross_ids == {"CROSS-DEMO-ADS-01", "CROSS-DEMO-MIRROR-01", "CROSS-DEMO-ADMIN-01"}
+    assert any(q.question_id == "CLR-SPEC-01" and q.severity == "BLOCKER" for q in rev.clarification_questions)
+    assert any(q.question_id == "CLR-TIME-01" for q in rev.clarification_questions)
+    assert any(q.question_id == "CLR-ADMIN-01" for q in rev.clarification_questions)
