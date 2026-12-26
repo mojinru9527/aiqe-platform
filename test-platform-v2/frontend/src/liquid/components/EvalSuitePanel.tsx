@@ -141,8 +141,9 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         change_summary: reqText.slice(0, 300),
         environment: activeEnvName || 'test',
       })
-      const targets = Array.isArray(res.recommended_targets) ? res.recommended_targets.length : 0
-      const risk = String(res.overall_risk || res.risk_level || 'L0')
+      const suiteLen = (Array.isArray(res.recommended_suites) ? res.recommended_suites.length : 0) + (Array.isArray(res.recommended_scenarios) ? res.recommended_scenarios.length : 0)
+      const targets = Array.isArray(res.recommended_targets) ? res.recommended_targets.length : suiteLen
+      const risk = String(res.change_risk_tier || res.overall_risk || res.risk_level || 'L0')
       if (targets === 0 && parsedFiles().length > 0) {
         setImpactSummary('未绑定代码仓索引（命中 0 项 · 以需求与对抗模式库为准）')
         toast.info('当前动态配置包尚未绑定代码仓文件索引，影响面以需求评测集与 7 大对抗模式库为准')

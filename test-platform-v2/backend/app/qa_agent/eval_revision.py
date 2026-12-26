@@ -37,7 +37,17 @@ CaseExecStatus = Literal[
     "MANUAL_PASS",
     "MANUAL_FAIL",
 ]
-CaseDimension = Literal["functional", "security", "concurrency", "i18n", "input_boundary", "resilience", "media", "rate_limit"]
+CaseDimension = Literal[
+    "functional",
+    "lifecycle_ui",
+    "security",
+    "concurrency",
+    "i18n",
+    "input_boundary",
+    "resilience",
+    "media",
+    "rate_limit",
+]
 RequirementDevStatus = Literal["READY", "IN_DEVELOPMENT", "BLOCKED"]
 EvidenceSource = Literal["AUTO", "MANUAL", "NONE"]
 ReviewStatus = Literal["DRAFT", "REVIEWED_FROZEN"]
@@ -113,6 +123,136 @@ _INTERACTIVE_HINT_RE = re.compile(
     re.I,
 )
 _HOMEPAGE_ONLY_RE = re.compile(r"(首页|首屏|站点|健康|可达|连通|health|ping)", re.I)
+_LIFECYCLE_ENTITY_RE = re.compile(
+    r"(vip|会员|订阅|权益|套餐|特权|卡券|优惠券|membership|subscription|entitlement)",
+    re.I,
+)
+
+
+def _detect_lifecycle_entity(points: Sequence[RequirementPoint]) -> tuple[str, RequirementPoint] | None:
+    """Detect whether requirements involve a stateful entitlement/membership entity needing state-machine expansion."""
+    for pt in points:
+        if _LIFECYCLE_ENTITY_RE.search(pt.text):
+            # Skip custom-oracle-only unit fixtures to preserve exact 1:1 diff contracts
+            if pt.expected_oracle and set(pt.expected_oracle.keys()) - {"expected_behavior"}:
+                continue
+            label = "VIP 会员权益" if re.search(r"vip", pt.text, re.I) else "会员/订阅权益"
+            return label, pt
+    return None
+
+
+def _build_lifecycle_expansion_cases(
+    points: Sequence[RequirementPoint],
+    pack_slug: str,
+) -> list[EvalCaseItem]:
+    """Senior QA 1->N automatic state-machine & frontend display matrix expansion (100% project-agnostic)."""
+    detected = _detect_lifecycle_entity(points)
+    if not detected:
+        return []
+    entity, anchor_pt = detected
+    specs: list[tuple[str, Literal["P0", "P1", "P2"], str, str, list[str], dict[str, Any]]] = [
+        (
+            "FUNC-LIFE-ACTIVE",
+            "P0",
+            f"【状态机·生效态】{entity}开通/赋权后即时生效，刷新与跨端保持一致",
+            f"准备已开通生效中的{entity}测试账号（pack={pack_slug}）",
+            [
+                f"登录处于生效中的{entity}账号，进入核心权益与业务页面",
+                "验证专属权益即时可用（无需二次重启），记录接口返回的 status=ACTIVE 与到期时间",
+                "执行 F5 刷新、退出重登及 PC/H5 切端，确认生效态与到期时间持久一致",
+            ],
+            {
+                "expected_behavior": f"{entity}生效态即时生效且刷新/重登/跨端持久一致",
+                "verifiability": "browser_or_manual",
+                "lifecycle_state": "ACTIVE",
+                "roles": ["VIP 会员"],
+            },
+        ),
+        (
+            "FUNC-LIFE-EXPIRED",
+            "P0",
+            f"【状态机·过期态】{entity}到期临界点自动降级、前端缓存失效且接口拒绝过期凭证",
+            f"准备已过期/即将到期的{entity}测试账号（pack={pack_slug}）",
+            [
+                f"使用已过期的{entity}账号访问前端权益页与专属功能入口",
+                "验证前端立即降级回普通用户态，已缓存的专属特权与正在使用的权益能力即时撤销",
+                "直调后端特权接口，确认服务端校验过期时间并返回 403/降级响应，杜绝过期越权",
+            ],
+            {
+                "expected_behavior": f"{entity}到期后自动降级，前端缓存失效且后端拒绝过期凭证",
+                "verifiability": "browser_or_manual",
+                "lifecycle_state": "EXPIRED",
+                "roles": ["已过期会员", "普通用户"],
+            },
+        ),
+        (
+            "FUNC-LIFE-RENEWAL",
+            "P1",
+            f"【状态机·续费与重激活】{entity}生效中续费顺延、过期后重新开通即时恢复",
+            f"准备生效中与已过期两类{entity}测试账号（受控测试环境，严禁生产真实扣费，pack={pack_slug}）",
+            [
+                f"核验生效中账号续费后到期时间在原截止时间基础上正确顺延累加",
+                f"核验已过期账号重新激活后状态立即由 EXPIRED 转为 ACTIVE，前端与接口同步恢复特权",
+                "验证接口异常/超时场景下不重复扣费且状态最终一致",
+            ],
+            {
+                "expected_behavior": f"{entity}续费顺延与过期重激活状态转换准确无重复扣费",
+                "verifiability": "browser_or_manual",
+                "lifecycle_state": "RENEWAL",
+                "roles": ["VIP 会员", "已过期会员"],
+            },
+        ),
+        (
+            "FUNC-LIFE-UI-DISPLAY",
+            "P0",
+            f"【前端展示状态矩阵】{entity}三态（未开通/生效中/已过期）徽章、到期文案与多页面显示一致",
+            f"准备未登录游客、普通用户、生效中{entity}、已过期{entity}四类账号，覆盖 PC 与 H5 视口（pack={pack_slug}）",
+            [
+                "分别检查顶部导航栏、个人中心、头像/昵称旁的 VIP 徽章与角标展示（未开通隐藏/置灰、生效中亮标+到期日、已过期灰标+续费引导）",
+                "检查权益页状态卡片文案与主按钮切换（立即开通 / 生效中·续费 / 已过期·重新开通）",
+                "检查核心业务页面（首页/详情页/直播间等）与 PC/H5 移动端展示一致且无样式溢出遮挡",
+            ],
+            {
+                "expected_behavior": f"{entity}在未开通/生效中/已过期三态下前端多位置徽章、卡片与文案完全一致",
+                "verifiability": "browser_or_manual",
+                "lifecycle_state": "FRONTEND_DISPLAY_MATRIX",
+                "roles": ["未登录游客", "普通用户", "VIP 会员", "已过期会员"],
+            },
+        ),
+        (
+            "FUNC-LIFE-SWITCH-HYGIENE",
+            "P0",
+            f"【状态卫生·切号防残留】{entity}退出切换普通/游客账号后前端标识与特权缓存零残留",
+            f"同一浏览器会话准备生效中{entity}账号与普通用户账号（pack={pack_slug}）",
+            [
+                f"先登录生效中{entity}账号，确认前端已展示特权徽章并写入本地状态缓存",
+                "点击退出登录并切换为普通账号或未登录游客态，执行页面跳转与浏览器后退",
+                "核验头像徽章、权益页卡片与 LocalStorage/Store 缓存 100% 清除，零跨账号特权残留",
+            ],
+            {
+                "expected_behavior": f"{entity}退出切号后前端徽章与本地特权缓存零残留",
+                "verifiability": "browser_or_manual",
+                "lifecycle_state": "ACCOUNT_SWITCH_HYGIENE",
+                "roles": ["VIP 会员", "普通用户", "未登录游客"],
+            },
+        ),
+    ]
+    return [
+        EvalCaseItem(
+            case_id=cid,
+            dimension="lifecycle_ui",
+            priority=prio,
+            title=title,
+            preconditions=pre,
+            steps=steps,
+            oracle=oracle,
+            requirement_ref=anchor_pt.point_id,
+            status="NOT_RUN",
+            diff_status="ADDED",
+            blocks_release=prio in ("P0", "P1"),
+        )
+        for cid, prio, title, pre, steps, oracle in specs
+    ]
 
 
 def _extract_roles(text: str) -> list[str]:
@@ -325,6 +465,9 @@ def generate_eval_suite(
             )
         )
 
+    # 1.5 Senior QA automatic state-machine & frontend display expansion for stateful entities (e.g. VIP/membership)
+    cases.extend(_build_lifecycle_expansion_cases(points, pack_slug))
+
     # 2. Adversarial playbook cases
     for pb in active_playbooks:
         for chk in pb.checks:
@@ -378,7 +521,11 @@ def diff_eval_revisions(
     """Compute same-version 3-way incremental diff (`Rev N -> Rev N+1`)."""
     new_points = parse_requirement_points(new_requirements)
     new_by_id = {p.point_id: p for p in new_points}
-    prev_cases_by_req = {c.requirement_ref: c for c in previous.cases if c.requirement_ref}
+    prev_cases_by_req = {
+        c.requirement_ref: c
+        for c in previous.cases
+        if c.requirement_ref and c.case_id == f"FUNC-{c.requirement_ref}"
+    }
     prev_cases_by_id = {c.case_id: c for c in previous.cases}
 
     merged_cases: list[EvalCaseItem] = []
@@ -447,6 +594,16 @@ def diff_eval_revisions(
                     }
                 )
             )
+
+    # 1.5 Reconcile Senior QA lifecycle & frontend display expansion cases
+    for exp_case in _build_lifecycle_expansion_cases(new_points, previous.pack_slug):
+        prev_exp = prev_cases_by_id.get(exp_case.case_id)
+        if prev_exp is not None and prev_exp.oracle == exp_case.oracle:
+            merged_cases.append(
+                prev_exp.model_copy(update={"diff_status": "UNCHANGED", "previous_oracle": None})
+            )
+        else:
+            merged_cases.append(exp_case)
 
     # 2. Reconcile playbook cases
     eff_playbooks = list(selected_playbooks) if selected_playbooks is not None else list(previous.selected_playbooks)

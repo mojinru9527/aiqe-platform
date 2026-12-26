@@ -330,12 +330,13 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert r_exec.status_code == 200, r_exec.text
     exec_data = r_exec.json()["data"]
     assert exec_data["round_summary"]["round_no"] == 1
-    assert exec_data["round_summary"]["executed_count"] == 3
+    # 3 primary business cases + 5 auto-expanded lifecycle/frontend-display cases = 8 cases
+    assert exec_data["round_summary"]["executed_count"] == 8
     assert exec_data["round_summary"]["reused_pass_count"] == 0
     assert exec_data["round_summary"]["passed"] == 1
-    assert exec_data["round_summary"]["needs_verify"] == 1
+    assert exec_data["round_summary"]["needs_verify"] == 6
     assert exec_data["round_summary"]["pending_backend"] == 1
-    assert exec_data["trace_count"] == 3
+    assert exec_data["trace_count"] == 8
     eval_sid = exec_data["session_id"]
 
     # Verify evalexec session integrates seamlessly with feedback-candidates, repro-pack, release-decision & sandbox-probe (0 HTTP 500s!)
@@ -354,8 +355,18 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert cases_by_id["FUNC-REQ-01"]["evidence_source"] == "AUTO"
     assert cases_by_id["FUNC-REQ-02"]["status"] == "NEEDS_VERIFY"
     assert cases_by_id["FUNC-REQ-03"]["status"] == "PENDING_BACKEND"
+    # Verify Senior QA 1->N automatic lifecycle & frontend display expansion (PR-O)
+    for exp_id in (
+        "FUNC-LIFE-ACTIVE",
+        "FUNC-LIFE-EXPIRED",
+        "FUNC-LIFE-RENEWAL",
+        "FUNC-LIFE-UI-DISPLAY",
+        "FUNC-LIFE-SWITCH-HYGIENE",
+    ):
+        assert exp_id in cases_by_id
+        assert cases_by_id[exp_id]["status"] == "NEEDS_VERIFY"
 
-    # Round 2 in incremental mode must transparently report reused_pass_count == 1 (only re-runs REQ-02 & REQ-03)
+    # Round 2 in incremental mode must transparently report reused_pass_count == 1 (only re-runs the 7 non-PASS cases)
     with patch.object(acceptance_engine, "execute_eval_revision", side_effect=_patched_exec):
         r_exec_inc = client.post(
             f"/api/v1/qa-agent/eval-revisions/{revision_id}/execute",
@@ -364,7 +375,7 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
         )
     assert r_exec_inc.status_code == 200
     assert r_exec_inc.json()["data"]["round_summary"]["reused_pass_count"] == 1
-    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == 2
+    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == 7
 
     # GO is blocked by BOTH NEEDS_REAL_VERIFICATION and IN_DEV_PENDING_BACKEND!
     r_ready_2 = client.get(f"/api/v1/qa-agent/versions/{version_id}/readiness", headers=headers)
@@ -374,10 +385,15 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert "NEEDS_REAL_VERIFICATION" in gate_codes_2
     assert "IN_DEV_PENDING_BACKEND" in gate_codes_2
 
-    # 5. QA manually verifies FUNC-REQ-02 (interactive VIP UI) & FUNC-REQ-03 (in-dev landed) -> Readiness flips to GO!
+    # 5. QA manually verifies all NEEDS_VERIFY & PENDING_BACKEND cases -> Readiness flips to GO!
     for cid, note in (
         ("FUNC-REQ-02", "实测未登录弹出登录引导，普通账号访问 VIP 接口返回 403"),
         ("FUNC-REQ-03", "联调环境已部署，实测 VIP 账号播放无广告响应正常"),
+        ("FUNC-LIFE-ACTIVE", "实测 VIP 开通即时生效且刷新/重登持久一致"),
+        ("FUNC-LIFE-EXPIRED", "实测过期 VIP 自动降级，前端缓存失效且后端返回 403"),
+        ("FUNC-LIFE-RENEWAL", "实测续费顺延与过期重激活状态转换正确"),
+        ("FUNC-LIFE-UI-DISPLAY", "实测未开通/生效中/已过期三态徽章与权益页卡片一致"),
+        ("FUNC-LIFE-SWITCH-HYGIENE", "实测 VIP 退出切普通账号后无任何标识与缓存残留"),
     ):
         r_manual = client.post(
             f"/api/v1/qa-agent/eval-revisions/{revision_id}/cases/{cid}/manual-verify",
