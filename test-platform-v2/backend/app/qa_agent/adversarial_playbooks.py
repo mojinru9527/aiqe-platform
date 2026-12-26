@@ -27,6 +27,7 @@ PlaybookCategory = Literal[
     "resilience",
     "media",
     "rate_limit",
+    "lifecycle_ui",
 ]
 
 
@@ -267,6 +268,56 @@ _PLAYBOOKS: tuple[AdversarialPlaybook, ...] = (
                 title="梯度探测遇到首个 429 立即停手并记录窗口计数 / Request-ID / Retry-After",
                 oracle={"stop_on_first_429": True, "retry_after_header_present": True, "canary_only_in_prod": True},
                 severity="P1",
+            ),
+        ],
+    ),
+    AdversarialPlaybook(
+        playbook_id="entitlement_lifecycle_ui",
+        title="权益生命周期与前端展示状态 Playbook（生效 / 过期 / 显示 / 切号）",
+        category="lifecycle_ui",
+        severity="P0",
+        description="针对会员、VIP、订阅、套餐与权益类需求，系统化覆盖未开通防越权、生效态持久化、过期临界自动降级、续费重激活、前端多位置显示一致性及切号防残留。",
+        default_enabled=True,
+        match_keywords=[
+            "vip", "member", "membership", "subscription", "subscribe", "entitlement", "plan", "tier", "coupon", "expire",
+            "会员", "权益", "订阅", "套餐", "特权", "过期", "到期", "续费", "宽限期", "降级", "徽章", "角标", "卡券",
+        ],
+        checks=[
+            AdversarialCheckSpec(
+                check_id="LIFE-01",
+                title="未开通 / 游客态展示锁态与开通引导，后端直调特权接口返回 401/403",
+                oracle={"verifiability": "browser_or_manual", "unsubscribed_blocked": True},
+                severity="P0",
+            ),
+            AdversarialCheckSpec(
+                check_id="LIFE-02",
+                title="权益生效态即时生效，F5 刷新、重登与 PC/H5 切端后状态持久一致",
+                oracle={"verifiability": "browser_or_manual", "active_persisted": True},
+                severity="P0",
+            ),
+            AdversarialCheckSpec(
+                check_id="LIFE-03",
+                title="权益过期临界点自动降级，前端缓存特权即时撤销且后端拒绝过期凭证",
+                oracle={"verifiability": "browser_or_manual", "expired_downgraded": True},
+                severity="P0",
+            ),
+            AdversarialCheckSpec(
+                check_id="LIFE-04",
+                title="生效中续费有效期正确顺延累加，过期后重新激活即时恢复且不重复扣费",
+                oracle={"verifiability": "browser_or_manual", "renewal_state_consistent": True},
+                severity="P1",
+            ),
+            AdversarialCheckSpec(
+                check_id="LIFE-05",
+                title="前端多位置显示状态一致（头像/导航栏徽章、权益页三态卡片、业务页特权标识、PC/H5）",
+                oracle={"verifiability": "browser_or_manual", "frontend_display_consistent": True},
+                severity="P1",
+            ),
+            AdversarialCheckSpec(
+                check_id="LIFE-06",
+                title="特权账号退出切换普通/游客账号后，前端徽章与本地特权缓存 100% 清零无残留",
+                oracle={"verifiability": "browser_or_manual", "account_switch_zero_residue": True},
+                severity="P0",
             ),
         ],
     ),

@@ -35,7 +35,7 @@ from app.qa_agent.root_cause_drilldown import MAX_DRILLDOWN_STEPS, run_root_caus
 
 def test_seven_adversarial_playbooks_and_deterministic_evaluators():
     all_pbs = list_all_playbooks()
-    assert len(all_pbs) == 7
+    assert len(all_pbs) == 8
     assert {p.playbook_id for p in all_pbs} == {
         "security_baseline",
         "concurrency_consistency",
@@ -44,6 +44,7 @@ def test_seven_adversarial_playbooks_and_deterministic_evaluators():
         "session_isolation_resilience",
         "visual_media_above_fold",
         "controlled_rate_limit",
+        "entitlement_lifecycle_ui",
     }
 
     matched = match_adversarial_playbooks(

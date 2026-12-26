@@ -2,6 +2,18 @@ import { CheckCircle2, Play } from 'lucide-react'
 import type { EvalSuiteRevisionData } from '../api'
 import { GlassBadge, GlassButton } from '../primitives'
 
+const DIM_LABELS: Record<string, string> = {
+  functional: '业务需求',
+  lifecycle_ui: '生命周期与前端态',
+  security: '安全基线',
+  concurrency: '并发一致性',
+  resilience: '隔离与韧性',
+  i18n: '多语言/RTL',
+  input_boundary: '输入边界',
+  media: '视觉与媒体',
+  rate_limit: '限流边界',
+}
+
 const DIFF_TONE: Record<string, 'neutral' | 'warning' | 'accent' | 'danger'> = {
   UNCHANGED: 'neutral',
   MODIFIED: 'warning',
@@ -43,7 +55,10 @@ export function EvalSuiteReviewBar({
       ? `全量重跑（全部 ${willRunCount} 条）`
       : `增量执行（实跑 ${willRunCount} 条 · 复用 ${willReuseCount} 条）`
 
-  const funcCount = revision.cases.filter((c) => c.dimension === 'functional').length
+  const dimCounts = revision.cases.reduce<Record<string, number>>((acc, c) => {
+    acc[c.dimension] = (acc[c.dimension] || 0) + 1
+    return acc
+  }, {})
 
   return (
     <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--lg-border-outer)' }}>
@@ -89,7 +104,7 @@ export function EvalSuiteReviewBar({
               color: dimensionFilter === d ? 'var(--lg-text)' : 'var(--lg-muted)',
             }}
           >
-            {d === 'all' ? `全部 (${revision.cases.length})` : d === 'functional' ? `业务需求 (${funcCount})` : d}
+            {d === 'all' ? `全部 (${revision.cases.length})` : `${DIM_LABELS[d] || d} (${dimCounts[d] || 0})`}
           </button>
         ))}
       </div>
