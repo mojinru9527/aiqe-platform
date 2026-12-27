@@ -223,10 +223,12 @@ def understand_and_plan(
                     instruction_excerpt=text[:240],
                 )
             )
-    elif scored_suites:
+    elif scored_suites and (
+        scored_suites[0][0] >= 4 or scored_suites[0][1].lower() in text.lower()
+    ):
         top_score = scored_suites[0][0]
         for score, sid in scored_suites[:2]:
-            if score < max(2, top_score - 2):
+            if score < max(4, top_score - 2) and sid.lower() not in text.lower():
                 continue
             suite = pack.suites[sid]
             eff_risk = compute_effective_risk(pack, suite)

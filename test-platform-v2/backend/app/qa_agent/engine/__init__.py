@@ -24,9 +24,19 @@ from app.qa_agent.engine.flywheel import (
     load_effective_knowledge_rules,
     record_run_flywheel_feedback,
 )
+from app.qa_agent.engine.knowledge_hub import (
+    chunk_pack_knowledge_docs,
+    classify_env_blocker,
+    create_custom_knowledge_rule,
+    delete_custom_knowledge_rule,
+    preview_pack_doc,
+    retrieve_test_knowledge,
+    update_defect_ledger_status,
+)
 from app.qa_agent.engine.llm_brain import (
     diagnose_root_cause_with_llm,
     generate_eval_cases_with_llm,
+    plan_mission_with_knowledge,
 )
 from app.qa_agent.engine.runtime import AgentRuntime, agent_runtime
 
@@ -42,13 +52,21 @@ __all__ = [
     "build_react_runner",
     "build_sandbox_runner",
     "build_suite_runner",
+    "chunk_pack_knowledge_docs",
+    "classify_env_blocker",
+    "create_custom_knowledge_rule",
+    "delete_custom_knowledge_rule",
     "derive_run_feedback_candidates",
     "diagnose_root_cause_with_llm",
     "event_broker",
     "generate_eval_cases_with_llm",
     "load_approved_selector_overrides",
     "load_effective_knowledge_rules",
+    "plan_mission_with_knowledge",
+    "preview_pack_doc",
     "record_run_flywheel_feedback",
+    "retrieve_test_knowledge",
     "resolve_system_base_url",
     "run_cross_system_reconciliation",
+    "update_defect_ledger_status",
 ]

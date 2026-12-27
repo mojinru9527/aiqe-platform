@@ -9,6 +9,7 @@ import {
   fetchQaPackDetail,
   fetchQaSchedules,
   launchQaRun,
+  promoteCompiledCase,
   sandboxRunCompiledCase,
   toggleQaSchedule,
 } from '@/api/qaAgent'
@@ -99,6 +100,17 @@ export default function AutomationsPage() {
     onError: (err: Error) => toast.error(err.message || '单步试跑失败'),
   })
 
+  const promoteMutation = useMutation({
+    mutationFn: ({ caseId, yaml }: { caseId: string; yaml?: string }) =>
+      promoteCompiledCase(caseId, { review_note: '人工审核晋升', yaml_override: yaml }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['liquid-compiled', activePackSlug] })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-pack-detail', activePackSlug] })
+      toast.success('已晋升为正式回归套件')
+    },
+    onError: (err: Error) => toast.error(err.message || '晋升失败'),
+  })
+
   const runSuiteMutation = useMutation({
     mutationFn: (suiteId: string) =>
       launchQaRun({ pack_slug: activePackSlug, suite_id: suiteId, environment: activeEnvName || 'test' }),
@@ -178,10 +190,13 @@ export default function AutomationsPage() {
                     className="w-full rounded-xl p-2 font-mono focus:outline-none"
                     style={{ background: 'var(--lg-code-bg)' }}
                   />
-                  <div className="flex justify-end">
+                  <div className="flex justify-end gap-2">
+                    <GlassButton size="sm" disabled={promoteMutation.isPending || c.status === 'PROMOTED'} onClick={() => promoteMutation.mutate({ caseId: c.id, yaml: draft })}>
+                      <span>{c.status === 'PROMOTED' ? '已晋升' : '晋升为正式套件'}</span>
+                    </GlassButton>
                     <GlassButton variant="primary" size="sm" disabled={trialMutation.isPending} onClick={() => trialMutation.mutate({ caseId: c.id, yaml: draft })}>
                       <Play className="size-3" aria-hidden="true" />
-                      <span>单步沙箱试跑</span>
+                      <span>保存并试跑</span>
                     </GlassButton>
                   </div>
                 </div>

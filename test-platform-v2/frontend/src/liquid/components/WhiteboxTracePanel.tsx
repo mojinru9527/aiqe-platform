@@ -166,7 +166,7 @@ export function WhiteboxTracePanel({
             <span>Code-Act 沙盒探针</span>
           </GlassButton>
           {(running || activeSessionId) && (
-            <GlassButton variant="danger" size="sm" disabled={cancelling || !activeSessionId} onClick={() => void handleCancel()}>
+            <GlassButton variant="danger" size="sm" disabled={cancelling || !running} title={!running ? '当前无正在执行的会话' : '终止执行'} onClick={() => void handleCancel()}>
               <Square className="size-3" aria-hidden="true" />
               <span>{cancelling ? '终止中…' : '终止执行'}</span>
             </GlassButton>
@@ -204,7 +204,7 @@ export function WhiteboxTracePanel({
                   <span className="lg-muted font-mono">{step.duration_ms}ms</span>
                 </div>
                 <div className="lg-muted">Thought: {step.thought || '无'}</div>
-                <div className="rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
+                <div className="overflow-x-auto break-all rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
                   Action: {JSON.stringify(step.action)} · Observation: {JSON.stringify(step.observation)}
                 </div>
               </button>

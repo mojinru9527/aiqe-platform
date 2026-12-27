@@ -6,11 +6,13 @@ import { crystallizeUnifiedRun, submitUnifiedRunFeedback } from '../apiRuns'
 
 interface Props {
   runId: string
+  canExtractRules?: boolean
 }
 
-export function RunCompletionBar({ runId }: Props) {
+export function RunCompletionBar({ runId, canExtractRules = true }: Props) {
   const qc = useQueryClient()
   const [crystallizing, setCrystallizing] = useState(false)
+  const [crystallizedId, setCrystalId] = useState('')
   const [feeding, setFeeding] = useState(false)
   const [fedCount, setFedCount] = useState<number | null>(null)
 
@@ -18,6 +20,7 @@ export function RunCompletionBar({ runId }: Props) {
     setCrystallizing(true)
     try {
       const res = await crystallizeUnifiedRun(runId, { promote_to_pack: false })
+      setCrystalId(res.suite_id)
       toast.success(`已结晶为回归套件草稿：${res.suite_id}（${res.step_count} 步）`)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '结晶失败')
@@ -44,29 +47,25 @@ export function RunCompletionBar({ runId }: Props) {
     <div className="flex flex-wrap items-center gap-4 pt-1">
       <button
         type="button"
-        disabled={crystallizing}
+        disabled={crystallizing || Boolean(crystallizedId) || !canExtractRules}
+        title={!canExtractRules ? '全阻塞任务暂不支持结晶为回归套件' : '结晶为可编辑回归草稿'}
         onClick={() => void handleCrystallize()}
-        className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline disabled:opacity-50"
-        style={{ color: 'var(--lg-accent)' }}
+        className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+        style={{ color: crystallizedId ? 'var(--lg-success)' : 'var(--lg-accent)' }}
       >
-        <Sparkles className="size-3.5" aria-hidden="true" />
-        <span>{crystallizing ? '结晶中…' : '一键结晶为回归套件'}</span>
+        {crystallizedId ? <Check className="size-3.5" aria-hidden="true" /> : <Sparkles className="size-3.5" aria-hidden="true" />}
+        <span>{crystallizing ? '结晶中…' : crystallizedId ? `已结晶：${crystallizedId}` : canExtractRules ? '一键结晶为回归套件' : '暂无可结晶步骤'}</span>
       </button>
       <button
         type="button"
-        disabled={feeding || fedCount !== null}
+        disabled={feeding || fedCount !== null || !canExtractRules}
+        title={!canExtractRules ? '暂无通过/失败结论，无法自动提炼规则' : '沉淀为可回流 LLM 规划的业务规则'}
         onClick={() => void handleFeedback()}
-        className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline disabled:opacity-60"
+        className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline disabled:cursor-not-allowed disabled:opacity-50"
         style={{ color: fedCount !== null ? 'var(--lg-success)' : 'var(--lg-text)' }}
       >
-        {fedCount !== null ? (
-          <Check className="size-3.5" aria-hidden="true" />
-        ) : (
-          <BookPlus className="size-3.5" aria-hidden="true" />
-        )}
-        <span>
-          {feeding ? '沉淀中…' : fedCount !== null ? `已沉淀 ${fedCount} 条规则` : '沉淀为业务规则'}
-        </span>
+        {fedCount !== null ? <Check className="size-3.5" aria-hidden="true" /> : <BookPlus className="size-3.5" aria-hidden="true" />}
+        <span>{feeding ? '沉淀中…' : fedCount !== null ? `已沉淀 ${fedCount} 条规则` : canExtractRules ? '沉淀为业务规则' : '暂无可沉淀规则'}</span>
       </button>
     </div>
   )

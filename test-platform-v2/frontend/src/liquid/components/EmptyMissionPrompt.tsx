@@ -1,7 +1,8 @@
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUp, Paperclip, X } from 'lucide-react'
-import { fetchEnvironments } from '@/api/environment'
+import { fetchQaPacks } from '@/api/qaAgent'
+import { useAuthStore } from '@/stores/auth'
 import { listQaDevices } from '../apiRuns'
 import { useLiquidStore } from '../store'
 
@@ -23,25 +24,30 @@ interface Props {
     environment: string
     client_targets: string[]
     attachments: Array<Record<string, unknown>>
-  }) => void
+  }) => Promise<boolean> | boolean | void
 }
 
 export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
-  const { activeEnvName, setActiveEnvName } = useLiquidStore()
+  const { activePackSlug, activeEnvName, setActiveEnvName } = useLiquidStore()
+  const currentProjectId = useAuthStore((s) => s.currentProjectId)
   const [prompt, setPrompt] = useState('')
   const [targets, setTargets] = useState<string[]>(['desktop_chromium'])
   const [attachments, setAttachments] = useState<AttachmentChip[]>([])
   const fileRef = useRef<HTMLInputElement | null>(null)
 
-  const { data: environments = [] } = useQuery({
-    queryKey: ['liquid-environments'],
-    queryFn: ({ signal }) => fetchEnvironments(signal),
+  const { data: packs = [] } = useQuery({
+    queryKey: ['liquid-qa-packs', currentProjectId ?? 0],
+    queryFn: ({ signal }) => fetchQaPacks(signal),
+    enabled: Boolean(currentProjectId),
     retry: false,
   })
+  const activePack = packs.find((p) => p.slug === activePackSlug)
+  const envEntries = Object.entries(activePack?.environments || {})
 
   const { data: deviceData } = useQuery({
     queryKey: ['liquid-qa-devices'],
     queryFn: () => listQaDevices(),
+    enabled: Boolean(currentProjectId),
     retry: false,
   })
 
@@ -59,23 +65,25 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
     setAttachments((prev) => [...prev, { filename: file.name, excerpt: text }])
   }
 
-  const submitPrompt = (text?: string) => {
+  const submitPrompt = async (text?: string) => {
     const clean = (text ?? prompt).trim()
     if (!clean || submitting) return
-    onSubmit({
+    const ok = await onSubmit({
       instruction: clean,
       environment: activeEnvName || 'test',
       client_targets: targets,
       attachments: attachments.map((a) => ({ filename: a.filename, excerpt: a.excerpt })),
     })
-    setPrompt('')
-    setAttachments([])
+    if (ok !== false) {
+      setPrompt('')
+      setAttachments([])
+    }
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      submitPrompt()
+      void submitPrompt()
     }
   }
 
@@ -126,6 +134,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
               <input ref={fileRef} type="file" accept=".md,.txt,.yaml,.yml,.json" className="hidden" onChange={(e) => void handleAttachFile(e)} />
               <button
                 type="button"
+                title="支持 .md / .txt / .yaml / .json 文档"
                 onClick={() => fileRef.current?.click()}
                 className="glass-sub inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition-opacity hover:opacity-90"
                 style={{ color: 'var(--lg-muted)' }}
@@ -135,21 +144,20 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
               </button>
               <select
                 aria-label="目标环境"
-                value={activeEnvName || 'test'}
+                value={envEntries.some(([k]) => k === activeEnvName) ? activeEnvName : envEntries[0]?.[0] || 'test'}
                 onChange={(e) => setActiveEnvName(e.target.value)}
                 className="glass-sub cursor-pointer rounded-full px-2.5 py-1 text-xs focus:outline-none"
                 style={{ color: 'var(--lg-muted)' }}
               >
-                {environments.length === 0 ? (
+                {envEntries.length === 0 ? (
                   <>
                     <option value="test">test</option>
-                    <option value="staging">staging</option>
-                    <option value="prod">prod</option>
+                    <option value="prod">prod · 生产只读</option>
                   </>
                 ) : (
-                  environments.map((env) => (
-                    <option key={env.id} value={env.env_type || env.name}>
-                      {env.name}
+                  envEntries.map(([envKey, cfg]) => (
+                    <option key={envKey} value={envKey}>
+                      {envKey}{cfg.is_production ? ' · 生产只读' : ''}
                     </option>
                   ))
                 )}
@@ -182,7 +190,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
               type="button"
               aria-label="发送测试目标"
               disabled={!prompt.trim() || submitting}
-              onClick={() => submitPrompt()}
+              onClick={() => void submitPrompt()}
               className="glass-btn-primary flex size-8 shrink-0 items-center justify-center rounded-full disabled:opacity-40"
             >
               <ArrowUp className="size-4" aria-hidden="true" />
@@ -195,7 +203,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
             <button
               key={chip}
               type="button"
-              onClick={() => submitPrompt(chip)}
+              onClick={() => void submitPrompt(chip)}
               disabled={submitting}
               className="glass-sub rounded-full px-3.5 py-1.5 transition-opacity hover:opacity-90 disabled:opacity-50"
               style={{ color: 'var(--lg-muted)' }}

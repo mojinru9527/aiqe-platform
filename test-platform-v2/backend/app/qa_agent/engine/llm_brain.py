@@ -118,6 +118,27 @@ _ROOT_CAUSE_SYSTEM_PROMPT = """你是一名资深灰盒测试诊断工程师。�
   "confidence": 0.85
 }"""
 
+_MISSION_PLAN_SYSTEM_PROMPT = """你是资深 AI 测试架构师。请结合用户自然语言测试指令、召回的项目知识片段、匹配接口与可用套件，制定精准且最小化的执行计划 JSON。
+
+只返回合法 JSON 对象：
+{
+  "route": "react_custom|pack_v2_scenario|declarative_suite",
+  "rationale": "一句中文说明为何选择该路由与命中了哪些关键知识",
+  "sub_goals": [
+    {
+      "title": "简明中文子目标标题",
+      "mode": "react_subgoal|code_act_sandbox|pack_v2_scenario|declarative_suite",
+      "target_ref": "如果选现有场景/套件则填真实ID；如果选 react_subgoal 则填 react:focused_probe；如果选 code_act_sandbox 则填 sandbox:focused_check",
+      "instruction_excerpt": "给执行引擎的具体核验要点（引用命中的规则和接口）"
+    }
+  ]
+}
+
+规则：
+- 仅当用户的意图**明确且完整**被某个现有场景或套件覆盖时，才选择 `pack_v2_scenario` 或 `declarative_suite`；
+- 凡涉及响应头核查、敏感信息泄露、鉴权边界、特定单接口/新需求的检查，优先选择 `react_custom`（1~2 个精准子目标），严禁强行套用无关的大套件！
+- `target_ref` 引用场景或套件时必须严格来自输入列表。"""
+
 
 def _safe_pack_context(pack: ProjectPackConfig | None, query: str) -> tuple[str, list[dict[str, Any]]]:
     if pack is None:
@@ -237,7 +258,7 @@ def generate_eval_cases_with_llm(
     selector_overrides = load_approved_selector_overrides(
         db, project_id=project_id, pack_slug=pack_slug
     )
-    flywheel_rules = [r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal")]
+    flywheel_rules = [r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal", "manual_rule")]
     merged_rules: list[dict[str, Any]] = []
     seen_rule_titles: set[str] = set()
     for r in [*effective_rules, *[br for br in pack_business_rules if isinstance(br, dict)]]:
@@ -247,6 +268,13 @@ def generate_eval_cases_with_llm(
         seen_rule_titles.add(key)
         merged_rules.append(r)
 
+    from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
+
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=10)
+    retrieved_knowledge = [
+        {"title": it["title"], "source": it["source"], "snippet": it["snippet"]}
+        for it in retrieval.get("items", [])
+    ]
     payload = {
         "pack_slug": pack_slug,
         "version_code": version_code,
@@ -254,9 +282,10 @@ def generate_eval_cases_with_llm(
         "changed_files": list(changed_files[:40]),
         "business_rules": merged_rules[:30],
         "flywheel_learned_rules": flywheel_rules[:20],
+        "retrieved_knowledge_chunks": retrieved_knowledge,
         "approved_selector_overrides": selector_overrides,
-        "domain_knowledge_excerpt": knowledge_ctx[:3000],
-        "matched_api_endpoints": matched_endpoints,
+        "domain_knowledge_excerpt": knowledge_ctx[:2000],
+        "matched_api_endpoints": retrieval.get("matched_endpoints") or matched_endpoints,
         "source_doc_summary": dict(source_doc_summary or {}),
     }
 
@@ -430,3 +459,150 @@ def diagnose_root_cause_with_llm(
             "diagnostic_steps": steps[:3],
         }
     )
+
+
+def plan_mission_with_knowledge(
+    db: Session | None,
+    project_id: int,
+    *,
+    pack: ProjectPackConfig,
+    instruction: str,
+    environment: str = "test",
+    client_targets: list[str] | None = None,
+    session_id: str | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """Retrieve unified knowledge, then plan via LLM while preserving all safety gates."""
+    from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
+    from app.qa_agent.orchestrator import SubGoalSpec, understand_and_plan
+
+    baseline = understand_and_plan(
+        pack,
+        instruction,
+        environment=environment,
+        client_targets=client_targets,
+        session_id=session_id,
+    )
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=8)
+    hits_brief = [
+        {"id": it["id"], "title": it["title"], "source": it["source"], "score": it["score"]}
+        for it in (retrieval.get("items") or [])[:6]
+    ]
+    base_prov: dict[str, Any] = {
+        "mode": "DETERMINISTIC_FALLBACK",
+        "model_used": "",
+        "degraded_reason": "",
+        "rationale": "",
+        "knowledge_hits": hits_brief,
+        "matched_endpoints_count": len(retrieval.get("matched_endpoints") or ()),
+        "stats": dict(retrieval.get("stats") or {}),
+    }
+
+    # Never override a production write block gate with an LLM plan
+    if any(q.question_id == "prod_write_blocked" for q in baseline.clarifications if q.blocking):
+        base_prov["degraded_reason"] = "触发生产只读保护门禁，未交由 LLM 改写计划"
+        return baseline, base_prov
+
+    ai_cfg = _safe_resolve_ai_config(db, project_id)
+    if ai_cfg is None:
+        base_prov["degraded_reason"] = "未配置可用 LLM 模型，已降级为知识召回 + 确定性规划"
+        return baseline, base_prov
+
+    plan_payload = {
+        "instruction": instruction,
+        "environment": environment,
+        "available_scenarios": [
+            {"id": sid, "name": sc.name, "risk_level": sc.risk_level}
+            for sid, sc in list(pack.scenarios.items())[:15]
+        ],
+        "available_suites": [
+            {"id": sid, "name": su.name, "risk_level": su.risk_level}
+            for sid, su in list(pack.suites.items())[:20]
+            if "local-mock-only" not in (su.tags or [])
+        ],
+        "retrieved_knowledge": [
+            {"title": it["title"], "source": it["source"], "snippet": it["snippet"][:260]}
+            for it in (retrieval.get("items") or [])[:8]
+        ],
+        "matched_endpoints": list(retrieval.get("matched_endpoints") or ())[:6],
+    }
+
+    try:
+        resp = ai_client.chat_completions_full(
+            db,
+            project_id,
+            system_prompt=_MISSION_PLAN_SYSTEM_PROMPT,
+            user_message=json.dumps(plan_payload, ensure_ascii=False),
+            max_tokens=1000,
+            temperature=0.1,
+            json_mode=True,
+        )
+        parsed = ai_client.parse_json_object(resp.get("content") or "")
+        model_used = str(resp.get("model_name") or getattr(ai_cfg, "model", "") or "")
+    except Exception as exc:
+        base_prov["degraded_reason"] = f"LLM 规划调用失败（{type(exc).__name__}），已降级为确定性规划"
+        return baseline, base_prov
+
+    raw_goals = parsed.get("sub_goals")
+    if not isinstance(raw_goals, list) or not raw_goals:
+        base_prov["model_used"] = model_used
+        base_prov["degraded_reason"] = "LLM 未返回有效子目标，已降级为确定性规划"
+        return baseline, base_prov
+
+    targets = list(client_targets or baseline.client_targets or ["desktop_chromium"])
+    validated_goals: list[SubGoalSpec] = []
+    for idx, rg in enumerate(raw_goals[:3], start=1):
+        if not isinstance(rg, dict):
+            continue
+        mode = str(rg.get("mode") or "react_subgoal").strip()
+        target_ref = str(rg.get("target_ref") or "react:focused_probe").strip()
+        risk_level: Literal["L0", "L1", "L2"] = "L0"
+        if mode == "pack_v2_scenario" and target_ref in pack.scenarios:
+            risk_level = pack.scenarios[target_ref].risk_level  # type: ignore[assignment]
+        elif mode == "declarative_suite" and target_ref in pack.suites:
+            risk_level = pack.suites[target_ref].risk_level  # type: ignore[assignment]
+        elif mode not in ("react_subgoal", "code_act_sandbox"):
+            mode = "react_subgoal"
+            target_ref = "react:focused_probe"
+        else:
+            target_ref = target_ref if target_ref.startswith(("react:", "sandbox:")) else "react:focused_probe"
+        # Respect existing safety posture: never silently escalate to L1/L2 if baseline was L0
+        if baseline.risk_level == "L0" and risk_level != "L0":
+            continue
+        validated_goals.append(
+            SubGoalSpec(
+                sub_goal_id=f"SG-{idx:02d}",
+                title=str(rg.get("title") or f"精准核验：{instruction[:50]}")[:160],
+                mode=mode,  # type: ignore[arg-type]
+                target_ref=target_ref,
+                risk_level=risk_level,
+                requires_teardown=risk_level in ("L1", "L2"),
+                client_targets=targets,
+                step_budget=6,
+                instruction_excerpt=str(rg.get("instruction_excerpt") or instruction)[:360],
+            )
+        )
+
+    if not validated_goals:
+        base_prov["model_used"] = model_used
+        base_prov["degraded_reason"] = "LLM 规划子目标未通过安全校验，已回退确定性规划"
+        return baseline, base_prov
+
+    baseline.sub_goals = validated_goals
+    # Recompute clarify/confirm gate strictly from validated sub-goals
+    if all(g.risk_level == "L0" for g in validated_goals) and baseline.state == "CLARIFY":
+        remaining_q = [q for q in baseline.clarifications if q.question_id != "confirm_stateful_scope"]
+        baseline.clarifications = remaining_q
+        if not any(q.blocking and not q.resolved for q in remaining_q):
+            baseline.state = "PLAN_FROZEN"
+            baseline.risk_level = "L0"
+
+    prov = {
+        "mode": "LLM_KNOWLEDGE_PLAN",
+        "model_used": model_used,
+        "degraded_reason": "",
+        "rationale": str(parsed.get("rationale") or "")[:300],
+        "knowledge_hits": hits_brief,
+        "matched_endpoints_count": len(retrieval.get("matched_endpoints") or ()),
+        "stats": dict(retrieval.get("stats") or {}),
+    }
+    return baseline, prov

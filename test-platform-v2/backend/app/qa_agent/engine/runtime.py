@@ -201,6 +201,14 @@ class AgentRuntime:
         payload["events"] = self._broker.list_events(session.session_id)[-120:]
         if extra:
             payload.update(extra)
+        if "planning_provenance" not in payload:
+            existing_row = db.execute(
+                select(QaOrchestrationSessionRecord.session_json).where(
+                    QaOrchestrationSessionRecord.session_id == session.session_id
+                )
+            ).scalar_one_or_none()
+            if isinstance(existing_row, dict) and isinstance(existing_row.get("planning_provenance"), dict):
+                payload["planning_provenance"] = existing_row["planning_provenance"]
         governance_store.upsert_orchestration_session(
             db,
             project_id=project_id,
@@ -307,8 +315,10 @@ class AgentRuntime:
             extra={"revision_id": revision_id, "attachments": list(attachments or ())},
         )
 
+        active_step_idx: list[int | None] = [None]
+
         def _on_exec_event(ev_type: str, ev_payload: dict[str, Any]) -> None:
-            self._emit_and_buffer(run_id, ev_type, ev_payload)
+            self._emit_and_buffer(run_id, ev_type, ev_payload, step_index=active_step_idx[0])
 
         executors = build_default_executors(
             db,
@@ -329,6 +339,7 @@ class AgentRuntime:
         target_case_set = list(case_ids or ())
 
         for idx, goal in enumerate(session.sub_goals):
+            active_step_idx[0] = idx
             # Cooperative cancel check
             if ctrl.cancel_event.is_set():
                 ctrl.status = "CANCELLED"
@@ -409,54 +420,67 @@ class AgentRuntime:
 
             rc_card_dict: dict[str, Any] | None = None
             if outcome == "FAIL":
-                rc_card = diagnose_root_cause_with_llm(
-                    db,
-                    project_id,
-                    case_id=goal.sub_goal_id,
-                    title=goal.title,
-                    failure_reason=reason or "step_failed",
-                    pack_slug=pack.slug,
-                    http_status=int(res.get("http_status") or 0),
-                    response_headers=res.get("response_headers") if isinstance(res.get("response_headers"), dict) else None,
-                    response_body=str(res.get("response_body") or ""),
-                    console_errors=list(res.get("console_errors") or ()) if isinstance(res.get("console_errors"), list) else (),
-                    evidence_refs=list(res.get("evidence_refs") or ()),
-                )
-                rc_card_dict = rc_card.model_dump(mode="json")
-                fp = compute_defect_fingerprint(
-                    pack_slug=pack.slug,
-                    target_ref=goal.target_ref,
-                    sub_goal_id=goal.sub_goal_id,
-                    outcome="FAIL",
-                    reason=reason or "step_failed",
-                )
-                if revision_id and goal.target_ref.startswith("case:"):
-                    fp = _case_fingerprint(pack.slug, goal.target_ref.removeprefix("case:"))
-                governance_store.upsert_defect_ledger_entry(
-                    db,
-                    project_id=project_id,
-                    pack_slug=pack.slug,
-                    fingerprint=fp,
-                    title=goal.title[:260],
-                    severity=rc_card.severity,
-                    version_id=version_id,
-                    root_cause=rc_card.root_cause_summary,
-                    fix_suggestion=rc_card.fix_suggestion,
-                    repro_pack={"run_id": run_id, "sub_goal_id": goal.sub_goal_id, "reason": reason},
-                    status="OPEN",
-                )
-                finding = {
-                    "fingerprint": fp,
-                    "sub_goal_id": goal.sub_goal_id,
-                    "title": goal.title,
-                    "severity": rc_card.severity,
-                    "reason": reason,
-                    "root_cause": rc_card.root_cause_summary,
-                    "fix_suggestion": rc_card.fix_suggestion,
-                    "root_cause_card": rc_card_dict,
-                }
-                findings.append(finding)
-                self._emit_and_buffer(run_id, "defect_created", finding, step_index=idx)
+                from app.qa_agent.engine.knowledge_hub import classify_env_blocker
+
+                http_st = int(res.get("http_status") or 0)
+                pre_blocker, pre_msg = classify_env_blocker(reason, "", http_st)
+                if pre_blocker:
+                    outcome = "BLOCKED"
+                    reason = pre_msg
+                else:
+                    rc_card = diagnose_root_cause_with_llm(
+                        db,
+                        project_id,
+                        case_id=goal.sub_goal_id,
+                        title=goal.title,
+                        failure_reason=reason or "step_failed",
+                        pack_slug=pack.slug,
+                        http_status=http_st,
+                        response_headers=res.get("response_headers") if isinstance(res.get("response_headers"), dict) else None,
+                        response_body=str(res.get("response_body") or ""),
+                        console_errors=list(res.get("console_errors") or ()) if isinstance(res.get("console_errors"), list) else (),
+                        evidence_refs=list(res.get("evidence_refs") or ()),
+                    )
+                    rc_card_dict = rc_card.model_dump(mode="json")
+                    post_blocker, post_msg = classify_env_blocker(reason, rc_card.root_cause_summary, http_st)
+                    if post_blocker:
+                        outcome = "BLOCKED"
+                        reason = post_msg
+                    else:
+                        fp = compute_defect_fingerprint(
+                            pack_slug=pack.slug,
+                            target_ref=goal.target_ref,
+                            sub_goal_id=goal.sub_goal_id,
+                            outcome="FAIL",
+                            reason=reason or "step_failed",
+                        )
+                        if revision_id and goal.target_ref.startswith("case:"):
+                            fp = _case_fingerprint(pack.slug, goal.target_ref.removeprefix("case:"))
+                        governance_store.upsert_defect_ledger_entry(
+                            db,
+                            project_id=project_id,
+                            pack_slug=pack.slug,
+                            fingerprint=fp,
+                            title=goal.title[:260],
+                            severity=rc_card.severity,
+                            version_id=version_id,
+                            root_cause=rc_card.root_cause_summary,
+                            fix_suggestion=rc_card.fix_suggestion,
+                            repro_pack={"run_id": run_id, "sub_goal_id": goal.sub_goal_id, "reason": reason},
+                            status="OPEN",
+                        )
+                        finding = {
+                            "fingerprint": fp,
+                            "sub_goal_id": goal.sub_goal_id,
+                            "title": goal.title,
+                            "severity": rc_card.severity,
+                            "reason": reason,
+                            "root_cause": rc_card.root_cause_summary,
+                            "fix_suggestion": rc_card.fix_suggestion,
+                            "root_cause_card": rc_card_dict,
+                        }
+                        findings.append(finding)
+                        self._emit_and_buffer(run_id, "defect_created", finding, step_index=idx)
 
             row_result = {
                 "sub_goal_id": goal.sub_goal_id,
@@ -477,6 +501,7 @@ class AgentRuntime:
             }
             sub_results.append(row_result)
 
+            step_assertions = list(res.get("assertions") or ())
             trace_step = RunTraceStep(
                 step_index=idx,
                 step_id=goal.sub_goal_id,
@@ -484,6 +509,7 @@ class AgentRuntime:
                 thought=f"执行 {goal.title}（引擎={goal.mode}）",
                 action={"mode": goal.mode, "target_ref": goal.target_ref, "client_targets": list(goal.client_targets)},
                 observation={"outcome": outcome, "reason": reason[:400], "evidence_refs": list(res.get("evidence_refs") or ())[:10]},
+                assertions=step_assertions[:30],
                 screenshot_ref=screenshot_ref,
                 duration_ms=duration_ms,
             )
@@ -500,6 +526,7 @@ class AgentRuntime:
                     "reason": reason[:300],
                     "duration_ms": duration_ms,
                     "screenshot_ref": screenshot_ref,
+                    "assertions": step_assertions[:20],
                 },
                 step_index=idx,
             )
@@ -533,6 +560,7 @@ class AgentRuntime:
                         )
             db.commit()
 
+        active_step_idx[0] = None
         passed_cnt = sum(1 for r in sub_results if r["outcome"] == "PASS")
         failed_cnt = sum(1 for r in sub_results if r["outcome"] == "FAIL")
         blocked_cnt = sum(1 for r in sub_results if r["outcome"] == "BLOCKED")
@@ -629,6 +657,7 @@ class AgentRuntime:
         ctrl = self._get_or_create_control(run_id)
         targets = list(client_targets or ["desktop_chromium"])
 
+        planning_provenance: dict[str, Any] | None = None
         if revision_id and case_ids:
             sub_goals, rev_slug, derived_inst = self._build_sub_goals_from_eval_cases(
                 db,
@@ -651,14 +680,19 @@ class AgentRuntime:
                 sub_goals=sub_goals,
                 plan_digest=stable_digest([run_id, pack.slug, [g.sub_goal_id for g in sub_goals]]),
             )
+            planning_provenance = {"mode": "CASE_TARGETED", "model_used": "", "degraded_reason": "", "rationale": "定向执行评测集用例", "knowledge_hits": [], "matched_endpoints_count": 0, "stats": {}}
         else:
             clean_inst = (instruction or "").strip()
             if len(clean_inst) < 2:
                 raise APIException(code=400, msg="INSTRUCTION_REQUIRED: 请输入测试指令或选择目标用例", http_status=400)
             try:
-                session = understand_and_plan(
-                    pack,
-                    clean_inst,
+                from app.qa_agent.engine.llm_brain import plan_mission_with_knowledge
+
+                session, planning_provenance = plan_mission_with_knowledge(
+                    db,
+                    project_id,
+                    pack=pack,
+                    instruction=clean_inst,
                     environment=environment,
                     client_targets=targets,
                     session_id=run_id,
@@ -683,6 +717,7 @@ class AgentRuntime:
                 "instruction": session.instruction,
                 "client_targets": targets,
                 "flywheel_rules_count": len(flywheel_rules),
+                "planning_provenance": planning_provenance,
             },
         )
         self._emit_and_buffer(
@@ -693,6 +728,7 @@ class AgentRuntime:
                 "risk_level": session.risk_level,
                 "plan_digest": session.plan_digest,
                 "sub_goals": [g.model_dump(mode="json") for g in session.sub_goals],
+                "planning_provenance": planning_provenance,
             },
         )
 
@@ -720,7 +756,7 @@ class AgentRuntime:
                 session=session,
                 status=gate_status,
                 version_id=version_id,
-                extra={"revision_id": revision_id, "case_ids": list(case_ids or ()), "attachments": list(attachments or ())},
+                extra={"revision_id": revision_id, "case_ids": list(case_ids or ()), "attachments": list(attachments or ()), "planning_provenance": planning_provenance},
             )
             db.commit()
             return self._build_run_response(session, gate_status, [], [], [])
@@ -749,7 +785,7 @@ class AgentRuntime:
             session=session,
             status="QUEUED",
             version_id=version_id,
-            extra={"revision_id": revision_id, "case_ids": list(case_ids or ()), "attachments": list(attachments or ())},
+            extra={"revision_id": revision_id, "case_ids": list(case_ids or ()), "attachments": list(attachments or ()), "planning_provenance": planning_provenance},
         )
         db.commit()
 
@@ -1445,6 +1481,73 @@ class AgentRuntime:
         self._persist_session(db, project_id=project_id, session=session, status="COMPLETED", version_id=version_id)
         db.commit()
         return self._build_run_response(session, "COMPLETED", [], report["sub_goal_results"], findings)
+
+    def search_knowledge(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        pack_slug: str,
+        query: str,
+        top_k: int = 8,
+    ) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
+
+        pack = self._resolve_pack(db, project_id, pack_slug) if pack_slug else None
+        return retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k)
+
+    def create_knowledge_rule(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        pack_slug: str,
+        title: str,
+        detail: str = "",
+        redline: bool = False,
+        applied_by: str = "qa-engineer",
+    ) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_hub import create_custom_knowledge_rule
+
+        return create_custom_knowledge_rule(
+            db,
+            project_id=project_id,
+            pack_slug=pack_slug,
+            title=title,
+            detail=detail,
+            redline=redline,
+            applied_by=applied_by,
+        )
+
+    def delete_knowledge_rule(self, db: Session, *, project_id: int, rule_id: str) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_hub import delete_custom_knowledge_rule
+
+        return delete_custom_knowledge_rule(db, project_id=project_id, rule_id=rule_id)
+
+    def preview_pack_doc(self, db: Session, *, project_id: int, pack_slug: str, doc_path: str) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_hub import preview_pack_doc
+
+        pack = self._resolve_pack(db, project_id, pack_slug)
+        return preview_pack_doc(pack, doc_path=doc_path)
+
+    def update_defect_status(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        fingerprint: str,
+        status: str,
+        note: str = "",
+    ) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_hub import update_defect_ledger_status
+
+        return update_defect_ledger_status(
+            db,
+            project_id=project_id,
+            fingerprint=fingerprint,
+            status=status,
+            note=note,
+        )
 
 
 agent_runtime = AgentRuntime()

@@ -14,6 +14,8 @@ export default function LiquidShell() {
     theme,
     activePackSlug,
     setActivePackSlug,
+    activeEnvName,
+    setActiveEnvName,
     onboardingOpen,
     setOnboardingOpen,
   } = useLiquidStore()
@@ -38,6 +40,15 @@ export default function LiquidShell() {
   }, [packs, isFetching, activePackSlug, setActivePackSlug])
 
   const activePack = packs.find((p) => p.slug === activePackSlug)
+
+  useEffect(() => {
+    if (!activePack) return
+    const envKeys = Object.keys(activePack.environments || {})
+    if (envKeys.length > 0 && !envKeys.includes(activeEnvName)) {
+      setActiveEnvName(envKeys.includes('test') ? 'test' : envKeys[0])
+    }
+  }, [activePack, activeEnvName, setActiveEnvName])
+
   const isAgentWorkspace = !onboardingOpen && location.pathname.startsWith('/v3/workspace')
 
   return (
@@ -50,7 +61,7 @@ export default function LiquidShell() {
         {onboardingOpen ? (
           <div className="h-full overflow-y-auto px-5 py-5">
             <div className="mx-auto max-w-4xl">
-              <OnboardingWizard onComplete={() => setOnboardingOpen(false)} />
+              <OnboardingWizard initialPack={activePack} onComplete={() => setOnboardingOpen(false)} />
             </div>
           </div>
         ) : isAgentWorkspace ? (

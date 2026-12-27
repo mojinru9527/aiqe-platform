@@ -12,10 +12,11 @@ export function PackExtensionsCard() {
   const { activePackSlug, activeEnvName, activeVersionId, setActiveRunId } = useLiquidStore()
   const [busyId, setBusyId] = useState('')
 
-  const { data } = useQuery({
+  const { data, isLoading } = useQuery({
     queryKey: ['liquid-pack-extensions', activePackSlug],
     queryFn: () => getPackExtensions(activePackSlug),
     enabled: Boolean(activePackSlug),
+    staleTime: 30_000,
     retry: false,
   })
 
@@ -67,22 +68,28 @@ export function PackExtensionsCard() {
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <div className="space-y-1.5">
-          <div className="lg-muted font-medium">扩展子系统 ({extraEntries.length})</div>
-          {extraEntries.length === 0 ? (
+          <div className="lg-muted font-medium">扩展子系统 ({isLoading ? '…' : extraEntries.length})</div>
+          {isLoading ? (
+            <div className="glass-sub h-20 animate-pulse rounded-xl opacity-60" />
+          ) : extraEntries.length === 0 ? (
             <div className="glass-sub rounded-xl p-2.5 lg-muted">未配置额外子系统（可在 project.yaml 的 extra_urls 声明）。</div>
           ) : (
-            extraEntries.map((e) => (
-              <div key={`${e.env}-${e.sys}`} className="glass-sub rounded-xl p-2.5">
-                <div className="font-mono font-semibold">{e.sys} ({e.env})</div>
-                <div className="lg-muted truncate font-mono">{e.url}</div>
-              </div>
-            ))
+            <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+              {extraEntries.map((e) => (
+                <div key={`${e.env}-${e.sys}`} title={e.url} className="glass-sub rounded-xl p-2.5">
+                  <div className="font-mono font-semibold">{e.sys} ({e.env})</div>
+                  <div className="lg-muted truncate font-mono">{e.url}</div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
         <div className="space-y-1.5">
-          <div className="lg-muted font-medium">自定义探针 ({probes.length})</div>
-          {probes.length === 0 ? (
-            <div className="glass-sub rounded-xl p-2.5 lg-muted">未注册探针（放置于私有包 probes/*.py）。</div>
+          <div className="lg-muted font-medium">自定义探针 ({isLoading ? '…' : probes.length})</div>
+          {isLoading ? (
+            <div className="glass-sub h-20 animate-pulse rounded-xl opacity-60" />
+          ) : probes.length === 0 ? (
+            <div className="glass-sub rounded-xl p-2.5 lg-muted">未注册探针。可将 AST 审计通过的 Python 探针放置于私有包 <span className="font-mono">packs/local/{activePackSlug || '<slug>'}/probes/*.py</span>。</div>
           ) : (
             probes.map((p) => (
               <div key={p.probe_id} className="glass-sub flex items-center justify-between gap-2 rounded-xl p-2.5">
@@ -102,9 +109,11 @@ export function PackExtensionsCard() {
           )}
         </div>
         <div className="space-y-1.5">
-          <div className="lg-muted font-medium">跨系统对账 ({checks.length})</div>
-          {checks.length === 0 ? (
-            <div className="glass-sub rounded-xl p-2.5 lg-muted">未配置对账模板（放置于 cross_checks.yaml）。</div>
+          <div className="lg-muted font-medium">跨系统对账 ({isLoading ? '…' : checks.length})</div>
+          {isLoading ? (
+            <div className="glass-sub h-20 animate-pulse rounded-xl opacity-60" />
+          ) : checks.length === 0 ? (
+            <div className="glass-sub rounded-xl p-2.5 lg-muted">未配置对账模板。可在 <span className="font-mono">packs/local/{activePackSlug || '<slug>'}/cross_checks.yaml</span> 声明多端核对规则。</div>
           ) : (
             checks.map((c) => (
               <div key={c.check_id} className="glass-sub flex items-center justify-between gap-2 rounded-xl p-2.5">

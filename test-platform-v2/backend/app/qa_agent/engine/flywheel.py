@@ -70,12 +70,13 @@ def load_effective_knowledge_rules(
                     or payload.get("reason")
                     or row.title
                 ).strip()
+                rule_src = "manual_rule" if str(payload.get("source") or "") == "manual_rule" else "feedback_flywheel"
                 _append(
                     {
                         "id": str(row.id),
                         "title": row.title,
                         "detail": detail[:500],
-                        "source": "feedback_flywheel",
+                        "source": rule_src,
                         "applied_by": str(row.applied_by or ""),
                     }
                 )

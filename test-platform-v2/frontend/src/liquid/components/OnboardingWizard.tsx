@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Check, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { createEnvironment } from '@/api/environment'
+import type { QaPackSummary } from '@/api/qaAgent'
 import {
   createReleaseVersion,
   discoverOnboarding,
@@ -14,12 +15,12 @@ import {
   type OnboardingPreflightResult,
 } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
+import { OnboardingStep1Config } from './OnboardingStep1Config'
 import { OnboardingStep2Discovery } from './OnboardingStep2Discovery'
 import { OnboardingStep3Review, type DraftRule } from './OnboardingStep3Review'
 import { useLiquidStore } from '../store'
 
 const REDLINE_RE = /\/pay|\/payment|\/recharge|\/withdraw|\/refund|\/transfer|\/delete|\/drop|支付|充值|提现|退款|资金|扣费|越权|串号|删库/i
-
 const DEFAULT_RULES: DraftRule[] = [
   { id: 'r1', text: '多账号切换后不得残留上一个用户的会话消息或草稿', redline: true },
   { id: 'r2', text: '首屏可见图片加载成功率 100%，屏外懒加载豁免', redline: false },
@@ -31,18 +32,22 @@ function slugifyPackName(name: string): string {
   return ascii.length >= 2 ? ascii.slice(0, 48) : `project-${Date.now().toString(36).slice(-6)}`
 }
 
-export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
+export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: QaPackSummary; onComplete: () => void }) {
   const queryClient = useQueryClient()
   const { setActivePackSlug, setActiveVersionId } = useLiquidStore()
+  const testEnv = initialPack?.environments?.test
+  const prodEnv = Object.values(initialPack?.environments || {}).find((e) => e.is_production)
   const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [projectName, setProjectName] = useState('')
-  const [packSlugInput, setPackSlugInput] = useState('')
-  const [versionCode, setVersionCode] = useState('v1.0.0')
-  const [pcUrl, setPcUrl] = useState('')
-  const [h5Url, setH5Url] = useState('')
-  const [apiUrl, setApiUrl] = useState('')
-  const [prodUrl, setProdUrl] = useState('')
-  const [accountSlots, setAccountSlots] = useState('STAGE_USER_A,STAGE_USER_B')
+  const [form, setForm] = useState({
+    projectName: initialPack?.display_name || '',
+    packSlugInput: initialPack?.slug || '',
+    versionCode: 'v1.0.0',
+    pcUrl: testEnv?.web_url || '',
+    h5Url: '',
+    apiUrl: testEnv?.api_url || '',
+    prodUrl: prodEnv?.web_url || '',
+    accountSlots: 'STAGE_USER_A,STAGE_USER_B',
+  })
   const [discovering, setDiscovering] = useState(false)
   const [useBrowser, setUseBrowser] = useState(true)
   const [openApiUrl, setOpenApiUrl] = useState('')
@@ -56,10 +61,10 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const [finishing, setFinishing] = useState(false)
 
   const handleDiscover = async () => {
-    if (!pcUrl.trim()) { toast.error('请先在第 1 步填写 Web PC 测试地址'); return }
+    if (!form.pcUrl.trim()) { toast.error('请先在第 1 步填写 Web PC 测试地址'); return }
     setDiscovering(true)
     try {
-      const res = await discoverOnboarding({ target_url: pcUrl.trim(), api_url: openApiUrl.trim() || apiUrl.trim(), use_browser: useBrowser })
+      const res = await discoverOnboarding({ target_url: form.pcUrl.trim(), api_url: openApiUrl.trim() || form.apiUrl.trim(), use_browser: useBrowser })
       setDiscoverRes(res)
       toast.success(`自动勘探完成（${res.discovery_mode || 'static_html'}）：发现 ${res.discovered_routes.length} 个路由与 ${res.discovered_controls.length} 个控件`)
     } catch (err) {
@@ -86,10 +91,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const advanceToStep3 = () => {
     const trimmedPrd = prdText.trim()
     if (trimmedPrd && trimmedPrd !== parsedPrdSnapshot) {
-      const importedLines = trimmedPrd
-        .split(/[\n;；]+/)
-        .map((s) => s.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim())
-        .filter((s) => s.length >= 2)
+      const importedLines = trimmedPrd.split(/[\n;；]+/).map((s) => s.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim()).filter((s) => s.length >= 2)
       if (importedLines.length > 0) {
         setRules((prev) => {
           const seen = new Set(prev.map((r) => r.text.replace(/^\s*(?:\d+[.)、]|[•\-*])\s*/, '').trim()))
@@ -102,13 +104,13 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
 
   const handlePreflight = async () => {
     const urls: Record<string, string> = {}
-    if (pcUrl.trim()) urls.web_url = pcUrl.trim()
-    if (apiUrl.trim()) urls.api_url = apiUrl.trim()
-    if (h5Url.trim()) urls.h5_url = h5Url.trim()
+    if (form.pcUrl.trim()) urls.web_url = form.pcUrl.trim()
+    if (form.apiUrl.trim()) urls.api_url = form.apiUrl.trim()
+    if (form.h5Url.trim()) urls.h5_url = form.h5Url.trim()
     if (Object.keys(urls).length === 0) { toast.error('请至少填写一个可探测的目标 URL'); return }
     setPreflighting(true)
     try {
-      const slots = accountSlots.split(',').map((s) => s.trim()).filter(Boolean)
+      const slots = form.accountSlots.split(',').map((s) => s.trim()).filter(Boolean)
       const res = await runOnboardingPreflight({ environment: 'test', urls, auth_slots: slots, denied_paths: deniedPaths })
       setPreflightRes(res)
       if (res.ok) toast.success('一键体检通过，可创建专属配置包并进入工作台')
@@ -123,18 +125,18 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
   const handleFinish = async () => {
     setFinishing(true)
     try {
-      const displayName = projectName.trim() || '新接入业务项目'
-      const slug = slugifyPackName(packSlugInput.trim() || displayName)
-      const origins = Array.from(new Set([pcUrl, h5Url, apiUrl, prodUrl].map((u) => { try { return u.trim() ? new URL(u.trim()).origin : '' } catch { return '' } }).filter(Boolean)))
-      const slots = accountSlots.split(',').map((s) => s.trim()).filter(Boolean)
+      const displayName = form.projectName.trim() || '新接入业务项目'
+      const slug = slugifyPackName(form.packSlugInput.trim() || displayName)
+      const origins = Array.from(new Set([form.pcUrl, form.h5Url, form.apiUrl, form.prodUrl].map((u) => { try { return u.trim() ? new URL(u.trim()).origin : '' } catch { return '' } }).filter(Boolean)))
+      const slots = form.accountSlots.split(',').map((s) => s.trim()).filter(Boolean)
       await upsertQaPack({
         slug,
         display_name: displayName,
-        description: `通过 3 步向导接入（首测版本 ${versionCode.trim() || 'v1.0.0'}）`,
+        description: `通过 3 步向导接入（首测版本 ${form.versionCode.trim() || 'v1.0.0'}）`,
         platforms: ['web', 'h5', 'api'],
         environments: {
-          test: { name: 'test', is_production: false, web_url: pcUrl.trim(), api_url: apiUrl.trim() },
-          ...(prodUrl.trim() ? { prod: { name: 'prod', is_production: true, prod_write_mode: 'STRICT_READONLY', web_url: prodUrl.trim() } } : {}),
+          test: { name: 'test', is_production: false, web_url: form.pcUrl.trim(), api_url: form.apiUrl.trim() },
+          ...(form.prodUrl.trim() ? { prod: { name: 'prod', is_production: true, prod_write_mode: 'STRICT_READONLY', web_url: form.prodUrl.trim() } } : {}),
         },
         target_boundary: { allowed_origins: origins, denied_paths: deniedPaths },
         auth_profiles: slots.map((slot) => ({ name: slot.toLowerCase(), kind: 'http_login', secret_ref: `\${SECRET:${slot}}` })),
@@ -146,9 +148,9 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
           rules: validRules.map((r) => ({ title: r.text.trim(), detail: r.redline ? '红线规则（接入认知校对）' : '常规业务规则（接入认知校对）', payload: { redline: r.redline } })),
         })
       }
-      const created = await createReleaseVersion({ version_code: versionCode.trim() || 'v1.0.0', title: displayName, pack_slug: slug })
-      if (pcUrl.trim()) {
-        await createEnvironment({ name: `${displayName} Test`, env_type: 'test', base_url: pcUrl.trim(), description: '3 步向导自动创建' }).catch(() => undefined)
+      const created = await createReleaseVersion({ version_code: form.versionCode.trim() || 'v1.0.0', title: displayName, pack_slug: slug })
+      if (form.pcUrl.trim()) {
+        await createEnvironment({ name: `${displayName} Test`, env_type: 'test', base_url: form.pcUrl.trim(), description: '3 步向导自动创建' }).catch(() => undefined)
         void queryClient.invalidateQueries({ queryKey: ['liquid-environments'] })
       }
       await queryClient.refetchQueries({ queryKey: ['liquid-qa-packs'] })
@@ -172,7 +174,7 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
             <GlassBadge tone="accent"><Sparkles className="size-3.5" aria-hidden="true" /><span>资深测试 3 步无痛接入新项目</span></GlassBadge>
             <h1 className="text-xl font-bold tracking-tight">接入多端环境、自动勘探或导入资料、体检全绿即开测</h1>
           </div>
-          <GlassButton size="sm" onClick={onComplete}>返回工作台</GlassButton>
+          <GlassButton size="sm" onClick={onComplete}>关闭向导</GlassButton>
         </div>
 
         <div className="grid grid-cols-3 gap-2">
@@ -190,19 +192,13 @@ export function OnboardingWizard({ onComplete }: { onComplete: () => void }) {
         </div>
 
         {step === 1 && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block space-y-1"><span className="font-medium">项目名称</span><input aria-label="项目名称" placeholder="如：会员电商中台" value={projectName} onChange={(e) => setProjectName(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" /></label>
-              <label className="block space-y-1"><span className="font-medium">配置包标识（英文 Slug，可选）</span><input aria-label="配置包标识" placeholder="如：member-portal（留空自动生成）" value={packSlugInput} onChange={(e) => setPackSlugInput(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">首个待测版本</span><input aria-label="首个待测版本" placeholder="如：v17.0.0" value={versionCode} onChange={(e) => setVersionCode(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" /></label>
-              <label className="block space-y-1"><span className="font-medium">Web PC 测试地址</span><input aria-label="Web PC 测试地址" placeholder="https://staging.example.org" value={pcUrl} onChange={(e) => setPcUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">H5 / 移动端地址（可选）</span><input aria-label="H5 移动端地址" placeholder="https://m-staging.example.org" value={h5Url} onChange={(e) => setH5Url(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">API Base URL（可选）</span><input aria-label="API Base URL" placeholder="https://api-staging.example.org" value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">生产地址（默认严格只读锁，可选）</span><input aria-label="生产地址" placeholder="https://www.example.org" value={prodUrl} onChange={(e) => setProdUrl(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-              <label className="block space-y-1"><span className="font-medium">测试账号凭证槽位（环境变量句柄）</span><input aria-label="测试账号凭证槽位" value={accountSlots} onChange={(e) => setAccountSlots(e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" /></label>
-            </div>
-            <div className="flex justify-end"><GlassButton variant="primary" onClick={() => setStep(2)}>下一步：自动勘探 / 导入资料</GlassButton></div>
-          </div>
+          <OnboardingStep1Config
+            {...form}
+            isPrefilled={Boolean(initialPack)}
+            onChange={(field, value) => setForm((prev) => ({ ...prev, [field]: value }))}
+            onResetBlank={() => setForm((prev) => ({ ...prev, projectName: '', packSlugInput: '', pcUrl: '', h5Url: '', apiUrl: '', prodUrl: '' }))}
+            onNext={() => setStep(2)}
+          />
         )}
 
         {step === 2 && (

@@ -1,7 +1,16 @@
 import { useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Check, ChevronDown, ChevronUp, Monitor, Pause, Play, Square, X } from 'lucide-react'
 import { type UnifiedRunClarification, type UnifiedRunStepRecord } from '../apiRuns'
+import { PlanProvenanceBar, type PlanProvenance } from './PlanProvenanceBar'
 import { RunCompletionBar } from './RunCompletionBar'
+
+const CLARIFY_OPTION_LABELS: Record<string, string> = {
+  confirm_execute: '确认执行（含自动回滚）',
+  downgrade_readonly: '降级为纯只读检查',
+  confirm_prod_canary: '确认生产受控金丝雀执行',
+  switch_to_test: '切换至测试环境执行',
+  readonly_only: '仅执行只读检查',
+}
 
 const STATUS_META: Record<string, { label: string; color: string }> = {
   QUEUED: { label: '排队中', color: 'var(--lg-accent)' },
@@ -21,6 +30,9 @@ interface Props {
   environment: string
   clientTargets: string[]
   steps: UnifiedRunStepRecord[]
+  subGoals?: Array<{ sub_goal_id: string; title: string; mode: string; target_ref: string; risk_level?: string }>
+  hasFeedbackCandidates?: boolean
+  provenance?: PlanProvenance | null
   selectedStepIdx: number
   clarifications: UnifiedRunClarification[]
   summaryText: string
@@ -38,6 +50,9 @@ export function MissionChatPane({
   environment,
   clientTargets,
   steps,
+  subGoals = [],
+  hasFeedbackCandidates = true,
+  provenance = null,
   selectedStepIdx,
   clarifications,
   summaryText,
@@ -74,7 +89,7 @@ export function MissionChatPane({
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
+    <div className="flex h-full min-w-[300px] flex-1 flex-col">
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b px-5" style={{ borderColor: 'var(--lg-border-outer)' }}>
         <div className="flex min-w-0 items-center gap-2.5">
           <h2 className="truncate text-sm font-semibold">{title || runId}</h2>
@@ -115,6 +130,8 @@ export function MissionChatPane({
           <div className="glass-sub ml-auto w-fit max-w-[88%] rounded-2xl px-4 py-2.5 text-sm">
             {title}
           </div>
+
+          <PlanProvenanceBar provenance={provenance} />
 
           {steps.length > 0 && (
             <div className="space-y-2">
@@ -167,25 +184,32 @@ export function MissionChatPane({
               {blockingQuestions.map((q) => (
                 <div key={q.question_id} className="space-y-2.5">
                   <div className="text-sm font-medium">需要你确认后继续执行</div>
-                  <p className="lg-muted text-xs">{q.prompt}</p>
+                  <p className="lg-muted text-xs">{q.prompt.replace(/`/g, '')}</p>
+                  {subGoals.length > 0 && (
+                    <div className="space-y-1 rounded-xl p-2.5 text-xs" style={{ background: 'var(--lg-surface-subtle)' }}>
+                      {subGoals.slice(0, 4).map((g) => (
+                        <div key={g.sub_goal_id} className="truncate font-mono">
+                          [{g.risk_level || 'L0'}] {g.sub_goal_id} · {g.title}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2">
-                    {(q.options.length > 0 ? q.options : ['confirm']).map((opt, idx) => (
-                      <button
-                        key={opt}
-                        type="button"
-                        onClick={() => void onIntervene('clarify', { answers: { [q.question_id]: opt } })}
-                        className={idx === 0 ? 'glass-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium' : 'glass-sub rounded-lg px-3 py-1.5 text-xs font-medium'}
-                      >
-                        {opt}
+                    {(q.options.length > 0 ? q.options : ['confirm_execute']).map((opt, idx) => (
+                      <button key={opt} type="button" onClick={() => void onIntervene('clarify', { answers: { [q.question_id]: opt } })} className={idx === 0 ? 'glass-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium' : 'glass-sub rounded-lg px-3 py-1.5 text-xs font-medium'}>
+                        {CLARIFY_OPTION_LABELS[opt] || opt}
                       </button>
                     ))}
+                    <button type="button" onClick={() => void onIntervene('cancel')} className="glass-sub rounded-lg px-3 py-1.5 text-xs font-medium" style={{ color: 'var(--lg-danger)' }}>
+                      终止任务
+                    </button>
                   </div>
                 </div>
               ))}
             </div>
           )}
 
-          {status === 'COMPLETED' && <RunCompletionBar runId={runId} />}
+          {status === 'COMPLETED' && <RunCompletionBar runId={runId} canExtractRules={hasFeedbackCandidates} />}
         </div>
       </div>
 

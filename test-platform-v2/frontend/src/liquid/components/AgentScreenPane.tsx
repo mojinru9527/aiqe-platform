@@ -47,7 +47,7 @@ export function AgentScreenPane({
   return (
     <aside
       aria-label="Agent 实时执行屏幕"
-      className="flex h-full w-[54%] min-w-[360px] max-w-[840px] shrink-0 flex-col border-l"
+      className="flex h-[52%] min-h-[300px] w-full shrink-0 flex-col border-t xl:h-full xl:w-[52%] xl:min-w-[380px] xl:max-w-[840px] xl:border-t-0 xl:border-l"
       style={{ background: 'var(--lg-surface)', borderColor: 'var(--lg-border-outer)' }}
     >
       <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b px-4" style={{ borderColor: 'var(--lg-border-outer)' }}>
@@ -114,15 +114,59 @@ export function AgentScreenPane({
           </div>
         ) : step ? (
           <div className="mx-auto max-w-2xl space-y-4">
-            <div className="glass-sub space-y-2 rounded-2xl p-5">
+            <div className="glass-sub space-y-3 rounded-2xl p-5">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-mono font-semibold">{step.step_id}</span>
                 <span className="font-medium" style={{ color: step.status === 'PASS' ? 'var(--lg-success)' : step.status === 'FAIL' ? 'var(--lg-danger)' : 'var(--lg-warning)' }}>
                   {step.status}
                 </span>
               </div>
-              <p className="text-sm">{step.thought || '步骤已执行'}</p>
-              {step.observation?.reason ? <p className="lg-muted text-xs leading-relaxed">{String(step.observation.reason)}</p> : null}
+              <p className="text-sm font-medium">{step.thought || '步骤已执行'}</p>
+              <p className="lg-muted text-xs leading-relaxed">
+                {step.observation?.reason
+                  ? String(step.observation.reason)
+                  : step.status === 'BLOCKED'
+                    ? '本步骤被环境前置条件、依赖输出或测试账号租约阻塞，暂未产出截图。'
+                    : step.status === 'FAIL'
+                      ? '本步骤校验未通过，请展开下方断言与抓包日志查看详情。'
+                      : '本步骤为接口/规则检查，未产生浏览器截图。'}
+              </p>
+              {(step.assertions || []).length > 0 && (
+                <div className="space-y-1.5 border-t pt-3" style={{ borderColor: 'var(--lg-border-outer)' }}>
+                  <div className="lg-muted text-xs font-medium">结构化检查项（共 {step.assertions!.length} 项）</div>
+                  {step.assertions!.slice(0, 6).map((a, i) => (
+                    <div key={i} className="flex items-start justify-between gap-2 text-xs">
+                      <span className="min-w-0 flex-1 break-words">{String(a.label || a.expected || `检查项 #${i + 1}`)}</span>
+                      <span className="shrink-0 font-mono" style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>
+                        {a.passed ? 'PASS' : 'FAIL'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {(step.status === 'BLOCKED' || step.status === 'FAIL' || !(step.assertions || []).length) && (() => {
+                const allLogs = events.filter((e) => ['thought', 'console_event'].includes(e.event_type))
+                const scopedLogs = allLogs.filter(
+                  (e) => e.step_index === selectedStepIdx || (Boolean(step.step_id) && e.payload?.sub_goal_id === step.step_id),
+                )
+                const recentLogs = (scopedLogs.length > 0 ? scopedLogs : allLogs.filter((e) => e.step_index == null && !e.payload?.sub_goal_id)).slice(-4)
+                return (
+                  <div className="space-y-2 border-t pt-3" style={{ borderColor: 'var(--lg-border-outer)' }}>
+                    {recentLogs.length > 0 && (
+                      <div className="space-y-1 rounded-xl p-2.5 font-mono text-[11px]" style={{ background: 'var(--lg-code-bg)' }}>
+                        {recentLogs.map((ev) => (
+                          <div key={ev.seq} className="truncate">
+                            [{ev.event_type}] {String(ev.payload.thought || ev.payload.message || JSON.stringify(ev.payload))}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button type="button" onClick={() => setLogsOpen(true)} className="text-xs font-medium hover:underline" style={{ color: 'var(--lg-accent)' }}>
+                      展开完整抓包与日志
+                    </button>
+                  </div>
+                )
+              })()}
             </div>
           </div>
         ) : (
@@ -132,7 +176,7 @@ export function AgentScreenPane({
         )}
       </div>
 
-      {logsOpen && <AgentLogsDrawer step={step} events={events} onClose={() => setLogsOpen(false)} />}
+      {logsOpen && <AgentLogsDrawer step={step} selectedStepIdx={selectedStepIdx} events={events} onClose={() => setLogsOpen(false)} />}
 
       <div className="flex h-11 shrink-0 items-center justify-between border-t px-4 text-xs" style={{ borderColor: 'var(--lg-border-outer)' }}>
         <div className="flex items-center gap-1.5">

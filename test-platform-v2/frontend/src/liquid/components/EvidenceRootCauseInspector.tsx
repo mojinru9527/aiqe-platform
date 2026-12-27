@@ -97,7 +97,7 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
             <FileSearch className="size-4" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
             <span>失败四件套 & 自主根因下钻卡</span>
           </div>
-          <GlassButton size="sm" disabled={drilling} onClick={() => void handleDrilldown()}>
+          <GlassButton size="sm" disabled={drilling || !selectedStep} title={!selectedStep ? '请先在左侧选择一条执行步骤' : '对当前选中步骤执行 3 步根因下钻'} onClick={() => void handleDrilldown()}>
             <Bug className="size-3.5" aria-hidden="true" />
             <span>{drilling ? '下钻中…' : '根因下钻'}</span>
           </GlassButton>
@@ -115,7 +115,7 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
                 截屏证据：{selectedStep.screenshot_path}
               </div>
             )}
-            <div className="rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
+            <div className="overflow-x-auto break-all rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
               脱敏观测：{JSON.stringify(selectedStep.observation)}
             </div>
           </div>

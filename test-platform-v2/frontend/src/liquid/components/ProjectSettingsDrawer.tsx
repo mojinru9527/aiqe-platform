@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bot, Globe, Lock, Plus, Smartphone, Users } from 'lucide-react'
 import { toast } from 'sonner'
-import { createAiProvider, fetchAiProviders, testAiProviderConnection } from '@/api/aiConfig'
+import { createAiProvider, deleteAiProvider, fetchAiProviders, testAiProviderConnection, updateAiProvider } from '@/api/aiConfig'
 import type { QaPackSummary } from '@/api/qaAgent'
 import { GlassBadge, GlassButton, GlassDrawer } from '../primitives'
 import { useLiquidStore, type SettingsTab } from '../store'
@@ -143,22 +143,36 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
               当前项目尚未配置 LLM 提供方（确定性巡检与回归可照常运行）。
             </div>
           ) : (
-            providers.map((p) => (
-              <div key={p.id} className="glass-sub flex items-center justify-between gap-2 rounded-2xl p-3">
-                <div>
-                  <div className="flex items-center gap-2 font-semibold">
-                    <span>{p.name}</span>
-                    {p.is_default && <GlassBadge tone="accent">默认</GlassBadge>}
+            providers.map((p) => {
+              const isVlm = /gemini|gpt-4o|gpt-4\.1|claude|vision|vl/i.test(p.default_model || '')
+              return (
+                <div key={p.id} className="glass-sub flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <span>{p.name}</span>
+                      {p.is_default && <GlassBadge tone="accent">默认</GlassBadge>}
+                      <GlassBadge tone={isVlm ? 'success' : 'neutral'}>{isVlm ? 'LLM+VLM' : 'LLM'}</GlassBadge>
+                    </div>
+                    <div className="mt-0.5 font-mono lg-muted">
+                      {p.provider_type} · {p.default_model || '未选模型'}
+                    </div>
                   </div>
-                  <div className="mt-0.5 font-mono lg-muted">
-                    {p.provider_type} · {p.default_model || '未选模型'}
+                  <div className="flex items-center gap-1.5">
+                    {!p.is_default && (
+                      <GlassButton size="sm" onClick={() => void updateAiProvider(p.id, { is_default: true }).then(() => { void queryClient.invalidateQueries({ queryKey: ['liquid-ai-providers'] }); toast.success('已设为默认模型') }).catch((err: Error) => toast.error(err.message))}>
+                        设为默认
+                      </GlassButton>
+                    )}
+                    <GlassButton size="sm" disabled={testingId === p.id} onClick={() => void handleTestProvider(p.id)}>
+                      {testingId === p.id ? '检测中…' : '测连通'}
+                    </GlassButton>
+                    <GlassButton variant="danger" size="sm" onClick={() => void deleteAiProvider(p.id).then(() => { void queryClient.invalidateQueries({ queryKey: ['liquid-ai-providers'] }); toast.success('已删除模型提供方') }).catch((err: Error) => toast.error(err.message))}>
+                      删除
+                    </GlassButton>
                   </div>
                 </div>
-                <GlassButton size="sm" disabled={testingId === p.id} onClick={() => void handleTestProvider(p.id)}>
-                  {testingId === p.id ? '检测中…' : '测连通'}
-                </GlassButton>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
       )}

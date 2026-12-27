@@ -5,14 +5,19 @@ type LogTab = 'assert' | 'network' | 'console'
 
 interface Props {
   step: UnifiedRunStepRecord | null
+  selectedStepIdx: number
   events: UnifiedRunEvent[]
   onClose: () => void
 }
 
-export function AgentLogsDrawer({ step, events, onClose }: Props) {
+export function AgentLogsDrawer({ step, selectedStepIdx, events, onClose }: Props) {
   const [logTab, setLogTab] = useState<LogTab>('assert')
-  const networkEvents = events.filter((e) => e.event_type === 'network_captured')
-  const consoleEvents = events.filter((e) =>
+  const hasScopedMeta = events.some((e) => e.step_index != null || Boolean(e.payload?.sub_goal_id))
+  const scopedEvents = hasScopedMeta
+    ? events.filter((e) => e.step_index === selectedStepIdx || (Boolean(step?.step_id) && e.payload?.sub_goal_id === step?.step_id))
+    : events
+  const networkEvents = scopedEvents.filter((e) => e.event_type === 'network_captured')
+  const consoleEvents = scopedEvents.filter((e) =>
     ['console_event', 'vlm_verdict', 'thought', 'sandbox_output'].includes(e.event_type),
   )
 
@@ -69,7 +74,7 @@ export function AgentLogsDrawer({ step, events, onClose }: Props) {
         {logTab === 'network' && (
           <div className="space-y-1 font-mono">
             {networkEvents.length === 0 ? (
-              <div className="lg-muted font-sans">暂无捕获到的 HTTP 请求。</div>
+              <div className="lg-muted font-sans">暂无浏览器抓包记录（纯接口/规则套件探针详情请查看「断言」或「Console / 日志」）。</div>
             ) : (
               networkEvents.map((ev) => (
                 <div key={ev.seq} className="truncate">

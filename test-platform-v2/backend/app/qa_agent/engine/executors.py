@@ -241,6 +241,17 @@ def build_suite_runner(
                     "percent": info.get("percent", 0),
                 },
             )
+            shot_id = str(info.get("latest_screenshot_artifact_id") or "").strip()
+            if shot_id:
+                _emit(
+                    on_event,
+                    "frame_updated",
+                    {
+                        "sub_goal_id": getattr(goal, "sub_goal_id", ""),
+                        "artifact_id": shot_id,
+                        "engine": "playwright",
+                    },
+                )
 
         t0 = time.perf_counter()
         try:
@@ -264,17 +275,68 @@ def build_suite_runner(
         duration_ms = int((time.perf_counter() - t0) * 1000)
         outcome = res.outcome if res.outcome in ("PASS", "FAIL", "BLOCKED") else "BLOCKED"
         summary = res.summary if isinstance(res.summary, dict) else {}
+        case_rows = list(res.cases or [])
+        assertions: list[dict[str, Any]] = []
+        non_pass_notes: list[str] = []
+        for c in case_rows[:30]:
+            if not isinstance(c, dict):
+                continue
+            cid = str(c.get("case_id") or "")
+            ctitle = str(c.get("title") or cid)
+            cout = str(c.get("outcome") or "BLOCKED").upper()
+            raw_reasons = c.get("reasons")
+            if isinstance(raw_reasons, list):
+                detail = "；".join(str(x) for x in raw_reasons if x)
+            else:
+                detail = str(c.get("reason") or c.get("error") or c.get("error_code") or "")
+            detail = detail[:200]
+            assertions.append(
+                {
+                    "label": f"[{cid}] {ctitle}" if cid else ctitle,
+                    "expected": "PASS",
+                    "actual": f"{cout} — {detail}" if detail else cout,
+                    "passed": cout == "PASS",
+                }
+            )
+            if cout != "PASS" and len(non_pass_notes) < 4:
+                non_pass_notes.append(f"{cid or ctitle}({cout}): {detail or c.get('error_code') or '未通过'}")
+            det = c.get("detail") if isinstance(c.get("detail"), dict) else {}
+            req_url = str(det.get("url") or det.get("request_url") or c.get("url") or "").strip()
+            req_status = det.get("status_code") or det.get("status") or c.get("status_code")
+            if req_url:
+                _emit(
+                    on_event,
+                    "network_captured",
+                    {
+                        "method": str(det.get("method") or "GET").upper(),
+                        "status": req_status if req_status is not None else cout,
+                        "url": req_url[:300],
+                        "duration_ms": int(c.get("duration_ms") or 0),
+                    },
+                )
+
+        passed_cnt = sum(1 for c in case_rows if isinstance(c, dict) and str(c.get("outcome") or "").upper() == "PASS")
+        failed_cnt = sum(1 for c in case_rows if isinstance(c, dict) and str(c.get("outcome") or "").upper() == "FAIL")
+        blocked_cnt = sum(1 for c in case_rows if isinstance(c, dict) and str(c.get("outcome") or "").upper() == "BLOCKED")
+        reason_str = str(
+            "; ".join(str(x) for x in (summary.get("blocked_reasons") or []) if x)
+            or summary.get("failure_reason")
+            or ("；".join(non_pass_notes) if non_pass_notes else "")
+            or f"共 {len(case_rows)} 步（通过 {passed_cnt} · 失败 {failed_cnt} · 阻塞 {blocked_cnt}）"
+        )
+        first_img = next(
+            (a for a in (res.artifacts or []) if str(a.get("mime_type") or "").startswith("image/")),
+            None,
+        )
         return {
             "outcome": outcome,
-            "reason": str(
-                "; ".join(summary.get("blocked_reasons") or [])
-                or summary.get("failure_reason")
-                or ""
-            ),
+            "reason": reason_str[:600],
+            "assertions": assertions,
+            "screenshot_path": str(first_img.get("id") or "") if first_img else "",
             "teardown_verified": bool(summary.get("teardown_verified", True)),
             "duration_ms": duration_ms,
             "summary": summary,
-            "cases": res.cases,
+            "cases": case_rows,
             "artifacts": res.artifacts,
             "evidence_refs": [f"artifact://{sub_run_id}/{a.get('id')}" for a in res.artifacts[:10]],
         }

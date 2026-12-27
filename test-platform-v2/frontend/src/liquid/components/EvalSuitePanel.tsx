@@ -205,7 +205,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">本版本需求条目（支持直接导入 PRD / OpenAPI 文档）</span>
             <input ref={fileInputRef} type="file" accept=".md,.txt,.yaml,.yml,.json" className="hidden" onChange={(e) => void handleImportDocFile(e)} />
-            <GlassButton size="sm" onClick={() => fileInputRef.current?.click()}><FileUp className="size-3.5" aria-hidden="true" /><span>导入文档</span></GlassButton>
+            <GlassButton size="sm" className="shrink-0 whitespace-nowrap" onClick={() => fileInputRef.current?.click()}><FileUp className="size-3.5" aria-hidden="true" /><span>导入文档</span></GlassButton>
           </div>
           <textarea aria-label="需求条目" rows={3} placeholder="1. VIP 权益页正常展示；&#10;2. 支付接口 /pay 禁止自动扣费；&#10;3. 运营后台 VIP 配置（开发中）" value={reqText} onChange={(e) => setReqText(e.target.value)} className="glass-sub w-full rounded-2xl px-3 py-2 focus:outline-none" />
         </label>

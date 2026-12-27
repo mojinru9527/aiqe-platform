@@ -1,8 +1,7 @@
-"""Unified QA Agent Runtime REST & SSE API (M1).
+"""Unified QA Agent Runtime REST & SSE API (M1–K1).
 
-Mounted under `/qa-agent/v2/runs` (and `/qa-agent/health-summary`) to avoid colliding with
-legacy `/qa-agent/runs` endpoints in `qa_agent.py`.
-Zero ORM imports and strictly < 12KB to satisfy `test_route_layer_orm_ban.py`.
+Mounted under `/qa-agent/v2/runs`, `/qa-agent/knowledge/*`, and `/qa-agent/defect-ledger/*`.
+Zero ORM imports and strictly < 15KB to satisfy `test_route_layer_orm_ban.py`.
 """
 
 from __future__ import annotations
@@ -68,6 +67,24 @@ class CrossSystemCheckRunIn(BaseModel):
     version_id: str | None = Field(default=None, max_length=36)
 
 
+class KnowledgeSearchIn(BaseModel):
+    pack_slug: str = Field(default="", max_length=80)
+    query: str = Field(min_length=1, max_length=1000)
+    top_k: int = Field(default=8, ge=1, le=20)
+
+
+class KnowledgeRuleCreateIn(BaseModel):
+    pack_slug: str = Field(min_length=1, max_length=80)
+    title: str = Field(min_length=1, max_length=240)
+    detail: str = Field(default="", max_length=1000)
+    redline: bool = False
+
+
+class DefectStatusPatchIn(BaseModel):
+    status: Literal["OPEN", "VERIFIED_FIXED", "WAIVED", "ENV_BLOCKED", "FIXED_PENDING_VERIFY"]
+    note: str = Field(default="", max_length=400)
+
+
 @router.get("/health-summary", response_model=R[dict])
 def get_qa_health_summary(
     pack_slug: str = Query(default="", max_length=80),
@@ -76,22 +93,11 @@ def get_qa_health_summary(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
-    res = agent_runtime.get_health_summary(
-        db,
-        project_id=current.project_id or 0,
-        pack_slug=pack_slug,
-        environment=environment,
-        probe_env=probe_env,
-    )
-    return R.ok(res)
+    return R.ok(agent_runtime.get_health_summary(db, project_id=current.project_id or 0, pack_slug=pack_slug, environment=environment, probe_env=probe_env))
 
 
 @router.get("/packs/{slug}/extensions", response_model=R[dict])
-def get_pack_extensions(
-    slug: str,
-    db: Session = Depends(get_db),
-    current: CurrentUser = Depends(_read),
-):
+def get_pack_extensions(slug: str, db: Session = Depends(get_db), current: CurrentUser = Depends(_read)):
     return R.ok(agent_runtime.get_pack_extensions(db, project_id=current.project_id or 0, pack_slug=slug))
 
 
@@ -103,17 +109,18 @@ def run_pack_probe_endpoint(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    res = agent_runtime.run_pack_probe(
-        db,
-        project_id=current.project_id or 0,
-        user_id=getattr(current.user, "id", 0) or 0,
-        pack_slug=slug,
-        probe_id=probe_id,
-        environment=body.environment if body else "test",
-        version_id=body.version_id if body else None,
-        sync_mode=body.sync_mode if body else False,
+    return R.ok(
+        agent_runtime.run_pack_probe(
+            db,
+            project_id=current.project_id or 0,
+            user_id=getattr(current.user, "id", 0) or 0,
+            pack_slug=slug,
+            probe_id=probe_id,
+            environment=body.environment if body else "test",
+            version_id=body.version_id if body else None,
+            sync_mode=body.sync_mode if body else False,
+        )
     )
-    return R.ok(res)
 
 
 @router.post("/v2/cross-system-check", response_model=R[dict], status_code=201)
@@ -122,17 +129,18 @@ def run_cross_system_check_endpoint(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    res = agent_runtime.run_cross_system_check(
-        db,
-        project_id=current.project_id or 0,
-        user_id=getattr(current.user, "id", 0) or 0,
-        pack_slug=body.pack_slug,
-        check_id=body.check_id,
-        inline_spec=body.inline_spec,
-        environment=body.environment,
-        version_id=body.version_id,
+    return R.ok(
+        agent_runtime.run_cross_system_check(
+            db,
+            project_id=current.project_id or 0,
+            user_id=getattr(current.user, "id", 0) or 0,
+            pack_slug=body.pack_slug,
+            check_id=body.check_id,
+            inline_spec=body.inline_spec,
+            environment=body.environment,
+            version_id=body.version_id,
+        )
     )
-    return R.ok(res)
 
 
 @router.post("/v2/runs", response_model=R[dict], status_code=201)
@@ -141,21 +149,22 @@ def create_unified_run(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    res = agent_runtime.start_run(
-        db,
-        project_id=current.project_id or 0,
-        user_id=getattr(current.user, "id", 0) or 0,
-        pack_slug=body.pack_slug,
-        instruction=body.instruction,
-        version_id=body.version_id,
-        revision_id=body.revision_id,
-        case_ids=body.case_ids,
-        environment=body.environment,
-        client_targets=body.client_targets,
-        attachments=body.attachments,
-        sync_mode=body.sync_mode,
+    return R.ok(
+        agent_runtime.start_run(
+            db,
+            project_id=current.project_id or 0,
+            user_id=getattr(current.user, "id", 0) or 0,
+            pack_slug=body.pack_slug,
+            instruction=body.instruction,
+            version_id=body.version_id,
+            revision_id=body.revision_id,
+            case_ids=body.case_ids,
+            environment=body.environment,
+            client_targets=body.client_targets,
+            attachments=body.attachments,
+            sync_mode=body.sync_mode,
+        )
     )
-    return R.ok(res)
 
 
 @router.get("/v2/runs", response_model=R[dict])
@@ -166,28 +175,12 @@ def list_unified_runs(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
-    res = agent_runtime.list_runs(
-        db,
-        project_id=current.project_id or 0,
-        pack_slug=pack_slug,
-        version_id=version_id,
-        limit=limit,
-    )
-    return R.ok(res)
+    return R.ok(agent_runtime.list_runs(db, project_id=current.project_id or 0, pack_slug=pack_slug, version_id=version_id, limit=limit))
 
 
 @router.get("/v2/runs/{run_id}", response_model=R[dict])
-def get_unified_run(
-    run_id: str,
-    db: Session = Depends(get_db),
-    current: CurrentUser = Depends(_read),
-):
-    res = agent_runtime.get_run_snapshot(
-        db,
-        project_id=current.project_id or 0,
-        run_id=run_id,
-    )
-    return R.ok(res)
+def get_unified_run(run_id: str, db: Session = Depends(get_db), current: CurrentUser = Depends(_read)):
+    return R.ok(agent_runtime.get_run_snapshot(db, project_id=current.project_id or 0, run_id=run_id))
 
 
 @router.get("/v2/runs/{run_id}/events")
@@ -198,30 +191,20 @@ async def stream_unified_run_events(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
-    snapshot = agent_runtime.get_run_snapshot(
-        db,
-        project_id=current.project_id or 0,
-        run_id=run_id,
-    )
+    snapshot = agent_runtime.get_run_snapshot(db, project_id=current.project_id or 0, run_id=run_id)
     effective_last = int(last_event_id or 0)
     if last_event_id_header and last_event_id_header.strip().isdigit():
         effective_last = max(effective_last, int(last_event_id_header.strip()))
-
-    fallback_events = list(snapshot.get("events") or ())
     generator = event_broker.stream_sse(
         run_id,
         last_event_id=effective_last,
         is_terminal=lambda: agent_runtime.is_terminal(run_id),
-        fallback_events=fallback_events,
+        fallback_events=list(snapshot.get("events") or ()),
     )
     return StreamingResponse(
         generator,
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )
 
 
@@ -232,16 +215,17 @@ def intervene_unified_run(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    res = agent_runtime.intervene(
-        db,
-        project_id=current.project_id or 0,
-        user_id=getattr(current.user, "id", 0) or 0,
-        run_id=run_id,
-        action=body.action,
-        payload=body.payload,
-        sync_mode=body.sync_mode,
+    return R.ok(
+        agent_runtime.intervene(
+            db,
+            project_id=current.project_id or 0,
+            user_id=getattr(current.user, "id", 0) or 0,
+            run_id=run_id,
+            action=body.action,
+            payload=body.payload,
+            sync_mode=body.sync_mode,
+        )
     )
-    return R.ok(res)
 
 
 @router.get("/v2/runs/{run_id}/artifacts/{artifact_id}")
@@ -251,12 +235,7 @@ def get_unified_run_artifact(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
-    path, mime = agent_runtime.get_run_artifact_file(
-        db,
-        project_id=current.project_id or 0,
-        run_id=run_id,
-        artifact_id=artifact_id,
-    )
+    path, mime = agent_runtime.get_run_artifact_file(db, project_id=current.project_id or 0, run_id=run_id, artifact_id=artifact_id)
     return FileResponse(path=path, media_type=mime, filename=path.name)
 
 
@@ -267,17 +246,18 @@ def crystallize_unified_run(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    res = agent_runtime.crystallize_run(
-        db,
-        project_id=current.project_id or 0,
-        user_id=getattr(current.user, "id", 0) or 0,
-        run_id=run_id,
-        suite_id=body.suite_id,
-        name=body.name,
-        description=body.description,
-        promote_to_pack=body.promote_to_pack,
+    return R.ok(
+        agent_runtime.crystallize_run(
+            db,
+            project_id=current.project_id or 0,
+            user_id=getattr(current.user, "id", 0) or 0,
+            run_id=run_id,
+            suite_id=body.suite_id,
+            name=body.name,
+            description=body.description,
+            promote_to_pack=body.promote_to_pack,
+        )
     )
-    return R.ok(res)
 
 
 @router.post("/v2/runs/{run_id}/feedback", response_model=R[dict], status_code=201)
@@ -288,12 +268,71 @@ def submit_unified_run_feedback(
     current: CurrentUser = Depends(_execute),
 ):
     actor = str(getattr(current.user, "username", "") or getattr(current.user, "email", "") or "qa-engineer")
-    res = agent_runtime.submit_run_feedback(
-        db,
-        project_id=current.project_id or 0,
-        run_id=run_id,
-        applied_by=actor,
-        items=body.items if body else None,
-        version_id=body.version_id if body else None,
+    return R.ok(
+        agent_runtime.submit_run_feedback(
+            db,
+            project_id=current.project_id or 0,
+            run_id=run_id,
+            applied_by=actor,
+            items=body.items if body else None,
+            version_id=body.version_id if body else None,
+        )
     )
-    return R.ok(res)
+
+
+@router.post("/knowledge/search", response_model=R[dict])
+def search_knowledge_hub(
+    body: KnowledgeSearchIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    return R.ok(agent_runtime.search_knowledge(db, project_id=current.project_id or 0, pack_slug=body.pack_slug, query=body.query, top_k=body.top_k))
+
+
+@router.post("/knowledge/rules", response_model=R[dict], status_code=201)
+def create_knowledge_rule_endpoint(
+    body: KnowledgeRuleCreateIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    actor = str(getattr(current.user, "username", "") or getattr(current.user, "email", "") or "qa-engineer")
+    return R.ok(
+        agent_runtime.create_knowledge_rule(
+            db,
+            project_id=current.project_id or 0,
+            pack_slug=body.pack_slug,
+            title=body.title,
+            detail=body.detail,
+            redline=body.redline,
+            applied_by=actor,
+        )
+    )
+
+
+@router.delete("/knowledge/rules/{rule_id}", response_model=R[dict])
+def delete_knowledge_rule_endpoint(
+    rule_id: str,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    return R.ok(agent_runtime.delete_knowledge_rule(db, project_id=current.project_id or 0, rule_id=rule_id))
+
+
+@router.get("/knowledge/doc-preview", response_model=R[dict])
+def preview_knowledge_doc_endpoint(
+    pack_slug: str = Query(min_length=1, max_length=80),
+    doc_path: str = Query(min_length=1, max_length=400),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    return R.ok(agent_runtime.preview_pack_doc(db, project_id=current.project_id or 0, pack_slug=pack_slug, doc_path=doc_path))
+
+
+@router.patch("/defect-ledger/{fingerprint}", response_model=R[dict])
+def patch_defect_ledger_status(
+    fingerprint: str,
+    body: DefectStatusPatchIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    return R.ok(agent_runtime.update_defect_status(db, project_id=current.project_id or 0, fingerprint=fingerprint, status=body.status, note=body.note))

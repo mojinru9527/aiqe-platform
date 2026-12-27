@@ -14,6 +14,22 @@ import { useLiquidStore } from '../store'
 import { TERMINAL_EVENTS, useRunStream } from '../useRunStream'
 
 const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED'])
+const RUNNING_EVENTS = new Set(['step_started', 'step_finished', 'thought', 'run_resumed', 'frame_updated', 'sandbox_output'])
+
+function deriveLiveStatus(snapshotStatus: string, events: Array<{ event_type: string }>): string {
+  if (TERMINAL_STATUSES.has(snapshotStatus)) return snapshotStatus
+  let derived = snapshotStatus
+  for (const ev of events) {
+    if (ev.event_type === 'run_completed') derived = 'COMPLETED'
+    else if (ev.event_type === 'run_failed') derived = 'FAILED'
+    else if (ev.event_type === 'run_cancelled') derived = 'CANCELLED'
+    else if (ev.event_type === 'run_paused') derived = 'PAUSED'
+    else if (ev.event_type === 'confirm_required') derived = 'AWAITING_CONFIRM'
+    else if (ev.event_type === 'clarification_required') derived = 'AWAITING_CLARIFICATION'
+    else if (RUNNING_EVENTS.has(ev.event_type)) derived = 'RUNNING'
+  }
+  return derived
+}
 
 export default function AgentWorkspacePage() {
   const queryClient = useQueryClient()
@@ -29,12 +45,12 @@ export default function AgentWorkspacePage() {
     retry: false,
   })
 
-  const status = String(snapshot?.status || 'QUEUED')
-  const isTerminal = TERMINAL_STATUSES.has(status)
+  const snapshotStatus = String(snapshot?.status || 'QUEUED')
+  const isSnapshotTerminal = TERMINAL_STATUSES.has(snapshotStatus)
 
   const { events, connectionState } = useRunStream(
     activeRunId,
-    Boolean(activeRunId && !isTerminal),
+    Boolean(activeRunId && !isSnapshotTerminal),
     snapshot?.events,
     (ev) => {
       if (TERMINAL_EVENTS.has(ev.event_type)) {
@@ -44,18 +60,22 @@ export default function AgentWorkspacePage() {
     },
   )
 
+  const status = useMemo(() => deriveLiveStatus(snapshotStatus, events), [snapshotStatus, events])
+
   const mergedSteps = useMemo<UnifiedRunStepRecord[]>(() => {
     const persisted = snapshot?.steps || []
     if (persisted.length > 0) return persisted
     const derived: UnifiedRunStepRecord[] = []
     for (const ev of events) {
       if (ev.event_type === 'step_finished') {
+        const rawAssertions = ev.payload.assertions
         derived.push({
           step_index: typeof ev.step_index === 'number' ? ev.step_index : derived.length,
           step_id: String(ev.payload.sub_goal_id || `SG-${derived.length + 1}`),
           status: String(ev.payload.outcome || 'PASS'),
           thought: String(ev.payload.title || ''),
           observation: { reason: String(ev.payload.reason || '') },
+          assertions: Array.isArray(rawAssertions) ? (rawAssertions as UnifiedRunStepRecord['assertions']) : [],
           screenshot_path: String(ev.payload.screenshot_ref || ''),
           duration_ms: Number(ev.payload.duration_ms || 0),
         })
@@ -75,10 +95,10 @@ export default function AgentWorkspacePage() {
     environment?: string
     client_targets?: string[]
     attachments?: Array<Record<string, unknown>>
-  }) => {
+  }): Promise<boolean> => {
     if (!activePackSlug) {
       toast.error('请先在左侧选择或导入项目配置包')
-      return
+      return false
     }
     setSubmitting(true)
     try {
@@ -95,8 +115,10 @@ export default function AgentWorkspacePage() {
       setScreenVisible(true)
       void queryClient.invalidateQueries({ queryKey: ['liquid-unified-runs'] })
       void queryClient.invalidateQueries({ queryKey: ['liquid-unified-run', created.run_id] })
+      return true
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发起测试任务失败')
+      return false
     } finally {
       setSubmitting(false)
     }
@@ -124,17 +146,34 @@ export default function AgentWorkspacePage() {
     return `本轮结论：${verdict || '已完成'}（通过 ${summary.passed ?? 0} · 失败 ${summary.failed ?? 0} · 阻塞 ${summary.blocked ?? 0}）。点击上方步骤可在右侧大屏查看对应画面与证据。`
   }, [snapshot?.report])
 
+  const hasFeedbackCandidates = useMemo(
+    () =>
+      Boolean(
+        (snapshot?.report?.findings?.length || 0) > 0 ||
+          mergedSteps.some((s) => s.status === 'PASS' || s.status === 'FAIL'),
+      ),
+    [snapshot?.report?.findings, mergedSteps],
+  )
+
+  const planProvenance = useMemo(() => {
+    const fromSnap = snapshot?.session?.planning_provenance as Record<string, unknown> | undefined
+    if (fromSnap && typeof fromSnap === 'object') return fromSnap
+    const ev = events.find((e) => e.event_type === 'plan_ready' || e.event_type === 'run_started')
+    const p = ev?.payload?.planning_provenance
+    return p && typeof p === 'object' ? (p as Record<string, unknown>) : null
+  }, [snapshot?.session?.planning_provenance, events])
+
   if (!activeRunId) {
     return (
       <EmptyMissionPrompt
         submitting={submitting}
-        onSubmit={(payload) => void handleStartRun(payload)}
+        onSubmit={(payload) => handleStartRun(payload)}
       />
     )
   }
 
   return (
-    <div className="flex h-full w-full overflow-hidden">
+    <div className="flex h-full w-full flex-col overflow-y-auto xl:flex-row xl:overflow-hidden">
       <MissionChatPane
         runId={activeRunId}
         title={String(snapshot?.session?.instruction || activeRunId)}
@@ -142,6 +181,9 @@ export default function AgentWorkspacePage() {
         environment={snapshot?.environment || activeEnvName || 'test'}
         clientTargets={snapshot?.session?.client_targets || ['desktop_chromium']}
         steps={mergedSteps}
+        subGoals={snapshot?.session?.sub_goals || []}
+        hasFeedbackCandidates={hasFeedbackCandidates}
+        provenance={planProvenance}
         selectedStepIdx={selectedStepIdx}
         clarifications={snapshot?.session?.clarifications || []}
         summaryText={summaryText}

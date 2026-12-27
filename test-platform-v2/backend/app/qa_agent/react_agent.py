@@ -682,28 +682,27 @@ def run_react_qa_session(
     ]
     flywheel_rules: list[dict[str, Any]] = []
     approved_selectors: dict[str, str] = {}
+    retrieved_knowledge: list[dict[str, Any]] = []
     try:
-        from app.qa_agent.engine.flywheel import (
-            load_approved_selector_overrides,
-            load_effective_knowledge_rules,
-        )
+        from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
+        hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=10)
+        retrieved_knowledge = [
+            {"title": it["title"], "source": it["source"], "snippet": it["snippet"]}
+            for it in (hub.get("items") or [])
+        ]
+        approved_selectors = dict(hub.get("approved_selectors") or {})
         flywheel_rules = [
-            r
-            for r in load_effective_knowledge_rules(
-                db, project_id=project_id, pack_slug=pack.slug, pack=pack, max_rules=20
-            )
-            if r.get("source") in ("feedback_flywheel", "approved_heal")
-        ][:15]
-        approved_selectors = load_approved_selector_overrides(
-            db, project_id=project_id, pack_slug=pack.slug
-        )
+            it for it in retrieved_knowledge if it.get("source") in ("feedback_flywheel", "approved_heal")
+        ][:10]
     except Exception:
         flywheel_rules = []
         approved_selectors = {}
+        retrieved_knowledge = []
 
     initial_context = {
         "matched_rules": rule_hits(pack, instruction),
+        "retrieved_knowledge": retrieved_knowledge,
         "learned_flywheel_rules": flywheel_rules,
         "approved_selectors": approved_selectors,
         "matched_endpoints": _search_catalog(catalog, instruction, limit=3),
@@ -718,7 +717,7 @@ def run_react_qa_session(
             "available_suites": suite_catalog_brief,
             "default_client_target": client_target,
         },
-        "domain_knowledge": knowledge_ctx,
+        "domain_knowledge": knowledge_ctx[:2000],
         "user_instruction": instruction,
     }
     conversation_log: list[dict[str, Any]] = [{"role": "context", "content": initial_context}]

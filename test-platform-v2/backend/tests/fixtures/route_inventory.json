@@ -1,5 +1,5 @@
 {
-  "count": 530,
+  "count": 535,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1066,6 +1066,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/defect-ledger/{fingerprint}",
+      "method": "PATCH"
+    },
+    {
       "path": "/api/v1/qa-agent/devices",
       "method": "GET"
     },
@@ -1128,6 +1132,22 @@
     {
       "path": "/api/v1/qa-agent/knowledge-feedback",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/doc-preview",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/rules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/rules/{rule_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/search",
+      "method": "POST"
     },
     {
       "path": "/api/v1/qa-agent/nl-dispatch",

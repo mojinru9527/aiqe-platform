@@ -6,6 +6,8 @@ import { fetchQaPackDetail, type QaPackSummary } from '@/api/qaAgent'
 import { updatePackSafety } from '../api'
 import { GlassBadge, GlassButton } from '../primitives'
 
+const PERMANENT_REDLINES = new Set(['/pay', '/payment', '/withdraw', '/refund', '/delete'])
+
 interface Props {
   mode: 'accounts' | 'safety'
   activePack?: QaPackSummary
@@ -126,7 +128,19 @@ export function PackSafetyAccountsTab({ mode, activePack }: Props) {
               authProfiles.map((p) => (
                 <div key={p.name} className="glass-pill flex items-center justify-between gap-2 rounded-xl px-3 py-1.5">
                   <span className="font-mono font-semibold">{p.name}</span>
-                  <span className="lg-muted font-mono">{p.secret_ref || p.kind}</span>
+                  <div className="flex items-center gap-2">
+                    <span className="lg-muted font-mono">{p.secret_ref || p.kind}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除角色-${p.name}`}
+                      disabled={saving}
+                      onClick={() => void persistSafety(deniedPaths, authProfiles.filter((x) => x.name !== p.name).map((x) => ({ name: x.name, kind: x.kind, login_url: x.login_url, logout_url: x.logout_url, cleanup_required: x.cleanup_required, secret_ref: x.secret_ref })))}
+                      className="opacity-60 hover:opacity-100"
+                      style={{ color: 'var(--lg-danger)' }}
+                    >
+                      <X className="size-3" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
@@ -143,20 +157,26 @@ export function PackSafetyAccountsTab({ mode, activePack }: Props) {
         <span>安全红线路径（Fail-Closed 硬锁，支持随时追加）</span>
       </div>
       <div className="flex flex-wrap gap-1.5">
-        {deniedPaths.map((path) => (
-          <GlassBadge key={path} tone="danger" className="gap-1">
-            <span className="font-mono">{path}</span>
-            <button
-              type="button"
-              aria-label={`移除红线-${path}`}
-              disabled={saving}
-              onClick={() => void handleRemoveDeniedPath(path)}
-              className="hover:opacity-75"
-            >
-              <X className="size-3" aria-hidden="true" />
-            </button>
-          </GlassBadge>
-        ))}
+        {deniedPaths.map((path) => {
+          const locked = PERMANENT_REDLINES.has(path.toLowerCase())
+          return (
+            <GlassBadge key={path} tone="danger" className="gap-1">
+              {locked && <Lock className="size-2.5" aria-hidden="true" />}
+              <span className="font-mono">{path}</span>
+              {!locked && (
+                <button
+                  type="button"
+                  aria-label={`移除红线-${path}`}
+                  disabled={saving}
+                  onClick={() => void handleRemoveDeniedPath(path)}
+                  className="hover:opacity-75"
+                >
+                  <X className="size-3" aria-hidden="true" />
+                </button>
+              )}
+            </GlassBadge>
+          )
+        })}
       </div>
       <div className="flex gap-2">
         <input

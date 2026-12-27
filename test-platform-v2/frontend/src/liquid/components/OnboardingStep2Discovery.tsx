@@ -130,7 +130,7 @@ export function OnboardingStep2Discovery({
                 className="hidden"
               />
             </label>
-            <GlassButton size="sm" disabled={parsing} onClick={() => void handleParseInline()}>
+            <GlassButton size="sm" disabled={parsing || (!prdText.trim() && !openApiUrl.trim())} onClick={() => void handleParseInline()}>
               <span>{parsing ? '解析中…' : '解析文档 / OpenAPI'}</span>
             </GlassButton>
           </div>

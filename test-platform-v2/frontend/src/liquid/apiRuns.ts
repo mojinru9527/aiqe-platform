@@ -178,7 +178,7 @@ export const interveneUnifiedRun = (
 export const crystallizeUnifiedRun = (
   runId: string,
   body?: { suite_id?: string; name?: string; description?: string; promote_to_pack?: boolean },
-) => client.post<unknown, CrystallizeResult>(`/qa-agent/v2/runs/${runId}/crystallize`, body || {})
+) => client.post<unknown, CrystallizeResult>(`/qa-agent/v2/runs/${runId}/crystallize`, body || {}, { suppressErrorToast: true } as never)
 
 export interface RunFeedbackResult {
   session_id: string
@@ -191,7 +191,7 @@ export interface RunFeedbackResult {
 export const submitUnifiedRunFeedback = (
   runId: string,
   body?: { items?: Array<{ item_type?: string; title: string; payload?: Record<string, unknown> }>; version_id?: string },
-) => client.post<unknown, RunFeedbackResult>(`/qa-agent/v2/runs/${runId}/feedback`, body || {})
+) => client.post<unknown, RunFeedbackResult>(`/qa-agent/v2/runs/${runId}/feedback`, body || {}, { suppressErrorToast: true } as never)
 
 export const getQaHealthSummary = (params?: { pack_slug?: string; environment?: string; probe_env?: boolean }) =>
   client.get<unknown, QaHealthSummary>('/qa-agent/health-summary', { params, suppressErrorToast: true } as never)
