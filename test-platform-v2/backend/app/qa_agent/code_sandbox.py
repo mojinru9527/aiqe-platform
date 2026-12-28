@@ -15,6 +15,7 @@ import ipaddress
 import json
 import os
 import subprocess
+import posixpath
 import sys
 import tempfile
 import textwrap
@@ -23,7 +24,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field
 
@@ -330,9 +331,10 @@ class SandboxHttpGuard:
             # AND allow_private_cidrs explicitly opts into it (or localhost is not bypassing proxy).
             # For SSRF safety, metadata/unlisted private IPs are already rejected by origin check,
             # and even listed private IPs require allow_private_cidrs unless explicitly allowed.
-            if not self.allow_private_cidrs:
-                return False, f"PRIVATE_NETWORK_BLOCKED: host {host!r} requires explicit allow_private_cidrs"
-        path_low = (parsed.path or "/").lower()
+            return False, f"PRIVATE_NETWORK_BLOCKED: host {host!r} requires explicit allow_private_cidrs"
+        raw_path = unquote(parsed.path or "/")
+        norm_path = posixpath.normpath(raw_path).replace("\\", "/").lower()
+        path_low = f"{raw_path.lower()} {norm_path}"
         for denied in self.denied_paths:
             if denied in path_low:
                 return False, f"DENIED_PATH_BLOCKED: path '{parsed.path}' matches forbidden rule '{denied}'"
@@ -449,7 +451,10 @@ def _build_subprocess_harness(
                         continue
                 if not permitted:
                     raise PermissionError(f"PRIVATE_NETWORK_BLOCKED: {{host}}")
-            path_low = (p.path or "/").lower()
+            from urllib.parse import unquote as _unquote
+            import posixpath as _posixpath
+            _raw_p = _unquote(p.path or "/")
+            path_low = f"{{_raw_p.lower()}} {{_posixpath.normpath(_raw_p).replace('\\\\', '/').lower()}}"
             for dp in _DENIED_PATHS:
                 if dp and dp in path_low:
                     raise PermissionError(f"DENIED_PATH_BLOCKED: {{p.path}} matches {{dp}}")
@@ -480,8 +485,9 @@ def _build_subprocess_harness(
 
             _httpx.Client.__init__ = _guarded_client_init
             _httpx.AsyncClient.__init__ = _guarded_async_init
-        except Exception:
-            pass
+        except ModuleNotFoundError as exc:
+            if exc.name != "httpx":
+                raise
 
         try:
             import websockets as _ws
@@ -491,8 +497,9 @@ def _build_subprocess_harness(
                     _check_sandbox_url(str(uri))
                     return _orig_ws_connect(uri, *args, **kwargs)
                 _ws.connect = _guarded_ws_connect
-        except Exception:
-            pass
+        except ModuleNotFoundError as exc:
+            if exc.name != "websockets":
+                raise
 
         try:
             from playwright.sync_api import BrowserContext as _SyncCtx
@@ -510,8 +517,9 @@ def _build_subprocess_harness(
                 return page
 
             _SyncCtx.new_page = _guarded_sync_new_page
-        except Exception:
-            pass
+        except ModuleNotFoundError as exc:
+            if exc.name != "playwright":
+                raise
 
         try:
             from playwright.async_api import BrowserContext as _AsyncCtx
@@ -529,8 +537,9 @@ def _build_subprocess_harness(
                 return page
 
             _AsyncCtx.new_page = _guarded_async_new_page
-        except Exception:
-            pass
+        except ModuleNotFoundError as exc:
+            if exc.name != "playwright":
+                raise
 
         def emit_trace(
             step_id: str,
@@ -546,7 +555,7 @@ def _build_subprocess_harness(
             _TRACE_STEPS.append({{
                 "step_index": len(_TRACE_STEPS),
                 "step_id": str(step_id or f"step-{{len(_TRACE_STEPS)+1}}")[:80],
-                "status": status if status in ("PASS", "FAIL", "BLOCKED", "SKIPPED") else "PASS",
+                "status": status if status in ("PASS", "FAIL", "BLOCKED", "SKIPPED") else "BLOCKED",
                 "thought": str(thought or ""),
                 "action": action if isinstance(action, dict) else {{}},
                 "observation": observation if isinstance(observation, dict) else {{}},
@@ -652,7 +661,12 @@ class CodeActSandboxRunner:
                 exit_code = int(proc.returncode or 0)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                proc.kill()
+                try:
+                    from app.core.process_tree import terminate_process_tree
+
+                    terminate_process_tree(proc)
+                except Exception:
+                    proc.kill()
                 out_bytes, err_bytes = proc.communicate()
                 exit_code = -9
             finally:
@@ -693,8 +707,21 @@ class CodeActSandboxRunner:
             outcome = "BLOCKED"
             blocked_reason = raw_stderr.strip().splitlines()[-1][:300]
         elif exit_code == 0:
-            has_step_fail = any(s.status == "FAIL" for s in parsed_traces)
-            outcome = "FAIL" if has_step_fail else "PASS"
+            has_step_fail = any(
+                step.status == "FAIL" or any(a.get("passed") is False or a.get("status") == "FAIL" for a in step.assertions)
+                for step in parsed_traces
+            )
+            has_step_blocked = any(s.status == "BLOCKED" for s in parsed_traces)
+            if has_step_fail:
+                outcome = "FAIL"
+            elif not parsed_traces or all(s.status == "SKIPPED" for s in parsed_traces):
+                outcome = "BLOCKED"
+                blocked_reason = "SANDBOX_NO_EVIDENCE: 没有可验证的执行轨迹"
+            elif has_step_blocked:
+                outcome = "BLOCKED"
+                blocked_reason = "SANDBOX_STEP_BLOCKED: 沙盒探针内存在被阻塞步骤"
+            else:
+                outcome = "PASS"
         else:
             outcome = "FAIL"
 

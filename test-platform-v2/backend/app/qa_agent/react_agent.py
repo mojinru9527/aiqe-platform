@@ -622,6 +622,8 @@ def run_react_qa_session(
     packs_root: Path | None = None,
     environment: str = "test",
     client_target: str = "desktop_chromium",
+    required_roles: list[str] | None = None,
+    max_turns: int = MAX_REACT_TURNS,
     artifacts_root: Path | None = None,
     http_client_factory: Callable[[int], httpx.Client] | None = None,
     browser_visitor: Callable[..., dict[str, Any]] | None = None,
@@ -662,13 +664,15 @@ def run_react_qa_session(
     crystallized_yaml: str = ""
     crystallized_suite_id: str = ""
 
+    eff_max_turns = max(1, min(int(max_turns or MAX_REACT_TURNS), 15))
+
     def _emit_progress(current_step: str, percent: int) -> None:
         if on_progress is not None:
             on_progress(
                 {
                     "percent": min(99, max(5, percent)),
                     "completed_steps": len(react_trace),
-                    "total_steps": MAX_REACT_TURNS,
+                    "total_steps": eff_max_turns,
                     "current_step": current_step[:180],
                     "latest_screenshot_artifact_id": latest_screenshot_id,
                     "react_trace": react_trace[-12:],
@@ -729,33 +733,52 @@ def run_react_qa_session(
     _emit_progress("AI 正在理解业务指令并检索项目领域知识...", 8)
 
     try:
-        for turn in range(1, MAX_REACT_TURNS + 1):
+        for turn in range(1, eff_max_turns + 1):
+            compact_history: list[dict[str, Any]] = []
+            cutoff = max(1, len(conversation_log) - 3)
+            for h_idx, h_item in enumerate(conversation_log):
+                if h_idx == 0 or h_idx >= cutoff:
+                    compact_history.append(h_item)
+                else:
+                    obs_raw = json.dumps(h_item.get("observation"), ensure_ascii=False, default=str)
+                    compact_history.append({**h_item, "observation": obs_raw[:1200] + ("..." if len(obs_raw) > 1200 else "")})
             prompt_user = json.dumps(
                 {
                     "turn": turn,
-                    "max_turns": MAX_REACT_TURNS,
+                    "max_turns": eff_max_turns,
                     "cached_data_keys": list(cached_data.keys()),
-                    "history": conversation_log,
+                    "history": compact_history,
                     "reminder": "证据充分时立即调用 finish 输出真实数据明细与逐条测试结论；最后一轮必须调用 finish。",
                 },
                 ensure_ascii=False,
             )
-            try:
-                resp = ai_client.chat_completions_full(
-                    db,
-                    project_id,
-                    system_prompt=_REACT_SYSTEM_PROMPT,
-                    user_message=prompt_user,
-                    max_tokens=2600,
-                    temperature=0.15,
-                    json_mode=True,
-                )
-                ai_used = True
-                model_used = str(resp.get("model_name") or "")
-                decision = ai_client.parse_json_object(resp["content"])
-            except Exception as exc:
+            decision: dict[str, Any] | None = None
+            last_llm_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    retry_hint = "" if attempt == 0 else "\n\n注意：上一次回复不是合法 JSON 对象，请严格只输出一个合法 JSON 对象。"
+                    resp = ai_client.chat_completions_full(
+                        db,
+                        project_id,
+                        system_prompt=_REACT_SYSTEM_PROMPT,
+                        user_message=prompt_user + retry_hint,
+                        max_tokens=2600,
+                        temperature=0.15 if attempt == 0 else 0.05,
+                        json_mode=True,
+                    )
+                    ai_used = True
+                    model_used = str(resp.get("model_name") or "")
+                    decision = ai_client.parse_json_object(resp["content"])
+                    break
+                except ai_client.AiClientResponseError as exc:
+                    last_llm_exc = exc
+                    continue
+                except Exception as exc:
+                    last_llm_exc = exc
+                    break
+            if decision is None:
                 react_trace.append(
-                    {"turn": turn, "thought": "模型调用异常", "action": "error", "status": "FAIL", "observation_summary": type(exc).__name__}
+                    {"turn": turn, "thought": "模型调用异常", "action": "error", "status": "FAIL", "observation_summary": type(last_llm_exc).__name__ if last_llm_exc else "LLMError"}
                 )
                 break
 
@@ -780,10 +803,11 @@ def run_react_qa_session(
                 _emit_progress("AI 已完成分析并生成业务结论", 95)
                 break
 
-            _emit_progress(f"第 {turn} 步：{thought or action}", 10 + int((turn / MAX_REACT_TURNS) * 80))
+            _emit_progress(f"第 {turn} 步：{thought or action}", 10 + int((turn / eff_max_turns) * 80))
             observation: dict[str, Any] = {}
             step_status = "PASS"
             step_art_ids: list[str] = []
+            step_assertions: list[dict[str, Any]] = []
 
             if action == "search_api_catalog":
                 hits = _search_catalog(
@@ -878,12 +902,28 @@ def run_react_qa_session(
                         "url": target_url, "method": method, "authenticated_as": auth_profile or None,
                         "http_status": http_resp.status_code, "saved_as": save_as, "summary": _summarize_json(parsed),
                     }
+                    step_assertions.append(
+                        {
+                            "label": f"[{method}] {rel_path}",
+                            "expected": "HTTP 2xx & 业务状态成功",
+                            "actual": f"HTTP {http_resp.status_code}",
+                            "passed": True,
+                        }
+                    )
                 except (PermissionError, APIException) as exc:
                     step_status = "BLOCKED"
                     observation = {"error": str(exc) if isinstance(exc, PermissionError) else "测试账号不可用"}
                 except Exception as exc:
                     step_status = "FAIL"
                     observation = {"error": f"查询失败（{type(exc).__name__}）"}
+                    step_assertions.append(
+                        {
+                            "label": f"[{method}] {rel_path}",
+                            "expected": "HTTP 2xx & 业务状态成功",
+                            "actual": f"失败 ({type(exc).__name__})",
+                            "passed": False,
+                        }
+                    )
 
             elif action == "inspect_cached_data":
                 key = str(args.get("key") or "")
@@ -983,12 +1023,13 @@ def run_react_qa_session(
                                         project_id,
                                         system_prompt="你是资深视觉测试工程师，根据真实页面截图用简洁中文准确回答问题，不编造。",
                                         user_message=f"URL: {target_url}\n问题: {vq}",
-                                        images=[{"mime_type": "image/png", "data_b64": base64.b64encode(bytes(png)).decode("ascii")}],
+                                        images=[{"mime_type": "image/png", "data_base64": base64.b64encode(bytes(png)).decode("ascii")}],
                                         max_tokens=1500,
                                         temperature=0.1,
                                         json_mode=False,
                                     )
-                                    visual_ans = str(vresp.get("content") or "")[:600]
+                                    if not vresp.get("vlm_skipped_reason"):
+                                        visual_ans = str(vresp.get("content") or "")[:600]
                                 except Exception:
                                     visual_ans = ""
                         if args.get("visual_question") and not visual_ans:
@@ -1006,6 +1047,44 @@ def run_react_qa_session(
                                 observed.add("页面")
                         else:
                             step_status = "BLOCKED" if step_status == "PASS" else step_status
+                        undef_iframes = len(visit["undefined_iframes"]) if "undefined_iframes" in visit else 0
+                        console_err_cnt = len(visit.get("console_errors") or [])
+                        failed_req_cnt = len(visit.get("failed_requests") or [])
+                        if undef_iframes > 0:
+                            step_status = "FAIL"
+                        step_assertions.append(
+                            {
+                                "label": f"[页面可达] {visit.get('final_url') or target_url}",
+                                "expected": "HTTP 200-299 & 同源",
+                                "actual": f"HTTP {status}",
+                                "passed": 200 <= status < 300 and normalize_origin(visit.get("final_url") or target_url) == origin,
+                            }
+                        )
+                        if "undefined_iframes" in visit:
+                            step_assertions.append(
+                                {
+                                    "label": "[框架完整性] 无异常空白 iframe",
+                                    "expected": "0",
+                                    "actual": str(undef_iframes),
+                                    "passed": undef_iframes == 0,
+                                }
+                            )
+                        if "console_errors" in visit:
+                            step_assertions.append(
+                                {
+                                    "label": "[浏览器控制台] Console Error 计数",
+                                    "expected": "0",
+                                    "actual": str(console_err_cnt),
+                                    "passed": console_err_cnt == 0,
+                                }
+                            )
+                        if "failed_requests" in visit:
+                            step_assertions.append({
+                                "label": "[网络] 请求失败数", "expected": "0",
+                                "actual": str(failed_req_cnt), "passed": failed_req_cnt == 0,
+                            })
+                        if any(a["passed"] is False for a in step_assertions):
+                            step_status = "FAIL"
                         observation = {
                             "url": visit.get("final_url") or target_url,
                             "http_status": visit.get("http_status"),
@@ -1015,8 +1094,8 @@ def run_react_qa_session(
                             "undefined_iframe_count": len(visit["undefined_iframes"]) if "undefined_iframes" in visit else None,
                             "title": visit.get("title"),
                             "actions_executed": len(safe_actions),
-                            "console_error_count": len(visit.get("console_errors") or []),
-                            "failed_request_count": len(visit.get("failed_requests") or []),
+                            "console_error_count": console_err_cnt,
+                            "failed_request_count": failed_req_cnt,
                             "text_excerpt": str(visit.get("text") or "")[:900],
                             "visual_answer": visual_ans,
                             "screenshot_artifact_id": latest_screenshot_id,
@@ -1049,7 +1128,13 @@ def run_react_qa_session(
                         )
                         step_status = child["outcome"] if child["outcome"] in {"PASS", "FAIL"} else "BLOCKED"
                         if step_status == "PASS":
-                            observed.add("按业务模板关联完整目标")
+                            verified = child["total_cases"] > 0 and child["passed_cases"] == child["total_cases"]
+                            step_assertions.append({"label": f"套件 {sid}", "passed": verified,
+                                                    "expected": child["total_cases"], "actual": child["passed_cases"]})
+                            if verified:
+                                observed.add("按业务模板关联完整目标")
+                            else:
+                                step_status = "BLOCKED"
                         observation = {"suite_id": sid, "run_id": child["id"], "outcome": child["outcome"],
                                        "passed": child["passed_cases"], "total": child["total_cases"]}
                     except APIException:
@@ -1103,7 +1188,7 @@ def run_react_qa_session(
                     "outcome": step_status,
                     "error_code": "" if step_status == "PASS" else f"AGENT_{step_status}",
                     "reasons": [] if step_status == "PASS" else [obs_preview[:200]],
-                    "assertions": [],
+                    "assertions": step_assertions,
                     "artifact_ids": step_art_ids,
                     "duration_ms": dur_ms,
                     "detail": {"action": action, "args": args, "observation": observation if len(obs_str) < 4000 else {"preview": obs_preview}},
@@ -1119,7 +1204,44 @@ def run_react_qa_session(
                     "observation": observation if len(obs_str) <= 12000 else obs_str[:12000],
                 }
             )
-            _emit_progress(f"已完成第 {turn} 步（{action}）：{thought[:60]}", 12 + int((turn / MAX_REACT_TURNS) * 80))
+            _emit_progress(f"已完成第 {turn} 步（{action}）：{thought[:60]}", 12 + int((turn / eff_max_turns) * 80))
+
+        # Forced synthesis finish turn when tool budget was exhausted without calling `finish`
+        if final_payload is None and ai_used and cases and not any(t.get("action") == "error" for t in react_trace):
+            try:
+                synth_prompt = json.dumps(
+                    {
+                        "turn": eff_max_turns + 1,
+                        "max_turns": eff_max_turns,
+                        "history": conversation_log[-5:],
+                        "reminder": "工具步数已达上限，请立即且仅输出 action='finish' 的 JSON 对象汇总现有真实证据结论（证据不足则设 verdict='INFO'）。",
+                    },
+                    ensure_ascii=False,
+                )
+                sresp = ai_client.chat_completions_full(
+                    db,
+                    project_id,
+                    system_prompt=_REACT_SYSTEM_PROMPT,
+                    user_message=synth_prompt,
+                    max_tokens=2200,
+                    temperature=0.1,
+                    json_mode=True,
+                )
+                sdec = ai_client.parse_json_object(sresp.get("content") or "")
+                if str(sdec.get("action") or "") == "finish" and isinstance(sdec.get("args"), dict):
+                    final_payload = sdec["args"]
+                    react_trace.append(
+                        {
+                            "turn": eff_max_turns + 1,
+                            "thought": str(sdec.get("thought") or "达到步数上限后汇总真实证据"),
+                            "action": "finish",
+                            "status": "PASS",
+                            "duration_ms": int(sresp.get("duration_ms") or 0),
+                            "observation_summary": str(final_payload.get("summary") or "")[:240],
+                        }
+                    )
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Final synthesis unavailable: %s", type(exc).__name__)
     finally:
         cleanup = auth_runner._cleanup_auth_sessions(
             pack, auth_sessions, env_vars, {}, secrets, recorder, lease_guard=guard,
@@ -1141,10 +1263,18 @@ def run_react_qa_session(
             "run_declarative_suite",
         } for c in cases
     )
-    missing = sorted(required - observed)
+    asserted = any(
+        a.get("passed") is True or a.get("status") == "PASS"
+        for c in cases for a in (c.get("assertions") or [])
+    )
+    used_roles = {
+        c["detail"]["observation"].get("authenticated_as") for c in cases
+        if c.get("outcome") == "PASS" and isinstance(c.get("detail", {}).get("observation"), dict)
+    }
+    missing = sorted((required - observed) | (set(required_roles or []) - used_roles))
     if any(c["outcome"] == "FAIL" for c in cases) or verdict == "FAIL":
         verdict = "FAIL"
-    elif (not finished or not executed or not cleanup_ok or missing or verdict != "PASS"
+    elif (not finished or not executed or not asserted or not cleanup_ok or missing or verdict != "PASS"
           or any(t["status"] != "PASS" for t in react_trace)):
         verdict = "BLOCKED"
     learned_saved = (append_learned_facts(pack, instruction=instruction, facts=list(final_payload.get("learned_facts") or []))

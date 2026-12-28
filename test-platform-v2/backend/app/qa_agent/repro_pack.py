@@ -170,6 +170,7 @@ def export_playwright_repro_script(
         "from __future__ import annotations",
         "",
         "import json",
+        "import sys",
         "from playwright.sync_api import sync_playwright",
         "",
         f"PACK_SLUG = {safe_pack!r}",
@@ -236,7 +237,7 @@ def export_playwright_repro_script(
             "",
             "",
             "if __name__ == '__main__':",
-            "    print(json.dumps(run_repro(), ensure_ascii=False, indent=2))",
+            "    sys.stdout.write(json.dumps(run_repro(), ensure_ascii=False, indent=2))",
             "",
         ]
     )

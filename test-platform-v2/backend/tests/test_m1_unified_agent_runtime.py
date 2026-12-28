@@ -117,7 +117,8 @@ def test_orchestrator_auto_binds_all_real_executors_without_not_bound():
                 SimpleNamespace(sub_goal_id="SG-SBX", instruction_excerpt='print("hello-sandbox")'),
             )
         )
-        assert sbx_res["outcome"] == "PASS"
+        assert sbx_res["outcome"] == "BLOCKED"
+        assert "SANDBOX_NO_EVIDENCE" in sbx_res["reason"]
         assert "hello-sandbox" in sbx_res["stdout"]
     finally:
         db.close()
@@ -260,7 +261,8 @@ def test_unified_runtime_hitl_gate_confirm_steer_cancel_and_crystallize():
                     "reason": "readonly verified",
                     "teardown_verified": True,
                     "duration_ms": 120,
-                    "react_trace": [],
+                    "assertions": [{"label": "首页响应", "passed": True}],
+                    "react_trace": [{"status": "PASS", "action": "inspect_live_page", "args": {"url_or_path": "/verified"}}],
                 }
             mock_react.return_value = _fake_react
             done = rt.intervene(
@@ -282,19 +284,26 @@ def test_unified_runtime_hitl_gate_confirm_steer_cancel_and_crystallize():
         listed = rt.list_runs(db, project_id=1)
         assert listed["total"] == 1 and listed["items"][0]["run_id"] == run_id
 
-        # 4. Pause / Resume / Steer / Cancel controls
-        rt.intervene(db, project_id=1, user_id=7, run_id=run_id, action="pause")
-        assert rt.get_run_snapshot(db, project_id=1, run_id=run_id)["status"] == "PAUSED"
-        rt.intervene(db, project_id=1, user_id=7, run_id=run_id, action="resume")
-        rt.intervene(db, project_id=1, user_id=7, run_id=run_id, action="steer", payload={"instruction": "顺便核查缓存头"})
-        rt.intervene(db, project_id=1, user_id=7, run_id=run_id, action="cancel", payload={"reason": "test stop"})
-        assert rt.get_run_snapshot(db, project_id=1, run_id=run_id)["status"] == "CANCELLED"
-
-        # 5. Crystallize run into valid SuiteSpec YAML
-        crys = rt.crystallize_run(db, project_id=1, user_id=7, run_id=run_id, name="M1 Crystallized Suite")
+        # A confirmed production run cannot become an auto-approved suite.
+        assert not snap["can_crystallize"]
+        with pytest.raises(APIException) as unsafe:
+            rt.crystallize_run(db, project_id=1, user_id=7, run_id=run_id)
+        assert unsafe.value.http_status == 422
+        with patch("app.qa_agent.engine.executors.build_react_runner", return_value=_fake_react):
+            safe = rt.start_run(db, project_id=1, user_id=7, pack_slug="demo-webapp",
+                                instruction="检查网页首页", environment="test", sync_mode=True)
+        assert rt.get_run_snapshot(db, project_id=1, run_id=safe["run_id"])["can_crystallize"]
+        crys = rt.crystallize_run(db, project_id=1, user_id=7, run_id=safe["run_id"], name="M1 Crystallized Suite")
         assert crys["step_count"] >= 1
         parsed = parse_suite_yaml(crys["yaml_spec"])
         assert parsed.suite_id == crys["suite_id"]
+
+        # A terminal report is immutable, even if a stale UI sends another command.
+        for action in ("pause", "resume", "steer", "cancel"):
+            with pytest.raises(APIException) as ended:
+                rt.intervene(db, project_id=1, user_id=7, run_id=run_id, action=action)
+            assert ended.value.http_status == 409
+        assert rt.get_run_snapshot(db, project_id=1, run_id=run_id)["status"] == "COMPLETED"
 
         # 6. Project isolation enforced
         with pytest.raises(APIException) as exc:

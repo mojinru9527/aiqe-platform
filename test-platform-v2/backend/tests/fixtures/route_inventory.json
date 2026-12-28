@@ -1,5 +1,5 @@
 {
-  "count": 535,
+  "count": 537,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1034,6 +1034,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/ai-providers/inherit-default",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/canary/validate",
       "method": "POST"
     },
@@ -1387,6 +1391,10 @@
     },
     {
       "path": "/api/v1/qa-agent/sources",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/ci-gate",
       "method": "GET"
     },
     {

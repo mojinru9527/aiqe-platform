@@ -85,6 +85,7 @@ class PackSafetyUpdateIn(BaseModel):
     denied_paths: list[str] | None = None
     allowed_origins: list[str] | None = None
     auth_profiles: list[dict[str, Any]] | dict[str, Any] | None = None
+    secret_values: dict[str, str] | None = None
 
 
 class StandaloneSandboxProbeIn(BaseModel):
@@ -214,6 +215,7 @@ def update_pack_safety(
         denied_paths=body.denied_paths,
         allowed_origins=body.allowed_origins,
         auth_profiles=body.auth_profiles,
+        secret_values=body.secret_values,
     )
     db.commit()
     return R.ok(res)

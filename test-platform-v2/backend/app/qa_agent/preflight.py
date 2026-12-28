@@ -1,7 +1,7 @@
 """One-click Project Pack Preflight (network reachability, auth secret slots, AI & browser)."""
 from __future__ import annotations
 
-import os
+from app.qa_agent.pack_loader import resolve_secret_value
 import time
 from typing import Any
 from collections.abc import Callable
@@ -21,7 +21,7 @@ def _probe_url(url: str, *, client_factory: Callable[[int], httpx.Client]) -> di
         with client_factory(8) as client:
             resp = client.get(url, follow_redirects=True)
         return {
-            "ok": resp.status_code < 500,
+            "ok": 200 <= resp.status_code < 400,
             "http_status": resp.status_code,
             "latency_ms": round((time.perf_counter() - t0) * 1000),
             "url": url,
@@ -73,7 +73,7 @@ def run_pack_preflight(
             checks.append({"name": f"auth:{name}", "ok": True, "severity": "INFO", "detail": "无需静态密钥（匿名/无登录）"})
             continue
         key = profile.secret_ref.replace("${SECRET:", "").rstrip("}").strip()
-        present = bool(os.environ.get(key) or os.environ.get(f"AIQE_SECRET_{key}"))
+        present = bool(resolve_secret_value(key, ciphertexts=profile._encrypted_secrets))
         checks.append(
             {
                 "name": f"auth:{name}",

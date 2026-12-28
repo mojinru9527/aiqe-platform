@@ -187,14 +187,14 @@ def test_env_blocker_prevents_filing_fake_p1_defect():
     assert is_blk_http is False
 
     is_blk_rc, _ = classify_env_blocker("assertion_failed", "与 REQ-01 的业务实现无关，属环境阻塞", 0)
-    assert is_blk_rc is True
+    assert is_blk_rc is False
 
     is_blk_http0, _ = classify_env_blocker(
         "核验未通过，存在失败步骤",
         "HTTP 状态为 0 且响应头、响应体和 Console 均为空，被误报为泄露校验不通过",
         0,
     )
-    assert is_blk_http0 is True
+    assert is_blk_http0 is False
 
     db = _make_db()
     pack = _get_demo_pack()
@@ -231,5 +231,87 @@ def test_env_blocker_prevents_filing_fake_p1_defect():
         assert res["findings"] == []
         assert res["sub_goal_results"][0]["outcome"] == "BLOCKED"
         assert db.query(QaDefectLedger).count() == 0
+    finally:
+        db.close()
+
+
+def test_day0_partial_preflight_baseline_probe_and_inherit_llm(monkeypatch):
+    from app.models.ai_provider import AiProvider
+    from app.qa_agent.engine import build_react_runner, inherit_default_ai_provider
+    from app.qa_agent.orchestrator import SubGoalSpec
+
+    db = _make_db()
+    pack = _get_demo_pack()
+    try:
+        # 1. Partial reachability: web_url 200, secondary h5_url DNS failure -> DEGRADED, ok=True, severity=WARN
+        def _partial_factory(_t: int):
+            def _handler(request: httpx.Request) -> httpx.Response:
+                if "m." in str(request.url):
+                    raise httpx.ConnectError("[Errno 11001] getaddrinfo failed", request=request)
+                return httpx.Response(200, text="<html>ok</html>", headers={"x-content-type-options": "nosniff"}, request=request)
+
+            return httpx.Client(transport=httpx.MockTransport(_handler), timeout=5.0, trust_env=False)
+
+        pf = governance_store.run_onboarding_preflight(
+            db,
+            project_id=9,
+            urls={"web_url": "https://app.example.test", "h5_url": "https://m.example.test"},
+            auth_slots=["TEST_SLOT"],
+            denied_paths=["/pay", "/withdraw", "/refund"],
+            client_factory=_partial_factory,
+        )
+        assert pf["ok"] is True
+        assert pf["status"] == "DEGRADED"
+        reach = next(c for c in pf["checks"] if c["key"] == "reachability")
+        assert reach["severity"] == "WARN"
+        assert any("getaddrinfo" in str(d.get("error", "")) for d in reach["details"])
+
+        # 2. Deterministic Day-0 baseline probe when no LLM is configured
+        events: list[tuple[str, dict]] = []
+        runner = build_react_runner(
+            db,
+            9,
+            run_id="run-day0-base",
+            environment="test",
+            on_event=lambda et, ep: events.append((et, ep)),
+            http_client_factory=_partial_factory,
+        )
+        goal = SubGoalSpec(sub_goal_id="SG-01", title="首页核验", mode="react_subgoal", target_ref="react:probe")
+        import asyncio
+
+        with patch("app.qa_agent.engine.llm_brain.ai_client.resolve_config", return_value=None):
+            res = asyncio.run(runner(pack, goal))
+        assert res["outcome"] == "FAIL"
+        assert any(not a["passed"] and "Strict-Transport-Security" in a["label"] for a in res["assertions"])
+        assert len(res["assertions"]) >= 4
+        assert any(et == "network_captured" for et, _ in events)
+        assert "尚未配置 AI 模型" in res["reason"]
+
+        # 3. Inherit default AI provider without exposing plaintext key
+        db.add(
+            AiProvider(
+                project_id=1,
+                name="Platform Default",
+                provider_type="openai_compatible",
+                api_base_url="https://api.example.test/v1",
+                api_key_encrypted="ENC::SUPER_SECRET_CIPHERTEXT",
+                models='["deepseek-v4-flash"]',
+                default_model="deepseek-v4-flash",
+                is_default=True,
+                enabled=True,
+            )
+        )
+        db.commit()
+        monkeypatch.setenv("AIQE_SHARED_PROVIDER_ID", str(db.query(AiProvider).one().id))
+        monkeypatch.setattr("app.services.ai_config_service.ai_config_service.test_connection", lambda *args: {"ok": True})
+        inherited = inherit_default_ai_provider(db, project_id=9)
+        assert inherited["inherited"] is True
+        assert inherited["default_model"] == "deepseek-v4-flash"
+        assert "api_key" not in inherited
+        assert "SUPER_SECRET" not in json.dumps(inherited)
+
+        # Calling again returns already_configured cleanly
+        again = inherit_default_ai_provider(db, project_id=9)
+        assert again["already_configured"] is True
     finally:
         db.close()

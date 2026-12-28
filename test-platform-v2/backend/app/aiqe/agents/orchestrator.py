@@ -127,13 +127,13 @@ DEFAULT_PLAN_TEMPLATE: tuple[dict[str, Any], ...] = (
         "task_id": "a2_test_design",
         "agent_key": "A2",
         "depends_on": ("a1_requirement",),
-        "allowed_tools": ("read_requirements", "read_openapi", "create_draft"),
+        "allowed_tools": ("read_requirements", "read_openapi"),
     },
     {
         "task_id": "a3_workflow",
         "agent_key": "A3",
         "depends_on": ("a2_test_design",),
-        "allowed_tools": ("read_openapi", "create_draft"),
+        "allowed_tools": ("read_openapi",),
     },
     {
         "task_id": "a5_impact",
@@ -143,13 +143,13 @@ DEFAULT_PLAN_TEMPLATE: tuple[dict[str, Any], ...] = (
     {
         "task_id": "a4_triage",
         "agent_key": "A4",
-        "allowed_tools": ("read_run_evidence", "read_defects", "create_draft"),
+        "allowed_tools": ("read_run_evidence", "read_defects"),
     },
     {
         "task_id": "a6_learning",
         "agent_key": "A6",
         "depends_on": ("a4_triage",),
-        "allowed_tools": ("read_defects", "read_benchmark_dataset", "create_learning_candidate"),
+        "allowed_tools": ("read_defects", "read_benchmark_dataset"),
     },
 )
 

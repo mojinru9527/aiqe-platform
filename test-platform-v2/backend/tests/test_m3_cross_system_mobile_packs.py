@@ -235,7 +235,7 @@ def test_mobile_frame_artifact_persistence_and_offline_block(tmp_path: Path):
 
 
 def test_pack_probe_runtime_execution_and_openapi_routes(tmp_path: Path):
-    safe_probe = '"""Verify cache header probe"""\nprint("private-probe-verified")\n'
+    safe_probe = '"""Verify cache header probe"""\nemit_trace("ttl", observation={"ttl": 60}, assertions=[{"passed": 60 > 0}])\nprint("private-probe-verified")\n'
     pack = load_pack_from_dir(_write_sample_pack(tmp_path, probe_code=safe_probe))
     db = _make_db()
     broker = RunEventBroker()

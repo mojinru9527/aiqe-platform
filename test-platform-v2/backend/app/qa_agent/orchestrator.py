@@ -76,6 +76,7 @@ class SubGoalSpec(BaseModel):
     target_ref: str
     risk_level: RiskLevel = "L0"
     requires_teardown: bool = False
+    required_roles: list[str] = Field(default_factory=list)
     client_targets: list[str] = Field(default_factory=lambda: ["desktop_chromium"])
     oracle_refs: list[str] = Field(default_factory=list)
     step_budget: int = Field(default=6, ge=1, le=20)

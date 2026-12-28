@@ -36,9 +36,11 @@ from app.qa_agent.eval_revision import (
     parse_requirement_points,
     select_execution_scope,
 )
-from app.qa_agent.engine.llm_brain import generate_eval_cases_with_llm
+from app.qa_agent.engine.llm_brain import (
+    diagnose_root_cause_with_llm,
+    generate_eval_cases_with_llm,
+)
 from app.qa_agent.pack_loader import discover_packs, load_pack_business_rules
-from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 from app.schemas.common import R
 
 router = APIRouter(prefix="/qa-agent", tags=["Senior QA Brain 资深测试思维引擎"])
@@ -152,8 +154,12 @@ def generate_eval_revision(
         if body.include_historical_defects
         else []
     )
-    pack_rules = load_pack_business_rules(body.pack_slug)
     pack_obj = service.resolve_pack_for_project(db, project_id, body.pack_slug)
+    from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+
+    pack_rules = load_effective_knowledge_rules(
+        db, project_id=project_id, pack_slug=body.pack_slug, pack=pack_obj, max_rules=40
+    ) or load_pack_business_rules(body.pack_slug)
     points = parse_requirement_points(body.requirements)
     llm_result = generate_eval_cases_with_llm(
         db,
@@ -198,13 +204,20 @@ def diff_eval_revision(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
+    project_id = current.project_id or 0
     prev = EvalSuiteRevision.model_validate(body.previous_revision)
+    pack_obj = service.resolve_pack_for_project(db, project_id, prev.pack_slug)
+    from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+
+    eff_rules = load_effective_knowledge_rules(
+        db, project_id=project_id, pack_slug=prev.pack_slug, pack=pack_obj, max_rules=40
+    ) or load_pack_business_rules(prev.pack_slug)
     nxt = diff_eval_revisions(
         prev,
         body.new_requirements,
         changed_files=body.changed_files,
         selected_playbooks=body.selected_playbooks,
-        pack_business_rules=load_pack_business_rules(prev.pack_slug),
+        pack_business_rules=eff_rules,
         source_doc_summary=body.source_doc_summary or None,
     )
     persisted = governance_store.save_eval_revision(
@@ -325,9 +338,14 @@ def manual_verify_eval_case(
 
 
 @router.post("/diagnostics/root-cause", response_model=R[dict])
-def run_root_cause(body: RootCauseDrilldownIn, current: CurrentUser = Depends(_execute)):
-    _ = current
-    card = run_root_cause_drilldown(
+def run_root_cause(
+    body: RootCauseDrilldownIn,
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_execute),
+):
+    card = diagnose_root_cause_with_llm(
+        db,
+        current.project_id or 0,
         case_id=body.case_id,
         title=body.title,
         failure_reason=body.failure_reason,

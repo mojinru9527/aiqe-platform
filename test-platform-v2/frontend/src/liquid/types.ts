@@ -119,6 +119,9 @@ export interface EvalSuiteRevisionData {
   pack_rules_applied?: string[]
   source_doc_summary?: Record<string, unknown>
   rounds_summary?: EvalRoundSummary[]
+  generation_mode?: string
+  model_used?: string
+  degraded_reason?: string
   revision_proof: string
 }
 

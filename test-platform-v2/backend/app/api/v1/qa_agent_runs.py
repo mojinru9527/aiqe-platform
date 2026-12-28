@@ -81,6 +81,7 @@ class KnowledgeRuleCreateIn(BaseModel):
 
 
 class DefectStatusPatchIn(BaseModel):
+    pack_slug: str = Field(default="", max_length=80)
     status: Literal["OPEN", "VERIFIED_FIXED", "WAIVED", "ENV_BLOCKED", "FIXED_PENDING_VERIFY"]
     note: str = Field(default="", max_length=400)
 
@@ -192,13 +193,14 @@ async def stream_unified_run_events(
     current: CurrentUser = Depends(_read),
 ):
     snapshot = agent_runtime.get_run_snapshot(db, project_id=current.project_id or 0, run_id=run_id)
+    snap_terminal = str(snapshot.get("status") or "") in ("COMPLETED", "FAILED", "CANCELLED")
     effective_last = int(last_event_id or 0)
     if last_event_id_header and last_event_id_header.strip().isdigit():
         effective_last = max(effective_last, int(last_event_id_header.strip()))
     generator = event_broker.stream_sse(
         run_id,
         last_event_id=effective_last,
-        is_terminal=lambda: agent_runtime.is_terminal(run_id),
+        is_terminal=lambda: snap_terminal or agent_runtime.is_terminal(run_id, db=db),
         fallback_events=list(snapshot.get("events") or ()),
     )
     return StreamingResponse(
@@ -335,4 +337,31 @@ def patch_defect_ledger_status(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    return R.ok(agent_runtime.update_defect_status(db, project_id=current.project_id or 0, fingerprint=fingerprint, status=body.status, note=body.note))
+    return R.ok(agent_runtime.update_defect_status(db, project_id=current.project_id or 0, fingerprint=fingerprint, pack_slug=body.pack_slug, status=body.status, note=body.note))
+
+
+@router.post("/ai-providers/inherit-default", response_model=R[dict], status_code=201)
+def inherit_default_ai_provider_endpoint(
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(require_permission("ai_config:manage")),
+):
+    return R.ok(agent_runtime.inherit_default_ai_provider(db, project_id=current.project_id or 0))
+
+
+@router.get("/v2/ci-gate", response_model=R[dict])
+def evaluate_ci_quality_gate_endpoint(
+    pack_slug: str = Query(min_length=1, max_length=80),
+    version_id: str | None = Query(default=None, max_length=36),
+    version_code: str | None = Query(default=None, max_length=64),
+    db: Session = Depends(get_db),
+    current: CurrentUser = Depends(_read),
+):
+    return R.ok(
+        agent_runtime.evaluate_ci_quality_gate(
+            db,
+            project_id=current.project_id or 0,
+            pack_slug=pack_slug,
+            version_id=version_id,
+            version_code=version_code,
+        )
+    )

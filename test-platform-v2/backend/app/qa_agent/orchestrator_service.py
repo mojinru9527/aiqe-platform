@@ -677,17 +677,40 @@ def get_release_decision(
             http_status=409,
         )
     pid = int(project_id)
+    seen_reports: dict[str, dict[str, Any]] = {}
+    reviews_by_id: dict[str, PatchReviewRecord] = {}
+    if db is not None:
+        from app.models.qa_governance import QaOrchestrationSessionRecord
+        from sqlalchemy import select as _sa_select
+
+        db_sessions = list(
+            db.execute(
+                _sa_select(QaOrchestrationSessionRecord).where(
+                    QaOrchestrationSessionRecord.project_id == pid,
+                    QaOrchestrationSessionRecord.pack_slug == session.pack_slug,
+                )
+            ).scalars().all()
+        )
+        for ds in db_sessions:
+            if ds.session_id == session_id:
+                continue
+            rep = (ds.session_json or {}).get("report") if isinstance(ds.session_json, dict) else None
+            if isinstance(rep, dict):
+                seen_reports[ds.session_id] = rep
+        for raw in governance_store.list_persisted_heal_patch_reviews(
+            db, project_id=pid, pack_slug=session.pack_slug
+        ):
+            rec = PatchReviewRecord.model_validate(raw)
+            reviews_by_id[rec.proposal_id] = rec
     with _STORE_LOCK:
-        prior_reports = [
-            s.report
-            for (proj, sid), s in _SESSIONS.items()
-            if proj == pid and sid != session_id and s.pack_slug == session.pack_slug and isinstance(s.report, dict)
-        ]
-        patch_reviews = [
-            rec
-            for (proj, _), rec in _PATCH_REVIEWS.items()
-            if proj == pid and rec.pack_slug == session.pack_slug
-        ]
+        for (proj, sid), s in _SESSIONS.items():
+            if proj == pid and sid != session_id and s.pack_slug == session.pack_slug and isinstance(s.report, dict):
+                seen_reports.setdefault(sid, s.report)
+        for (proj, _), rec in _PATCH_REVIEWS.items():
+            if proj == pid and rec.pack_slug == session.pack_slug:
+                reviews_by_id.setdefault(rec.proposal_id, rec)
+    prior_reports = list(seen_reports.values())
+    patch_reviews = list(reviews_by_id.values())
     decision = evaluate_release_readiness(
         session.report,
         historical_reports=prior_reports,

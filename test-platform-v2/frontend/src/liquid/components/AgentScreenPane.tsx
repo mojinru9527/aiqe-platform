@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { ArtifactImage } from './ArtifactImage'
 import { ChevronLeft, ChevronRight, ShieldAlert, X } from 'lucide-react'
 import { buildArtifactUrl, type UnifiedRunEvent, type UnifiedRunStepRecord } from '../apiRuns'
 import { AgentLogsDrawer } from './AgentLogsDrawer'
@@ -43,6 +44,22 @@ export function AgentScreenPane({
   const isCrossSystem = frameEvent?.payload?.kind === 'cross_system_reconciliation'
   const engineStr = String(frameEvent?.payload?.engine || '').toLowerCase()
   const isMobileFrame = Boolean(frameEvent?.payload?.is_mobile) || /android|ios|mobile/.test(engineStr)
+  const stepAssertions = step?.assertions || []
+  const failedAssertCnt = stepAssertions.filter((a) => a.passed === false).length
+  const assertionsBlock = stepAssertions.length > 0 ? (
+    <div className="glass-sub mx-auto mt-3 w-full max-w-2xl space-y-1.5 rounded-2xl p-4">
+      <div className="flex items-center justify-between text-xs font-medium">
+        <span className="lg-muted">结构化断言检查项（共 {stepAssertions.length} 项）</span>
+        {failedAssertCnt > 0 && <span className="font-mono" style={{ color: 'var(--lg-danger)' }}>未通过 {failedAssertCnt} 项</span>}
+      </div>
+      {stepAssertions.map((a, i) => (
+        <div key={i} className="flex items-start justify-between gap-2 text-xs">
+          <span className="min-w-0 flex-1 break-words">{String(a.label || a.expected || `检查项 #${i + 1}`)}{a.actual !== undefined ? ` — ${String(a.actual)}` : ''}</span>
+          <span className="shrink-0 font-mono font-semibold" style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>{a.passed ? 'PASS' : 'FAIL'}</span>
+        </div>
+      ))}
+    </div>
+  ) : null
 
   return (
     <aside
@@ -93,17 +110,18 @@ export function AgentScreenPane({
             {isMobileFrame ? (
               <div className="w-full max-w-[260px] rounded-[28px] border-4 p-2 shadow-lg" style={{ borderColor: 'var(--lg-text)', background: 'var(--lg-surface-strong)' }}>
                 <div className="mx-auto mb-2 h-1 w-12 rounded-full opacity-30" style={{ background: 'var(--lg-text)' }} />
-                <img src={screenshotUrl} alt={step?.thought || '真机截图'} className="block w-full rounded-[18px] object-contain" />
+                <ArtifactImage src={screenshotUrl} alt={step?.thought || '真机截图'} className="block w-full rounded-[18px] object-contain" />
               </div>
             ) : (
               <div className="w-full overflow-hidden rounded-2xl border" style={{ borderColor: 'var(--lg-border-outer)' }}>
-                <img src={screenshotUrl} alt={step?.thought || '执行截图'} className="block w-full object-contain" />
+                <ArtifactImage src={screenshotUrl} alt={step?.thought || '执行截图'} className="block w-full object-contain" />
               </div>
             )}
             <div className="lg-muted flex w-full items-center justify-between text-xs">
               <span>{isMobileFrame ? `${engineStr || 'mobile'} 真机画面` : String(step?.observation?.reason || step?.status || '')}</span>
               <span className="font-mono">{step?.duration_ms ? `${step.duration_ms}ms` : ''}</span>
             </div>
+            {assertionsBlock}
           </div>
         ) : sandboxStdout ? (
           <div className="mx-auto max-w-2xl space-y-3">
@@ -111,6 +129,7 @@ export function AgentScreenPane({
             <pre className="overflow-x-auto rounded-2xl border p-4 font-mono text-xs leading-relaxed" style={{ background: 'var(--lg-code-bg)', borderColor: 'var(--lg-border-outer)' }}>
               {sandboxStdout}
             </pre>
+            {assertionsBlock}
           </div>
         ) : step ? (
           <div className="mx-auto max-w-2xl space-y-4">
@@ -131,19 +150,7 @@ export function AgentScreenPane({
                       ? '本步骤校验未通过，请展开下方断言与抓包日志查看详情。'
                       : '本步骤为接口/规则检查，未产生浏览器截图。'}
               </p>
-              {(step.assertions || []).length > 0 && (
-                <div className="space-y-1.5 border-t pt-3" style={{ borderColor: 'var(--lg-border-outer)' }}>
-                  <div className="lg-muted text-xs font-medium">结构化检查项（共 {step.assertions!.length} 项）</div>
-                  {step.assertions!.slice(0, 6).map((a, i) => (
-                    <div key={i} className="flex items-start justify-between gap-2 text-xs">
-                      <span className="min-w-0 flex-1 break-words">{String(a.label || a.expected || `检查项 #${i + 1}`)}</span>
-                      <span className="shrink-0 font-mono" style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>
-                        {a.passed ? 'PASS' : 'FAIL'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+              {assertionsBlock}
               {(step.status === 'BLOCKED' || step.status === 'FAIL' || !(step.assertions || []).length) && (() => {
                 const allLogs = events.filter((e) => ['thought', 'console_event'].includes(e.event_type))
                 const scopedLogs = allLogs.filter(
@@ -193,7 +200,7 @@ export function AgentScreenPane({
                 className="flex size-6 items-center justify-center rounded-md font-mono text-xs"
                 style={{
                   background: idx === selectedStepIdx ? 'var(--lg-accent)' : 'transparent',
-                  color: idx === selectedStepIdx ? '#fff' : 'var(--lg-muted)',
+                  color: idx === selectedStepIdx ? 'var(--lg-on-accent)' : 'var(--lg-muted)',
                 }}
               >
                 {idx + 1}
@@ -206,7 +213,7 @@ export function AgentScreenPane({
           </button>
         </div>
         <span className="lg-muted font-mono">
-          {connectionState === 'live' ? '实时流' : connectionState === 'reconnecting' ? '重连中…' : step?.duration_ms ? `${(step.duration_ms / 1000).toFixed(1)}s` : ''}
+          {connectionState === 'live' ? '实时流' : connectionState === 'reconnecting' ? '重连中…' : connectionState === 'error' ? '轮询同步中' : step?.duration_ms ? `${(step.duration_ms / 1000).toFixed(1)}s` : ''}
         </span>
       </div>
     </aside>

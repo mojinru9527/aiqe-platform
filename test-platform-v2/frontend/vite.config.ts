@@ -22,7 +22,6 @@ export default defineConfig(({ mode }) => {
             'vendor-http': ['axios'],
             'vendor-charts': ['recharts'],
             'vendor-graph': ['vis-network', 'vis-data'],
-            'vendor-mindmap': ['markmap-lib', 'markmap-view'],
           },
         },
       },

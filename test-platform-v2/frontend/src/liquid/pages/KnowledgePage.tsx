@@ -14,7 +14,7 @@ import { useLiquidStore } from '../store'
 
 export default function KnowledgePage() {
   const queryClient = useQueryClient()
-  const { activePackSlug, setOnboardingOpen } = useLiquidStore()
+  const { activePackSlug, openOnboarding } = useLiquidStore()
   const [previewDoc, setPreviewDoc] = useState<KnowledgeDocPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
 
@@ -122,7 +122,7 @@ export default function KnowledgePage() {
             <Download className="size-3.5" aria-hidden="true" />
             <span>导出已批 ui_map.yaml 补丁 ({approvedCount})</span>
           </GlassButton>
-          <GlassButton variant="primary" size="sm" onClick={() => setOnboardingOpen(true)}>
+          <GlassButton variant="primary" size="sm" onClick={() => openOnboarding('supplement')}>
             自动勘探 / 补充导入资料
           </GlassButton>
         </div>

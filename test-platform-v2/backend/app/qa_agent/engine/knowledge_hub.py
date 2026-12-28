@@ -10,6 +10,8 @@ Bridges three previously siloed knowledge sources under one generic retrieval in
 
 from __future__ import annotations
 
+import logging
+
 import re
 from pathlib import Path
 from typing import Any
@@ -27,11 +29,10 @@ from app.qa_agent.schema import ProjectPackConfig
 
 _ENV_BLOCKER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"connecterror|connectionrefused|connectionreset|getaddrinfo\s+failed|nameresolutionerror", re.I),
-    re.compile(r"errno\s*11001|errno\s*111|errno\s*10061|network\s+is\s+unreachable|timed?\s*out", re.I),
+    re.compile(r"errno\s*11001|errno\s*111|errno\s*10061|network\s+is\s+unreachable|connecttimeout|readtimeout", re.I),
     re.compile(r"account_lease_unavailable|no_available_account|suite_not_found|unknown_environment", re.I),
     re.compile(
-        r"目标环境不可达|环境阻塞|环境前置条件|非功能缺陷|dns\s*解析失败|与.{0,24}业务实现无关|"
-        r"租约不可用|http\s*状态为?\s*0|误报|无任何真实响应|响应头.{0,10}均?为空|未取得.{0,10}真实响应",
+        r"目标环境不可达|dns\s*解析失败|租约不可用",
         re.I,
     ),
 )
@@ -43,27 +44,32 @@ _WORD_RE = re.compile(r"[a-zA-Z0-9_./:-]{2,}|[\u4e00-\u9fff]+")
 
 
 def classify_env_blocker(reason: str, root_cause: str = "", http_status: int = 0) -> tuple[bool, str]:
-    """Return `(is_env_blocker, friendly_reason)` to prevent filing infra outages as P1 bugs."""
-    if http_status and http_status >= 400:
-        # Concrete HTTP error responses (4xx/5xx) are real app responses unless explicitly labeled env blocker.
-        combined_rc = (root_cause or "").strip()
-        if any(p.search(combined_rc) for p in _ENV_BLOCKER_PATTERNS[3:]):
-            return True, f"环境阻塞：{combined_rc[:240]}"
+    """Return `(is_env_blocker, friendly_reason)` to prevent filing infra outages as P1 bugs.
+
+    Crucially, once a real HTTP response (`http_status >= 100`) was received from the target
+    server (such as HTTP 200 missing security headers or HTTP 4xx/500 application errors),
+    it MUST NOT be downgraded from FAIL to ENV_BLOCKED based on LLM prose.
+    """
+    _ = root_cause
+    if http_status and http_status >= 100:
         return False, ""
-    combined = f"{reason or ''}\n{root_cause or ''}".strip()
-    if not combined:
+    raw_reason = (reason or "").strip()
+    if not raw_reason:
+        return False, ""
+    # Playwright element/locator timeouts are functional UI failures, not network outages.
+    if re.search(r"locator\.|wait_for_selector|wait_selector|selector\s+timeout", raw_reason, re.I):
         return False, ""
     for pat in _ENV_BLOCKER_PATTERNS:
-        if pat.search(combined):
-            if re.search(r"getaddrinfo|nameresolution|dns", combined, re.I):
+        if pat.search(raw_reason):
+            if re.search(r"getaddrinfo|nameresolution|dns", raw_reason, re.I):
                 return True, "环境阻塞：目标域名 DNS 解析失败或内网环境不可达（非业务功能缺陷）"
-            if re.search(r"connecterror|connectionrefused|connectionreset|unreachable", combined, re.I):
+            if re.search(r"connecterror|connectionrefused|connectionreset|unreachable", raw_reason, re.I):
                 return True, "环境阻塞：目标服务连接失败或未启动（非业务功能缺陷）"
-            if re.search(r"timed?\s*out", combined, re.I):
-                return True, "环境阻塞：目标环境请求超时（非业务功能缺陷）"
-            if re.search(r"account_lease_unavailable|no_available_account", combined, re.I):
+            if re.search(r"connecttimeout|readtimeout", raw_reason, re.I):
+                return True, "环境阻塞：目标环境网络连接超时（非业务功能缺陷）"
+            if re.search(r"account_lease_unavailable|no_available_account", raw_reason, re.I):
                 return True, "环境阻塞：测试账号租约暂不可用（非业务功能缺陷）"
-            return True, f"环境阻塞：{(root_cause or reason)[:240]}"
+            return True, f"环境阻塞：{raw_reason[:240]}"
     return False, ""
 
 
@@ -106,7 +112,7 @@ def _repo_root_from_pack(pack: ProjectPackConfig) -> Path | None:
         return None
     p = Path(pack.pack_dir).resolve()
     for anc in (p, *p.parents):
-        if (anc / ".git").exists() or (anc / "packs").is_dir() and (anc / "test-platform-v2").is_dir():
+        if (anc / ".git").exists() or ((anc / "packs").is_dir() and (anc / "test-platform-v2").is_dir()):
             return anc
     return p.parent.parent if len(p.parents) >= 2 else p
 
@@ -171,7 +177,7 @@ def chunk_pack_knowledge_docs(pack: ProjectPackConfig, *, max_chunks: int = 80, 
         buf: list[str] = []
         buf_len = 0
 
-        def _flush() -> None:
+        def _flush(section_title: str, fpath=fpath, rel=rel) -> None:
             nonlocal buf, buf_len
             text = "\n".join(buf).strip()
             if text and len(chunks) < max_chunks:
@@ -190,20 +196,20 @@ def chunk_pack_knowledge_docs(pack: ProjectPackConfig, *, max_chunks: int = 80, 
             m = _HEADING_RE.match(line.strip())
             if m:
                 if buf:
-                    _flush()
+                    _flush(section_title)
                 section_title = f"{fpath.stem} · {m.group(2).strip()}"
                 continue
             stripped = line.strip()
             if not stripped:
                 if buf_len >= chunk_chars // 2:
-                    _flush()
+                    _flush(section_title)
                 continue
             buf.append(stripped)
             buf_len += len(stripped) + 1
             if buf_len >= chunk_chars:
-                _flush()
+                _flush(section_title)
         if buf:
-            _flush()
+            _flush(section_title)
     return chunks
 
 
@@ -252,7 +258,7 @@ def retrieve_test_knowledge(
             base_score = 1.0
         if base_score <= 0:
             continue
-        boost = 1.35 if src in ("feedback_flywheel", "approved_heal", "manual_rule") else 1.05
+        boost = 1.35 if src in ("feedback_flywheel", "approved_heal", "manual_rule", "onboarding_review") else 1.05
         if src == "pack_baseline":
             stats["pack_rules"] += 1
         else:
@@ -304,8 +310,8 @@ def retrieve_test_knowledge(
                         "ref": str(h.source_name or f"source:{h.source_id}"),
                     }
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Knowledge source unavailable: %s", type(exc).__name__)
 
     # 4. Platform LLM-Wiki pages (optional table)
     if db is not None and terms:
@@ -336,8 +342,8 @@ def retrieve_test_knowledge(
                         "ref": str(getattr(wp, "slug", "") or f"wiki:{wp.id}"),
                     }
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Knowledge source unavailable: %s", type(exc).__name__)
 
     # 5. Historical Defect Ledger regression guards (ignore ENV_BLOCKED)
     if db is not None and terms:
@@ -363,8 +369,8 @@ def retrieve_test_knowledge(
                         "ref": drow.fingerprint,
                     }
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Knowledge source unavailable: %s", type(exc).__name__)
 
     items.sort(key=lambda x: (-float(x["score"]), x["id"]))
     deduped: list[dict[str, Any]] = []
@@ -475,6 +481,7 @@ def update_defect_ledger_status(
     project_id: int,
     fingerprint: str,
     status: str,
+    pack_slug: str = "",
     note: str = "",
 ) -> dict[str, Any]:
     """Update a defect ledger entry's status (`OPEN` / `VERIFIED_FIXED` / `WAIVED` / `ENV_BLOCKED`)."""
@@ -482,12 +489,15 @@ def update_defect_ledger_status(
     if norm_status not in _ALLOWED_DEFECT_STATUSES:
         raise APIException(code=400, msg=f"INVALID_DEFECT_STATUS: {norm_status}", http_status=400)
     fp = (fingerprint or "").strip().lower()
-    row = db.execute(
-        select(QaDefectLedger).where(
-            QaDefectLedger.fingerprint == fp,
-            QaDefectLedger.project_id == int(project_id),
-        )
-    ).scalar_one_or_none()
+    query = select(QaDefectLedger).where(
+        QaDefectLedger.fingerprint == fp, QaDefectLedger.project_id == int(project_id)
+    )
+    if pack_slug:
+        query = query.where(QaDefectLedger.pack_slug == pack_slug)
+    matches = db.scalars(query.limit(2)).all()
+    if len(matches) > 1:
+        raise APIException(code=409, msg="PACK_REQUIRED: 请选择缺陷所属配置包", http_status=409)
+    row = matches[0] if matches else None
     if row is None:
         raise APIException(code=404, msg=f"DEFECT_NOT_FOUND: 未找到缺陷 {fp}", http_status=404)
     row.status = norm_status
@@ -501,4 +511,64 @@ def update_defect_ledger_status(
         "severity": row.severity,
         "status": row.status,
         "pack_slug": row.pack_slug,
+    }
+
+
+def inherit_default_ai_provider(db: Session, *, project_id: int) -> dict[str, Any]:
+    """Use an existing provider or an explicitly shared platform default."""
+    import os
+    from app.models.ai_provider import AiProvider
+    from app.services.ai_config_service import ai_config_service
+
+    existing = db.execute(
+        select(AiProvider)
+        .where(AiProvider.project_id == int(project_id), AiProvider.enabled == True)  # noqa: E712
+        .order_by(AiProvider.is_default.desc(), AiProvider.id.desc())
+    ).scalars().first()
+    if existing is not None:
+        conn = ai_config_service.test_connection(db, int(project_id), existing.id)
+        return {
+            "id": existing.id,
+            "name": existing.name,
+            "provider_type": existing.provider_type,
+            "default_model": existing.default_model,
+            "already_configured": True,
+            "inherited": False,
+            "connectivity": conn,
+        }
+
+    source_id = os.getenv("AIQE_SHARED_PROVIDER_ID", "").strip()
+    src = db.scalar(
+        select(AiProvider).where(AiProvider.id == int(source_id), AiProvider.enabled.is_(True))
+    ) if source_id.isdecimal() else None
+    if src is None:
+        raise APIException(
+            code=404,
+            msg="NO_DEFAULT_AI_PROVIDER: 平台未指定可共享的 AI 模型，请在当前项目配置模型或联系管理员",
+            http_status=404,
+        )
+
+    cloned = AiProvider(
+        project_id=int(project_id),
+        name=src.name,
+        provider_type=src.provider_type,
+        api_base_url=src.api_base_url,
+        api_key_encrypted=src.api_key_encrypted,
+        models=src.models,
+        default_model=src.default_model,
+        is_default=True,
+        enabled=True,
+    )
+    db.add(cloned)
+    db.commit()
+    db.refresh(cloned)
+    conn = ai_config_service.test_connection(db, int(project_id), cloned.id)
+    return {
+        "id": cloned.id,
+        "name": cloned.name,
+        "provider_type": cloned.provider_type,
+        "default_model": cloned.default_model,
+        "already_configured": False,
+        "inherited": True,
+        "connectivity": conn,
     }

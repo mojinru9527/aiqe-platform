@@ -43,12 +43,22 @@ def _scrub_known(text: str) -> str:
     return scrubbed
 
 
+def _scrub_record_inplace(record: logging.LogRecord) -> None:
+    # Preserve uvicorn.access 5-tuple `(client_addr, method, full_path, http_ver, status)`
+    # while redacting every string element so Uvicorn's AccessFormatter never crashes with
+    # `ValueError: not enough values to unpack (expected 5, got 0)`.
+    if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+        record.args = tuple(_scrub_known(a) if isinstance(a, str) else a for a in record.args)
+        return
+    message = record.getMessage()
+    record.msg = _scrub_known(message)
+    record.args = ()
+
+
 class SecretRedactingFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            message = record.getMessage()
-            record.msg = _scrub_known(message)
-            record.args = ()
+            _scrub_record_inplace(record)
         except Exception:  # pragma: no cover - 格式化失败不阻断日志
             pass
         try:
@@ -68,9 +78,7 @@ _ORIGINAL_FACTORY = None
 def _redacting_record_factory(*args, **kwargs):
     record = _ORIGINAL_FACTORY(*args, **kwargs)  # type: ignore[misc]
     try:
-        message = record.getMessage()
-        record.msg = _scrub_known(message)
-        record.args = ()
+        _scrub_record_inplace(record)
     except Exception:  # pragma: no cover - 格式化失败不阻断日志
         pass
     return record

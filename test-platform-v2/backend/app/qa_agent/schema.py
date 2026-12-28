@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 RiskLevel = Literal["L0", "L1", "L2"]
 ProdWriteMode = Literal["STRICT_READONLY", "CONTROLLED_CANARY"]
@@ -86,6 +86,7 @@ class EnvironmentProfile(BaseModel):
 
 
 class AuthProfile(BaseModel):
+    _encrypted_secrets: dict[str, str] = PrivateAttr(default_factory=dict)
     name: str
     environments: list[str] = Field(default_factory=lambda: ["test"])
     kind: Literal["anonymous_http", "http_login", "browser_login", "cookie_state"] = "anonymous_http"

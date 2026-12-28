@@ -105,7 +105,8 @@ _EVAL_SYSTEM_PROMPT = """你是一名资深测试架构师（Senior QA Architect
 }
 
 要求：
-- 每个需求条目至少有 1 条对应 `requirement_ref` 的用例。
+- 每个需求条目至少有 1 条对应 `requirement_ref` 的核心用例；总用例数控制在 8~16 条高价值原子用例以内，步骤简明扼要，避免冗余长篇叙述导致输出截断。
+- 若输入包含匹配的真实接口路径（`matched_api_endpoints`），优先将只读可验证接口写入 `oracle.target_paths` 并将 `verifiability` 设为 `http_endpoint`；需登录角色写入 `oracle.roles`。
 - 涉及状态机、权限越权、多角色/跨系统一致性、资金红线、缓存 TTL、移动端 RTL 或并发乐观锁时，主动拆分原子可判定用例。
 - 禁止编造未经提供的内部域名或凭据。"""
 
@@ -169,11 +170,13 @@ def _normalize_llm_case(raw: dict[str, Any], idx: int, valid_req_ids: set[str]) 
     prio: Literal["P0", "P1", "P2"] = prio_raw if prio_raw in _VALID_PRIORITIES else "P1"  # type: ignore[assignment]
     raw_steps = raw.get("steps")
     steps = [str(s).strip() for s in raw_steps if str(s).strip()][:10] if isinstance(raw_steps, list) else []
-    oracle_raw = raw.get("oracle") if isinstance(raw.get("oracle"), dict) else {}
+    oracle_raw = raw["oracle"] if isinstance(raw.get("oracle"), dict) else {}
     oracle = dict(oracle_raw)
     hint = str(oracle.get("execution_hint") or oracle.get("verifiability") or "browser_vlm").strip()
     if hint not in _VALID_EXEC_HINTS:
         hint = "browser_vlm"
+    if isinstance(oracle.get("roles"), list):
+        oracle.setdefault("required_roles", [r for r in oracle["roles"] if r not in ("游客", "未登录游客", "匿名", "anonymous")])
     oracle["execution_hint"] = hint
     oracle.setdefault("verifiability", hint)
     oracle.setdefault("expected_behavior", title)
@@ -258,7 +261,9 @@ def generate_eval_cases_with_llm(
     selector_overrides = load_approved_selector_overrides(
         db, project_id=project_id, pack_slug=pack_slug
     )
-    flywheel_rules = [r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal", "manual_rule")]
+    flywheel_rules = [
+        r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal", "manual_rule", "onboarding_review")
+    ]
     merged_rules: list[dict[str, Any]] = []
     seen_rule_titles: set[str] = set()
     for r in [*effective_rules, *[br for br in pack_business_rules if isinstance(br, dict)]]:
@@ -269,23 +274,33 @@ def generate_eval_cases_with_llm(
         merged_rules.append(r)
 
     from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
+    from app.services import ai_errors
 
-    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=10)
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=8)
     retrieved_knowledge = [
-        {"title": it["title"], "source": it["source"], "snippet": it["snippet"]}
-        for it in retrieval.get("items", [])
+        {"title": it["title"], "source": it["source"], "snippet": str(it["snippet"])[:240]}
+        for it in (retrieval.get("items") or [])[:6]
+        if str(it.get("title") or "").strip().lower() not in seen_rule_titles
+    ]
+    compact_rules = [
+        {
+            "id": r.get("id", ""),
+            "title": str(r.get("title") or "")[:140],
+            "detail": str(r.get("detail") or "")[:220],
+            "source": r.get("source", ""),
+        }
+        for r in merged_rules[:20]
     ]
     payload = {
         "pack_slug": pack_slug,
         "version_code": version_code,
-        "requirement_points": [p.model_dump(mode="json") for p in points[:40]],
-        "changed_files": list(changed_files[:40]),
-        "business_rules": merged_rules[:30],
-        "flywheel_learned_rules": flywheel_rules[:20],
+        "requirement_points": [p.model_dump(mode="json") for p in points[:30]],
+        "changed_files": list(changed_files[:25]),
+        "business_rules": compact_rules,
         "retrieved_knowledge_chunks": retrieved_knowledge,
         "approved_selector_overrides": selector_overrides,
-        "domain_knowledge_excerpt": knowledge_ctx[:2000],
-        "matched_api_endpoints": retrieval.get("matched_endpoints") or matched_endpoints,
+        "domain_knowledge_excerpt": knowledge_ctx[:1200],
+        "matched_api_endpoints": (retrieval.get("matched_endpoints") or matched_endpoints)[:10],
         "source_doc_summary": dict(source_doc_summary or {}),
     }
 
@@ -295,18 +310,26 @@ def generate_eval_cases_with_llm(
             project_id,
             system_prompt=_EVAL_SYSTEM_PROMPT,
             user_message=json.dumps(payload, ensure_ascii=False),
-            max_tokens=3200,
+            max_tokens=6000,
             temperature=0.2,
             json_mode=True,
         )
-        parsed = ai_client.parse_json_object(resp.get("content") or "")
+        raw_text = resp.get("content") or ""
         model_used = str(resp.get("model_name") or "")
+        try:
+            parsed = ai_client.parse_json_object(raw_text)
+        except ai_client.AiClientResponseError:
+            salvaged = ai_client.salvage_truncated_cases_json(raw_text) if resp.get("truncated") else None
+            if salvaged is None:
+                raise
+            parsed = salvaged
     except Exception as exc:
+        human_err = ai_errors.humanize_ai_error(exc)
         return {
             "used_llm": False,
             "generation_mode": "DETERMINISTIC_FALLBACK",
             "model_used": "",
-            "degraded_reason": f"LLM 调用失败（{type(exc).__name__}），已降级为确定性规则生成",
+            "degraded_reason": f"LLM 调用失败（{type(exc).__name__}: {human_err[:120]}），已降级为确定性规则生成",
             "cases": [],
             "clarification_questions": [],
         }
@@ -587,6 +610,8 @@ def plan_mission_with_knowledge(
         base_prov["degraded_reason"] = "LLM 规划子目标未通过安全校验，已回退确定性规划"
         return baseline, base_prov
 
+    from app.qa_agent.orchestrator import _compute_plan_digest
+
     baseline.sub_goals = validated_goals
     # Recompute clarify/confirm gate strictly from validated sub-goals
     if all(g.risk_level == "L0" for g in validated_goals) and baseline.state == "CLARIFY":
@@ -595,6 +620,7 @@ def plan_mission_with_knowledge(
         if not any(q.blocking and not q.resolved for q in remaining_q):
             baseline.state = "PLAN_FROZEN"
             baseline.risk_level = "L0"
+    baseline.plan_digest = _compute_plan_digest(baseline)
 
     prov = {
         "mode": "LLM_KNOWLEDGE_PLAN",

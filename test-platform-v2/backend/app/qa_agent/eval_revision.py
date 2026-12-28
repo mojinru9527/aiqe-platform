@@ -312,6 +312,9 @@ def _build_business_case_spec(pt: RequirementPoint, pack_slug: str) -> tuple[str
         ]
         return pre, steps, base_oracle
 
+    if re.search(r"已登录|登录后|普通用户|会员|VIP|管理员|多角色|账号切换", text, re.I):
+        base_oracle.setdefault("required_roles", [r for r in roles if r != "未登录游客"])
+
     if needs_etag:
         if not has_custom_oracle:
             base_oracle["verifiability"] = "header_contract"
@@ -372,12 +375,12 @@ def parse_requirement_points(raw_requirements: str | Sequence[dict[str, Any] | R
                 prio = str(item.get("priority") or ("P0" if _P0_HINT_RE.search(txt) else "P1"))
                 if prio not in ("P0", "P1", "P2"):
                     prio = "P1"
-                oracle = item.get("expected_oracle") if isinstance(item.get("expected_oracle"), dict) else {}
+                oracle = item["expected_oracle"] if isinstance(item.get("expected_oracle"), dict) else {}
                 if not oracle:
                     oracle = {"expected_behavior": txt}
                 raw_dev = str(item.get("dev_status") or ("IN_DEVELOPMENT" if _IN_DEV_HINT_RE.search(txt) else "READY"))
                 dev_status: RequirementDevStatus = raw_dev if raw_dev in ("READY", "IN_DEVELOPMENT", "BLOCKED") else "READY"  # type: ignore[assignment]
-                targets = item.get("targets") if isinstance(item.get("targets"), list) and item.get("targets") else ["web", "api"]
+                targets = item["targets"] if isinstance(item.get("targets"), list) and item.get("targets") else ["web", "api"]
                 pts.append(
                     RequirementPoint(
                         point_id=pid,
@@ -397,13 +400,13 @@ def parse_requirement_points(raw_requirements: str | Sequence[dict[str, Any] | R
     clean = [ln for ln in lines if len(ln) >= 2]
     points: list[RequirementPoint] = []
     for idx, text in enumerate(clean, start=1):
-        prio: Literal["P0", "P1", "P2"] = "P0" if _P0_HINT_RE.search(text) else "P1"
+        line_priority: Literal["P0", "P1", "P2"] = "P0" if _P0_HINT_RE.search(text) else "P1"
         dev_st: RequirementDevStatus = "IN_DEVELOPMENT" if _IN_DEV_HINT_RE.search(text) else "READY"
         points.append(
             RequirementPoint(
                 point_id=f"REQ-{idx:02d}",
                 text=text,
-                priority=prio,
+                priority=line_priority,
                 dev_status=dev_st,
                 expected_oracle={"expected_behavior": text},
             )
@@ -597,11 +600,20 @@ def diff_eval_revisions(
     """Compute same-version 3-way incremental diff (`Rev N -> Rev N+1`)."""
     new_points = parse_requirement_points(new_requirements)
     new_by_id = {p.point_id: p for p in new_points}
+    prev_pts_by_id = {p.point_id: p for p in previous.requirement_points}
     prev_cases_by_req = {
         c.requirement_ref: c
         for c in previous.cases
         if c.requirement_ref and c.case_id == f"FUNC-{c.requirement_ref}"
     }
+    prev_extra_llm_cases = [
+        c
+        for c in previous.cases
+        if c.requirement_ref
+        and c.case_id != f"FUNC-{c.requirement_ref}"
+        and not c.playbook_id
+        and not c.case_id.startswith(("FUNC-LIFE-", "FUNC-UI-", "FUNC-ADMIN-", "CROSS-"))
+    ]
     prev_cases_by_id = {c.case_id: c for c in previous.cases}
 
     merged_cases: list[EvalCaseItem] = []
@@ -626,7 +638,11 @@ def diff_eval_revisions(
                     blocks_release=pt.priority in ("P0", "P1"),
                 )
             )
-        elif prev_case.oracle == new_oracle and prev_case.priority == pt.priority:
+        elif (
+            prev_case.oracle == new_oracle
+            and prev_case.priority == pt.priority
+            and (prev_pts_by_id.get(pt.point_id) is None or prev_pts_by_id[pt.point_id].text.strip() == pt.text.strip())
+        ):
             # UNCHANGED: inherit previous PASS / MANUAL_PASS & evidence cleanly!
             inherited_status: CaseExecStatus = (
                 prev_case.status if prev_case.status in ("PASS", "MANUAL_PASS") else prev_case.status
@@ -667,6 +683,25 @@ def diff_eval_revisions(
                         "diff_status": "DEPRECATED",
                         "status": "DEPRECATED",
                         "blocks_release": False,
+                    }
+                )
+            )
+
+    # Preserve custom LLM-generated requirement cases across incremental diffs
+    for extra_c in prev_extra_llm_cases:
+        if extra_c.requirement_ref not in new_by_id:
+            merged_cases.append(
+                extra_c.model_copy(update={"diff_status": "DEPRECATED", "status": "DEPRECATED", "blocks_release": False})
+            )
+        else:
+            prev_pt = prev_pts_by_id.get(extra_c.requirement_ref)
+            cur_pt = new_by_id[extra_c.requirement_ref]
+            text_changed = prev_pt is not None and prev_pt.text.strip() != cur_pt.text.strip()
+            merged_cases.append(
+                extra_c.model_copy(
+                    update={
+                        "diff_status": "MODIFIED" if text_changed else "UNCHANGED",
+                        "status": "STALE_NEED_RETEST" if (text_changed and extra_c.status in ("PASS", "MANUAL_PASS")) else extra_c.status,
                     }
                 )
             )

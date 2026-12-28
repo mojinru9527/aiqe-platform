@@ -3,13 +3,8 @@ import { useNavigate } from 'react-router'
 import { FileUp, GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
-  analyzeChangeImpact,
-  diffEvalRevision,
-  executeEvalRevision,
-  generateEvalRevision,
-  manualVerifyEvalCase,
-  reviewEvalRevision,
-  updateEvalRevision,
+  analyzeChangeImpact, diffEvalRevision, executeEvalRevision, generateEvalRevision,
+  manualVerifyEvalCase, reviewEvalRevision, updateEvalRevision,
   type EvalCaseRow,
   type EvalSuiteRevisionData,
 } from '../api'
@@ -50,7 +45,8 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   useEffect(() => {
     const pts = revision?.requirement_points || []
     if (pts.length > 0) setReqText(pts.map((p, idx) => `${idx + 1}. ${p.text}`).join('\n'))
-  }, [revision?.revision_id, revision?.revision])
+    else if (!revision) setReqText('')
+  }, [revision, versionId])
 
   const parsedFiles = () => changedFiles.split('\n').map((s) => s.trim()).filter(Boolean)
 
@@ -190,12 +186,9 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         {revision && (
           <div className="flex flex-wrap items-center gap-1.5">
             <GlassBadge tone="accent">Rev {revision.revision}</GlassBadge>
-            <GlassBadge tone={revision.review_status === 'REVIEWED_FROZEN' ? 'success' : 'warning'}>
-              {revision.review_status === 'REVIEWED_FROZEN' ? `已评审冻结 (${revision.reviewed_by || 'QA'})` : '待评审 (DRAFT)'}
-            </GlassBadge>
-            <GlassBadge tone="success">
-              需求条数对齐 {revision.coverage.covered_points}/{revision.coverage.total_points} ({Math.round(revision.coverage.coverage_rate * 100)}%)
-            </GlassBadge>
+            <span title={revision.degraded_reason || revision.model_used || ''}><GlassBadge tone={revision.generation_mode === 'LLM_FIRST' ? 'success' : 'warning'}>{revision.generation_mode === 'LLM_FIRST' ? `LLM (${revision.model_used || '已启用'})` : '规则降级'}</GlassBadge></span>
+            <GlassBadge tone={revision.review_status === 'REVIEWED_FROZEN' ? 'success' : 'warning'}>{revision.review_status === 'REVIEWED_FROZEN' ? `已冻结 (${revision.reviewed_by || 'QA'})` : '待评审 (DRAFT)'}</GlassBadge>
+            <GlassBadge tone="success">对齐 {revision.coverage.covered_points}/{revision.coverage.total_points} ({Math.round(revision.coverage.coverage_rate * 100)}%)</GlassBadge>
           </div>
         )}
       </div>
@@ -233,13 +226,18 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         </div>
       </div>
 
+      {revision && revision.generation_mode !== 'LLM_FIRST' && revision.degraded_reason && (
+        <div className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--lg-surface-subtle)', color: 'var(--lg-warning)' }}>
+          评测生成降级提示：{revision.degraded_reason}
+        </div>
+      )}
       {revision && (
         <div className="space-y-2.5">
           <ClarificationBar questions={revision.clarification_questions || []} packRulesApplied={revision.pack_rules_applied || []} sourceDocSummary={revision.source_doc_summary} />
           <EvalSuiteReviewBar revision={revision} execMode={execMode} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (
-              <EvalCaseRowItem key={item.case_id} item={item} canEdit={true} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} onDispatchAgent={revision.revision_id ? handleDispatchAgent : undefined} />
+              <EvalCaseRowItem key={item.case_id} item={item} canEdit={revision.review_status !== 'REVIEWED_FROZEN'} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} onDispatchAgent={revision.revision_id ? handleDispatchAgent : undefined} />
             ))}
           </div>
         </div>

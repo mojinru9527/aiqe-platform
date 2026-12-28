@@ -1,3 +1,4 @@
+import { runStatus } from '../runStatus'
 import { useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Check, ChevronDown, ChevronUp, Monitor, Pause, Play, Square, X } from 'lucide-react'
 import { type UnifiedRunClarification, type UnifiedRunStepRecord } from '../apiRuns'
@@ -12,25 +13,18 @@ const CLARIFY_OPTION_LABELS: Record<string, string> = {
   readonly_only: '仅执行只读检查',
 }
 
-const STATUS_META: Record<string, { label: string; color: string }> = {
-  QUEUED: { label: '排队中', color: 'var(--lg-accent)' },
-  RUNNING: { label: '执行中', color: 'var(--lg-accent)' },
-  PAUSED: { label: '已暂停', color: 'var(--lg-warning)' },
-  AWAITING_CONFIRM: { label: '等待确认', color: 'var(--lg-warning)' },
-  AWAITING_CLARIFICATION: { label: '待补充澄清', color: 'var(--lg-warning)' },
-  COMPLETED: { label: '已完成', color: 'var(--lg-success)' },
-  FAILED: { label: '已失败', color: 'var(--lg-danger)' },
-  CANCELLED: { label: '已终止', color: 'var(--lg-muted)' },
-}
-
 interface Props {
   runId: string
   title: string
   status: string
+  releaseVerdict?: string
   environment: string
   clientTargets: string[]
   steps: UnifiedRunStepRecord[]
   subGoals?: Array<{ sub_goal_id: string; title: string; mode: string; target_ref: string; risk_level?: string }>
+  findings?: Array<Record<string, unknown>>
+  failureError?: string
+  canCrystallize?: boolean
   hasFeedbackCandidates?: boolean
   provenance?: PlanProvenance | null
   selectedStepIdx: number
@@ -44,27 +38,14 @@ interface Props {
 }
 
 export function MissionChatPane({
-  runId,
-  title,
-  status,
-  environment,
-  clientTargets,
-  steps,
-  subGoals = [],
-  hasFeedbackCandidates = true,
-  provenance = null,
-  selectedStepIdx,
-  clarifications,
-  summaryText,
-  screenVisible,
-  onSelectStep,
-  onReopenScreen,
-  onIntervene,
-  onStartNewRun,
+  runId, title, status, releaseVerdict = '', environment, clientTargets, steps, subGoals = [],
+  findings = [], failureError = '', canCrystallize = false, hasFeedbackCandidates = true,
+  provenance = null, selectedStepIdx, clarifications, summaryText, screenVisible,
+  onSelectStep, onReopenScreen, onIntervene, onStartNewRun,
 }: Props) {
   const [expanded, setExpanded] = useState(true)
   const [input, setInput] = useState('')
-  const meta = STATUS_META[status] || { label: status, color: 'var(--lg-muted)' }
+  const meta = runStatus(status, releaseVerdict)
   const isActive = status === 'RUNNING' || status === 'QUEUED'
   const isPaused = status === 'PAUSED'
   const isGate = status === 'AWAITING_CONFIRM' || status === 'AWAITING_CLARIFICATION'
@@ -147,28 +128,25 @@ export function MissionChatPane({
                 <div className="space-y-0.5">
                   {steps.map((step, idx) => {
                     const active = idx === selectedStepIdx
-                    const failed = step.status === 'FAIL'
-                    const ok = step.status === 'PASS'
+                    const failedAsserts = (step.assertions || []).filter((a) => a.passed === false).length
+                    const failed = step.status === 'FAIL' || failedAsserts > 0
+                    const ok = step.status === 'PASS' && failedAsserts === 0
                     return (
                       <button
                         key={`${step.step_id}-${idx}`}
                         type="button"
                         onClick={() => onSelectStep(idx)}
                         className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors"
-                        style={{
-                          background: active ? 'var(--lg-surface-strong)' : 'transparent',
-                          color: active ? 'var(--lg-text)' : 'var(--lg-muted)',
-                        }}
+                        style={{ background: active ? 'var(--lg-surface-strong)' : 'transparent', color: active ? 'var(--lg-text)' : 'var(--lg-muted)' }}
                       >
                         <span className="flex min-w-0 items-center gap-2">
                           <span className="w-3.5 shrink-0 text-center" style={{ color: ok ? 'var(--lg-success)' : failed ? 'var(--lg-danger)' : 'var(--lg-warning)' }}>
                             {ok ? <Check className="size-3.5" aria-hidden="true" /> : failed ? <X className="size-3.5" aria-hidden="true" /> : '•'}
                           </span>
                           <span className="truncate">{step.thought || step.step_id}</span>
+                          {failedAsserts > 0 && <span className="shrink-0 font-mono text-[11px]" style={{ color: 'var(--lg-danger)' }}>({failedAsserts} 失败)</span>}
                         </span>
-                        <span className="lg-muted shrink-0 font-mono">
-                          {step.duration_ms ? `${(step.duration_ms / 1000).toFixed(1)}s` : ''}
-                        </span>
+                        <span className="lg-muted shrink-0 font-mono">{step.duration_ms ? `${(step.duration_ms / 1000).toFixed(1)}s` : ''}</span>
                       </button>
                     )
                   })}
@@ -178,6 +156,25 @@ export function MissionChatPane({
           )}
 
           {summaryText && <p className="text-sm leading-relaxed">{summaryText}</p>}
+
+          {(status === 'FAILED' || status === 'CANCELLED') && failureError && (
+            <div className="rounded-2xl p-3.5 text-xs" style={{ background: 'var(--lg-danger-soft)', color: 'var(--lg-danger)' }}>
+              <span className="font-semibold">{status === 'FAILED' ? '执行异常终止：' : '任务已终止：'}</span>{failureError}
+            </div>
+          )}
+
+          {findings.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold" style={{ color: 'var(--lg-danger)' }}>发现缺陷（{findings.length} 项已记入缺陷账本）</div>
+              {findings.slice(0, 5).map((f, fi) => (
+                <div key={String(f.fingerprint || fi)} className="glass-sub space-y-1 rounded-2xl p-3 text-xs">
+                  <div className="font-semibold" style={{ color: 'var(--lg-danger)' }}>[{String(f.severity || 'P1')}] {String(f.title || f.summary || '')}</div>
+                  <div className="lg-muted">{String(f.root_cause || f.reason || '')}</div>
+                  {Boolean(f.fix_suggestion) && <div style={{ color: 'var(--lg-success)' }}>建议：{String(f.fix_suggestion)}</div>}
+                </div>
+              ))}
+            </div>
+          )}
 
           {isGate && blockingQuestions.length > 0 && (
             <div className="glass-panel space-y-3 rounded-2xl p-4" style={{ borderColor: 'var(--lg-warning)' }}>
@@ -209,7 +206,7 @@ export function MissionChatPane({
             </div>
           )}
 
-          {status === 'COMPLETED' && <RunCompletionBar runId={runId} canExtractRules={hasFeedbackCandidates} />}
+          {status === 'COMPLETED' && <RunCompletionBar runId={runId} canCrystallize={canCrystallize} canExtractRules={hasFeedbackCandidates} />}
         </div>
       </div>
 

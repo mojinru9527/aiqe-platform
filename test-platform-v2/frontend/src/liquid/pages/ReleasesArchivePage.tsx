@@ -33,7 +33,7 @@ export default function ReleasesArchivePage() {
 
   const statusMutation = useMutation({
     mutationFn: ({ fp, status }: { fp: string; status: 'ENV_BLOCKED' | 'VERIFIED_FIXED' | 'OPEN' }) =>
-      updateDefectStatus(fp, { status }),
+      updateDefectStatus(fp, { status, pack_slug: activePackSlug }),
     onSuccess: (res) => {
       void qc.invalidateQueries({ queryKey: ['liquid-defect-ledger', activePackSlug] })
       toast.success(`已更新缺陷状态为 ${res.status === 'ENV_BLOCKED' ? '环境阻塞' : res.status === 'OPEN' ? '待排查' : '已验证修复'}`)

@@ -42,5 +42,18 @@ export const previewKnowledgeDoc = (packSlug: string, docPath: string) =>
 
 export const updateDefectStatus = (
   fingerprint: string,
-  body: { status: 'OPEN' | 'VERIFIED_FIXED' | 'WAIVED' | 'ENV_BLOCKED' | 'FIXED_PENDING_VERIFY'; note?: string },
+  body: { pack_slug?: string; status: 'OPEN' | 'VERIFIED_FIXED' | 'WAIVED' | 'ENV_BLOCKED' | 'FIXED_PENDING_VERIFY'; note?: string },
 ) => client.patch<unknown, { fingerprint: string; status: string }>(`/qa-agent/defect-ledger/${encodeURIComponent(fingerprint)}`, body)
+
+export const inheritDefaultAiProvider = () =>
+  client.post<
+    unknown,
+    {
+      id: number
+      name: string
+      default_model: string
+      inherited: boolean
+      already_configured: boolean
+      connectivity?: { ok: boolean; latency_ms?: number; error?: string; model?: string }
+    }
+  >('/qa-agent/ai-providers/inherit-default')

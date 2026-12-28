@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { useAuthStore } from '@/stores/auth'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -68,6 +69,7 @@ describe('M2 ChatGPT x Antigravity Agent Workspace', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    useAuthStore.setState({ currentProjectId: 1 })
     useLiquidStore.setState({
       theme: 'daylight',
       activePackSlug: 'demo-webapp',
@@ -159,18 +161,19 @@ describe('M2 ChatGPT x Antigravity Agent Workspace', () => {
     useLiquidStore.setState({ activeRunId: 'run-m2-1' })
     render(wrap(<AgentWorkspacePage />))
 
-    await waitFor(() => expect(screen.getByText('检查首页健康状态')).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: /检查首页健康状态/ })).toBeTruthy())
     // Logs drawer is hidden by default
-    expect(screen.queryByText('HTTP 200')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '抓包与日志' }))
     expect(screen.getByText('HTTP 200')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '断言' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '抓包与日志' }))
+    expect(screen.getAllByText('HTTP 200')).toHaveLength(2)
 
     // Clicking step 2 switches right screen
-    fireEvent.click(screen.getByText('核验缓存头 ETag'))
+    fireEvent.click(screen.getByRole('button', { name: /核验缓存头 ETag/ }))
     expect(screen.getByText('missing ETag')).toBeTruthy()
 
     // Resolving HITL gate calls interveneUnifiedRun
-    fireEvent.click(screen.getByRole('button', { name: 'confirm_execute' }))
+    fireEvent.click(screen.getByRole('button', { name: '确认执行（含自动回滚）' }))
     await waitFor(() =>
       expect(mockIntervene).toHaveBeenCalledWith('run-m2-1', {
         action: 'clarify',

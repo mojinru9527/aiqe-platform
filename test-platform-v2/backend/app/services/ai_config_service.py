@@ -174,6 +174,11 @@ class AiConfigService:
         self, db: Session, project_id: int, provider_id: int, data: dict
     ) -> AiProvider:
         row = self._get(db, project_id, provider_id)
+        if "api_base_url" in data and not data.get("api_key") and row.api_key_encrypted:
+            current = (row.api_base_url or _DEEPSEEK_OFFICIAL_URL).rstrip("/")
+            requested = ((data["api_base_url"] or "").strip() or _DEEPSEEK_OFFICIAL_URL).rstrip("/")
+            if requested != current:
+                raise APIException(code=400, msg="更换模型接口地址时请重新填写密钥", http_status=400)
         if "name" in data:
             row.name = (data["name"] or "").strip()
         if "provider_type" in data:
@@ -197,7 +202,9 @@ class AiConfigService:
 
     def delete_provider(self, db: Session, project_id: int, provider_id: int) -> None:
         row = self._get(db, project_id, provider_id)
-        if row.is_default:
+        if row.is_default and db.scalar(
+            select(AiProvider.id).where(AiProvider.project_id == project_id, AiProvider.id != provider_id).limit(1)
+        ) is not None:
             raise APIException(
                 code=400, msg="默认提供方不可删除，请先转移默认", http_status=400
             )

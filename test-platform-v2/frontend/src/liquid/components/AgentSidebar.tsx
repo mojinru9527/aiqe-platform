@@ -2,15 +2,19 @@ import { useQuery } from '@tanstack/react-query'
 import { PanelLeft, Plus } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router'
 import type { QaPackSummary } from '@/api/qaAgent'
-import { getQaHealthSummary, listUnifiedRuns } from '../apiRuns'
+import { useAuthStore } from '@/stores/auth'
+import { getQaHealthSummary, listUnifiedRuns, type UnifiedRunSummary } from '../apiRuns'
 import { useLiquidStore } from '../store'
 import { SidebarFooter } from './SidebarFooter'
 
-function statusDotColor(status: string): string {
-  if (status === 'COMPLETED' || status === 'GO') return 'var(--lg-success)'
-  if (status === 'FAILED' || status === 'NO_GO') return 'var(--lg-danger)'
-  if (status.startsWith('AWAITING') || status === 'PAUSED') return 'var(--lg-warning)'
-  if (status === 'RUNNING' || status === 'QUEUED') return 'var(--lg-accent)'
+function statusDotColor(run: Pick<UnifiedRunSummary, 'status' | 'release_verdict' | 'failed_count' | 'blocked_count'>): string {
+  const st = run.status
+  const v = run.release_verdict || ''
+  if (st === 'FAILED' || v === 'NO_GO' || (run.failed_count ?? 0) > 0) return 'var(--lg-danger)'
+  if (v === 'NEEDS_INFO' || (run.blocked_count ?? 0) > 0) return 'var(--lg-warning)'
+  if (st.startsWith('AWAITING') || st === 'PAUSED') return 'var(--lg-warning)'
+  if (st === 'RUNNING' || st === 'QUEUED') return 'var(--lg-accent)'
+  if (st === 'GO' || (st === 'COMPLETED' && v === 'GO')) return 'var(--lg-success)'
   return 'var(--lg-muted)'
 }
 
@@ -27,25 +31,34 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
     toggleSidebar,
     onboardingOpen,
     setOnboardingOpen,
+    openOnboarding,
   } = useLiquidStore()
+  const currentProjectId = useAuthStore((s) => s.currentProjectId)
 
   const { data: runsData } = useQuery({
-    queryKey: ['liquid-unified-runs', activePackSlug],
+    queryKey: ['liquid-unified-runs', currentProjectId ?? 0, activePackSlug],
     queryFn: () => listUnifiedRuns({ pack_slug: activePackSlug || undefined, limit: 30 }),
-    enabled: Boolean(activePackSlug),
+    enabled: Boolean(currentProjectId && activePackSlug),
     retry: false,
   })
 
   const { data: health } = useQuery({
-    queryKey: ['liquid-health-summary', activePackSlug, activeEnvName],
-    queryFn: () => getQaHealthSummary({ pack_slug: activePackSlug, environment: activeEnvName, probe_env: false }),
-    enabled: Boolean(activePackSlug),
+    queryKey: ['liquid-health-summary', currentProjectId ?? 0, activePackSlug, activeEnvName],
+    queryFn: () => getQaHealthSummary({ pack_slug: activePackSlug, environment: activeEnvName, probe_env: true }),
+    enabled: Boolean(currentProjectId && activePackSlug),
+    staleTime: 25_000,
     retry: false,
   })
 
   const runs = runsData?.items || []
-  const healthOk = Boolean(health && health.env_status !== 'unreachable')
-  const healthDot = health?.llm_ready && healthOk ? 'var(--lg-success)' : 'var(--lg-warning)'
+  const envUnreachable = health?.env_status === 'unreachable'
+  const aiErrored = health?.ai_health?.status === 'error'
+  const healthDot =
+    envUnreachable || aiErrored
+      ? 'var(--lg-danger)'
+      : health?.llm_verified && health?.env_status === 'healthy'
+        ? 'var(--lg-success)'
+        : 'var(--lg-warning)'
 
   const handleNewMission = () => {
     setOnboardingOpen(false)
@@ -111,7 +124,7 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
           </select>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          <button type="button" onClick={() => setOnboardingOpen(!onboardingOpen)} title="导入新项目" aria-label="导入新项目" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
+          <button type="button" onClick={() => (onboardingOpen ? setOnboardingOpen(false) : openOnboarding('new'))} title="导入新项目" aria-label="导入新项目" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
             <Plus className="size-4" aria-hidden="true" />
           </button>
           <button type="button" onClick={toggleSidebar} title="收起侧栏" aria-label="收起侧栏" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
@@ -143,7 +156,7 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors"
                   style={{ background: active ? 'var(--lg-surface-strong)' : 'transparent', color: active ? 'var(--lg-text)' : 'var(--lg-muted)' }}
                 >
-                  <span className="size-1.5 shrink-0 rounded-full" style={{ background: statusDotColor(run.status) }} />
+                  <span className="size-1.5 shrink-0 rounded-full" style={{ background: statusDotColor(run) }} />
                   <span className="truncate">{run.title || run.run_id}</span>
                 </button>
               )

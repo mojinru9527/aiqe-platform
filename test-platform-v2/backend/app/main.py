@@ -108,8 +108,8 @@ async def lifespan(application: FastAPI):
         tool_report = validate_implementations()
         application.state.aiqe_tool_report = tool_report
         if tool_report["unavailable"]:
-            logger.warning(
-                "[aiqe] tools UNAVAILABLE（Plan 不得当作可用）: %s",
+            logger.info(
+                "[aiqe] 未启用的可选工具（已从默认计划排除）: %s",
                 tool_report["unavailable"],
             )
     except Exception as exc:
@@ -181,6 +181,20 @@ async def lifespan(application: FastAPI):
     from app.seed import run_seed
 
     run_seed()
+
+    import os as _os_reap
+
+    if not _os_reap.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            from app.core.db import SessionLocal
+            from app.qa_agent.engine import agent_runtime
+
+            with SessionLocal() as reaper_db:
+                reaped = agent_runtime.reconcile_orphaned_runs(reaper_db)
+                if reaped:
+                    logger.info("[qa_agent] Reconciled %d orphaned RUNNING/QUEUED runs after restart", reaped)
+        except Exception as exc:
+            logger.debug("[qa_agent] Orphaned run reconciliation skipped: %s", exc)
 
     with ExitStack() as runtime:
         application.state.consumers_healthy = lambda: True

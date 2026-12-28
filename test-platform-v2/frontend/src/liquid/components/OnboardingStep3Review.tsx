@@ -21,6 +21,42 @@ interface Props {
   onFinish: () => void
 }
 
+function renderCheckDetail(check: OnboardingPreflightResult['checks'][number]) {
+  if (Array.isArray(check.details)) {
+    return (
+      <div className="space-y-1 pt-1 text-[11px]">
+        {(check.details as Array<Record<string, unknown>>).map((d, i) => {
+          const isReach = Boolean(d.url)
+          if (isReach) {
+            return (
+              <div key={i} className="flex items-center justify-between gap-2 font-mono">
+                <span className="min-w-0 truncate">{String(d.endpoint || '')}: {String(d.url || '')}</span>
+                <span className="shrink-0" style={{ color: d.ok ? 'var(--lg-success)' : 'var(--lg-danger)' }}>
+                  {d.ok ? `HTTP ${d.http_status} (${d.latency_ms}ms)` : `失败 · ${String(d.error || '不可达').slice(0, 48)}`}
+                </span>
+              </div>
+            )
+          }
+          return (
+            <div key={i} className="flex items-center justify-between gap-2 font-mono">
+              <span>{String(d.slot || '')}</span>
+              <span style={{ color: d.present ? 'var(--lg-success)' : 'var(--lg-warning)' }}>
+                {d.present ? '已注入' : '未检测到环境变量'}
+              </span>
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+  const obj = (check.details || {}) as Record<string, unknown>
+  if (obj.summary) return <div className="lg-muted pt-1 text-[11px]">{String(obj.summary)}</div>
+  if (Array.isArray(obj.missing_required) && obj.missing_required.length > 0) {
+    return <div className="pt-1 text-[11px]" style={{ color: 'var(--lg-danger)' }}>缺少红线：{obj.missing_required.join('、')}</div>
+  }
+  return null
+}
+
 export function OnboardingStep3Review({
   rules,
   preflighting,
@@ -39,12 +75,7 @@ export function OnboardingStep3Review({
         <div className="font-bold">AI 认知校对（命中资金/越权关键词已自动标为红线，可随时纠偏）</div>
         {rules.map((r, idx) => (
           <div key={r.id} className="glass-pill flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
-            <input
-              aria-label={`认知规则-${idx + 1}`}
-              value={r.text}
-              onChange={(e) => onUpdateRule(r.id, e.target.value)}
-              className="min-w-[200px] flex-1 bg-transparent focus:outline-none"
-            />
+            <input aria-label={`认知规则-${idx + 1}`} value={r.text} onChange={(e) => onUpdateRule(r.id, e.target.value)} className="min-w-[200px] flex-1 bg-transparent focus:outline-none" />
             <div className="flex items-center gap-1.5">
               <GlassButton size="sm" onClick={() => onToggleRedline(r.id)}>
                 {r.redline && <Shield className="size-3" aria-hidden="true" />}
@@ -62,7 +93,7 @@ export function OnboardingStep3Review({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="font-bold">接入前四项一键体检（Preflight）</div>
-            <div className="lg-muted">仅探测本向导填写的目标地址，校验可达性、账号槽位、安全红线与 LLM 配置。</div>
+            <div className="lg-muted">主端（Web/API）可达即允许完成接入；次要端不可达会降级为 WARN 并列出明细。</div>
           </div>
           <GlassButton variant="primary" onClick={onPreflight} disabled={preflighting}>
             <Search className="size-3.5" aria-hidden="true" />
@@ -72,11 +103,14 @@ export function OnboardingStep3Review({
         {preflightRes && (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {preflightRes.checks.map((c) => (
-              <div key={c.key} className="glass-pill flex items-center justify-between gap-2 rounded-xl px-3 py-2">
-                <span className="font-semibold">{c.title}</span>
-                <GlassBadge tone={c.ok ? 'success' : c.severity === 'BLOCKER' ? 'danger' : 'warning'}>
-                  {c.ok ? 'PASS' : c.severity}
-                </GlassBadge>
+              <div key={c.key} className="glass-pill space-y-1 rounded-xl px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">{c.title}</span>
+                  <GlassBadge tone={c.ok ? 'success' : c.severity === 'BLOCKER' ? 'danger' : 'warning'}>
+                    {c.ok ? 'PASS' : c.severity}
+                  </GlassBadge>
+                </div>
+                {renderCheckDetail(c)}
               </div>
             ))}
           </div>
@@ -87,7 +121,7 @@ export function OnboardingStep3Review({
         <GlassButton onClick={onPrev}>上一步</GlassButton>
         <GlassButton variant="success" disabled={!preflightRes?.ok || finishing} onClick={onFinish}>
           <Rocket className="size-3.5" aria-hidden="true" />
-          <span>{finishing ? '创建配置包与版本中…' : '体检通过 · 进入版本测试工作台'}</span>
+          <span>{finishing ? '创建配置包与版本中…' : '完成接入 · 进入版本测试工作台'}</span>
         </GlassButton>
       </div>
     </div>

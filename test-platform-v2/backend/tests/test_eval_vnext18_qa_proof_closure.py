@@ -335,10 +335,10 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
     assert total_cases >= 18
     assert exec_data["round_summary"]["executed_count"] == total_cases
     assert exec_data["round_summary"]["reused_pass_count"] == 0
-    # REQ-01 (redline guardrail) + FUNC-ADMIN-CONFIG-LOCK (ETag present) = 2 PASS
-    assert exec_data["round_summary"]["passed"] == 2
+    # Only REQ-01 has evidence. The home page ETag does not prove a configuration lock.
+    assert exec_data["round_summary"]["passed"] == 1
     assert exec_data["round_summary"]["pending_backend"] == 1
-    assert exec_data["round_summary"]["needs_verify"] == total_cases - 3
+    assert exec_data["round_summary"]["needs_verify"] + exec_data["round_summary"]["blocked"] == total_cases - 2
     assert exec_data["trace_count"] == total_cases
     eval_sid = exec_data["session_id"]
 
@@ -352,11 +352,12 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
         headers=headers,
     )
     assert r_sess_probe.status_code == 200, r_sess_probe.text
-    assert r_sess_probe.json()["data"]["outcome"] == "PASS"
+    assert r_sess_probe.json()["data"]["outcome"] == "BLOCKED"
     cases_by_id = {c["case_id"]: c for c in exec_data["revision"]["cases"]}
     assert cases_by_id["FUNC-REQ-01"]["status"] == "PASS"
     assert cases_by_id["FUNC-REQ-01"]["evidence_source"] == "AUTO"
-    assert cases_by_id["FUNC-REQ-02"]["status"] == "NEEDS_VERIFY"
+    assert cases_by_id["FUNC-REQ-02"]["status"] == "BLOCKED"
+    assert "AUTH_MISSING" in cases_by_id["FUNC-REQ-02"]["evidence_note"]
     assert cases_by_id["FUNC-REQ-03"]["status"] == "PENDING_BACKEND"
     # Verify Senior QA PR-P atomic lifecycle, payment sandbox, single-surface UI & admin-console cases
     for exp_id in (
@@ -377,11 +378,11 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
         "FUNC-ADMIN-SESSION-MUTEX",
     ):
         assert exp_id in cases_by_id
-        expected_st = "PASS" if exp_id == "FUNC-ADMIN-CONFIG-LOCK" else "NEEDS_VERIFY"
+        expected_st = "NEEDS_VERIFY"
         assert cases_by_id[exp_id]["status"] == expected_st
     assert len(exec_data["revision"]["clarification_questions"]) >= 4
 
-    # Round 2 in incremental mode must transparently report reused_pass_count == 2 (only re-runs non-PASS cases)
+    # Round 2 in incremental mode must transparently report reused_pass_count == 1 (only re-runs non-PASS cases)
     with patch.object(acceptance_engine, "execute_eval_revision", side_effect=_patched_exec):
         r_exec_inc = client.post(
             f"/api/v1/qa-agent/eval-revisions/{revision_id}/execute",
@@ -389,8 +390,8 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
             headers=headers,
         )
     assert r_exec_inc.status_code == 200
-    assert r_exec_inc.json()["data"]["round_summary"]["reused_pass_count"] == 2
-    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == total_cases - 2
+    assert r_exec_inc.json()["data"]["round_summary"]["reused_pass_count"] == 1
+    assert r_exec_inc.json()["data"]["round_summary"]["executed_count"] == total_cases - 1
 
     # GO is blocked by BOTH NEEDS_REAL_VERIFICATION and IN_DEV_PENDING_BACKEND!
     r_ready_2 = client.get(f"/api/v1/qa-agent/versions/{version_id}/readiness", headers=headers)
@@ -402,7 +403,7 @@ def test_senior_qa_full_proof_of_testing_closed_loop(client, db_session):
 
     # 5. QA manually verifies all NEEDS_VERIFY & PENDING_BACKEND cases -> Readiness flips to GO!
     for c in exec_data["revision"]["cases"]:
-        if c["status"] in ("NEEDS_VERIFY", "PENDING_BACKEND"):
+        if c["status"] in ("NEEDS_VERIFY", "PENDING_BACKEND", "BLOCKED"):
             cid = c["case_id"]
             r_manual = client.post(
                 f"/api/v1/qa-agent/eval-revisions/{revision_id}/cases/{cid}/manual-verify",

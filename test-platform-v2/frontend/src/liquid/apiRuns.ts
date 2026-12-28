@@ -21,8 +21,11 @@ export interface UnifiedRunSummary {
   environment: string
   mode: string
   status: UnifiedRunStatus | string
+  release_verdict?: string
   step_count: number
+  passed_count?: number
   failed_count: number
+  blocked_count?: number
   created_at?: string | null
   updated_at?: string | null
 }
@@ -67,6 +70,7 @@ export interface UnifiedRunClarification {
 }
 
 export interface UnifiedRunSnapshot {
+  can_crystallize?: boolean
   run_id: string
   pack_slug: string
   environment: string
@@ -113,6 +117,8 @@ export interface QaHealthSummary {
   env_latency_ms: number
   online_devices: number
   llm_ready: boolean
+  llm_verified?: boolean
+  ai_health?: { status: string; kind?: string; message?: string; checked_at?: string | null }
   vlm_ready: boolean
   model_name: string
 }
@@ -203,7 +209,7 @@ export const listQaDevices = () =>
   )
 
 export const buildArtifactUrl = (runId: string, artifactId: string): string =>
-  resolveApiUrl(`qa-agent/v2/runs/${runId}/artifacts/${encodeURIComponent(artifactId)}`)
+  resolveApiUrl(`qa-agent/v2/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`)
 
 export const probeQaDevice = (deviceId: string, testUrl = 'about:blank') =>
   client.post<unknown, Record<string, unknown>>(`/qa-agent/devices/${encodeURIComponent(deviceId)}/probe`, { test_url: testUrl })

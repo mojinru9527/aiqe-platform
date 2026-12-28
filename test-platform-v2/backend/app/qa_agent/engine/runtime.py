@@ -7,6 +7,8 @@ existing `qa_orchestration_sessions`, `qa_run_traces`, `qa_eval_revisions` and `
 
 from __future__ import annotations
 
+import logging
+
 import asyncio
 import hashlib
 import mimetypes
@@ -16,7 +18,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Lock
 from typing import Any, Literal
@@ -31,7 +33,6 @@ from app.models.qa_governance import QaEvalRevision, QaOrchestrationSessionRecor
 from app.qa_agent import governance_store
 from app.qa_agent.code_sandbox import RunTraceStep
 from app.qa_agent.engine.events import (
-    TERMINAL_EVENT_TYPES,
     RunEventBroker,
     event_broker,
 )
@@ -42,9 +43,8 @@ from app.qa_agent.orchestrator import (
     OrchestrationSession,
     SubGoalSpec,
     apply_clarifications,
-    understand_and_plan,
 )
-from app.qa_agent.pack_loader import dump_suite_yaml, stable_digest
+from app.qa_agent.pack_loader import stable_digest
 from app.qa_agent.repro_pack import compute_defect_fingerprint
 from app.qa_agent.runner import default_artifacts_root
 from app.qa_agent.schema import ProjectPackConfig, SuiteSpec
@@ -59,7 +59,7 @@ def _utcnow_iso() -> str:
 
 
 def _case_fingerprint(pack_slug: str, case_id: str) -> str:
-    return hashlib.sha256(f"{pack_slug}::{case_id}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{pack_slug}::{case_id}".encode()).hexdigest()
 
 
 @dataclass
@@ -91,6 +91,10 @@ class AgentRuntime:
         with self._lock:
             ctrl = self._controls.get(run_id)
             if ctrl is None:
+                if len(self._controls) > 256:
+                    stale_ids = [k for k, v in self._controls.items() if v.status in _TERMINAL_STATUSES][:128]
+                    for sid in stale_ids:
+                        self._controls.pop(sid, None)
                 ctrl = _RunControl()
                 self._controls[run_id] = ctrl
             return ctrl
@@ -102,13 +106,45 @@ class AgentRuntime:
                 return True
         if db is not None:
             row = db.execute(
-                select(QaOrchestrationSessionRecord.state).where(
+                select(QaOrchestrationSessionRecord).where(
                     QaOrchestrationSessionRecord.session_id == run_id
                 )
             ).scalar_one_or_none()
-            if row in _TERMINAL_STATUSES:
-                return True
+            if row is not None:
+                js = row.session_json if isinstance(row.session_json, dict) else {}
+                rt_status = str(js.get("runtime_status") or row.state or "")
+                if rt_status in _TERMINAL_STATUSES or row.state in (*_TERMINAL_STATUSES, "REPORT"):
+                    return True
         return False
+
+    def reconcile_orphaned_runs(self, db: Session) -> int:
+        """Mark stale `RUNNING` / `QUEUED` runs left behind by a prior process crash/restart as `FAILED`."""
+        rows = list(
+            db.execute(
+                select(QaOrchestrationSessionRecord).where(
+                    QaOrchestrationSessionRecord.mode == "unified_run",
+                    QaOrchestrationSessionRecord.updated_at < datetime.now(UTC) - timedelta(minutes=30),
+                    QaOrchestrationSessionRecord.state.in_(("RUNNING", "QUEUED", "EXECUTE"))
+                )
+            ).scalars().all()
+        )
+        reaped = 0
+        with self._lock:
+            live_ids = {k for k, v in self._controls.items() if v.status not in _TERMINAL_STATUSES}
+        for r in rows:
+            if r.session_id in live_ids:
+                continue
+            js = dict(r.session_json or {})
+            if str(js.get("runtime_status") or r.state) in _TERMINAL_STATUSES:
+                continue
+            r.state = "FAILED"
+            js["runtime_status"] = "FAILED"
+            js["failure_reason"] = "WORKER_RESTARTED: 服务进程重启，未完成任务已安全回收"
+            r.session_json = js
+            reaped += 1
+        if reaped:
+            db.commit()
+        return reaped
 
     def _resolve_pack(self, db: Session, project_id: int, pack_slug: str) -> ProjectPackConfig:
         from app.qa_agent import service as qa_service
@@ -146,7 +182,7 @@ class AgentRuntime:
         rev = EvalSuiteRevision.model_validate(row.revision_json or {})
         wanted = set(case_ids)
         selected = [c for c in rev.cases if c.case_id in wanted and c.diff_status != "DEPRECATED"]
-        if not selected:
+        if len(selected) != len(wanted) or not selected:
             raise APIException(code=400, msg="NO_MATCHING_CASES: 未找到可执行的目标用例", http_status=400)
 
         goals: list[SubGoalSpec] = []
@@ -170,6 +206,7 @@ class AgentRuntime:
                     risk_level="L0",
                     client_targets=list(client_targets or ["desktop_chromium"]),
                     step_budget=6,
+                    required_roles=list(oracle.get("required_roles") or []),
                     instruction_excerpt=excerpt[:240],
                 )
             )
@@ -336,7 +373,6 @@ class AgentRuntime:
         findings: list[dict[str, Any]] = []
         artifacts: list[dict[str, Any]] = []
         trace_steps: list[RunTraceStep] = []
-        target_case_set = list(case_ids or ())
 
         for idx, goal in enumerate(session.sub_goals):
             active_step_idx[0] = idx
@@ -383,33 +419,96 @@ class AgentRuntime:
             t0 = time.perf_counter()
             try:
                 if goal.mode == "pack_v2_scenario":
-                    target_client = goal.client_targets[0] if goal.client_targets else "desktop_chromium"
-                    res = asyncio.run(
-                        executors["scenario_executor"].execute(
-                            pack,
-                            goal.target_ref,
-                            batch_hash=session.plan_digest or stable_digest([run_id, goal.target_ref]),
-                            client_target=target_client,
-                            human_confirmed=True,
+                    targets_to_run = list(goal.client_targets) if goal.client_targets else ["desktop_chromium"]
+                    per_client_res: list[dict[str, Any]] = []
+                    for tc in targets_to_run:
+                        if ctrl.cancel_event.is_set():
+                            break
+                        per_client_res.append(
+                            asyncio.run(
+                                executors["scenario_executor"].execute(
+                                    pack,
+                                    goal.target_ref,
+                                    batch_hash=session.plan_digest or stable_digest([run_id, goal.target_ref, tc]),
+                                    client_target=tc,
+                                    human_confirmed=True,
+                                )
+                            )
                         )
-                    )
+                    if len(per_client_res) == 1:
+                        res = per_client_res[0]
+                    else:
+                        outs = [str(r.get("outcome") or "BLOCKED") for r in per_client_res]
+                        agg_out = "FAIL" if "FAIL" in outs else ("BLOCKED" if "BLOCKED" in outs else "PASS")
+                        merged_steps = [st for r in per_client_res for st in (r.get("steps") or [])]
+                        reasons = [f"[{tc}] {r.get('reason') or r.get('outcome')}" for tc, r in zip(targets_to_run, per_client_res, strict=False)]
+                        res = {
+                            "outcome": agg_out,
+                            "reason": "；".join(reasons)[:400],
+                            "teardown_verified": all(bool(r.get("teardown_verified", True)) for r in per_client_res),
+                            "steps": merged_steps,
+                        }
                 elif goal.mode == "declarative_suite":
                     res = asyncio.run(executors["suite_runner"](pack, goal))
                 elif goal.mode == "code_act_sandbox":
                     res = asyncio.run(executors["sandbox_runner"](pack, goal))
                 else:
-                    res = asyncio.run(executors["react_runner"](pack, goal))
+                    targets = list(dict.fromkeys(goal.client_targets or ["desktop_chromium"]))
+                    runs = []
+                    for position, target in enumerate(targets):
+                        if ctrl.cancel_event.is_set():
+                            break
+                        scoped_goal = goal.model_copy(update={
+                            "client_targets": [target],
+                            "sub_goal_id": goal.sub_goal_id if len(targets) == 1 else f"{goal.sub_goal_id}-{position}",
+                        })
+                        runs.append(asyncio.run(executors["react_runner"](pack, scoped_goal)))
+                    if len(targets) == 1 and runs:
+                        res = runs[0]
+                    else:
+                        outcomes = [item.get("outcome") for item in runs]
+                        all_passed = len(runs) == len(targets) and all(o == "PASS" for o in outcomes)
+                        res = {
+                            "outcome": "FAIL" if "FAIL" in outcomes else ("PASS" if all_passed else "BLOCKED"),
+                            "reason": "；".join(f"[{t}] {item.get('reason') or item.get('outcome')}"
+                                                for t, item in zip(targets, runs, strict=False)),
+                            "teardown_verified": all(item.get("teardown_verified") for item in runs),
+                            "assertions": [
+                                {**a, "label": f"[{t}] {a.get('label', '')}"}
+                                for t, item in zip(targets, runs, strict=False) for a in item.get("assertions", [])
+                            ],
+                            **{key: [entry for item in runs for entry in item.get(key, [])]
+                               for key in ("react_trace", "artifacts", "evidence_refs")},
+                        }
             except Exception as exc:
-                res = {"outcome": "FAIL", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}:{str(exc)[:160]}", "teardown_verified": True}
+                res = {"outcome": "FAIL", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}:{str(exc)[:160]}", "teardown_verified": False}
+
+            # Re-check cooperative cancellation right after a long-running sub-goal finishes
+            # so a user cancel mid-step is NEVER overwritten with case write-back or COMPLETED.
+            if ctrl.cancel_event.is_set() or db.scalar(select(QaOrchestrationSessionRecord.state).where(
+                QaOrchestrationSessionRecord.session_id == run_id,
+                QaOrchestrationSessionRecord.project_id == project_id,
+            )) == "CANCELLED":
+                ctrl.status = "CANCELLED"
+                session.state = "CANCELLED"
+                self._emit_and_buffer(run_id, "run_cancelled", {"reason": "任务在步骤执行期间被用户终止", "completed_steps": len(sub_results)})
+                self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
+                db.commit()
+                return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
 
             duration_ms = int(res.get("duration_ms") or (time.perf_counter() - t0) * 1000)
             outcome = str(res.get("outcome") or "BLOCKED")
             if outcome not in ("PASS", "FAIL", "BLOCKED"):
                 outcome = "BLOCKED"
             reason = str(res.get("reason") or "")
+            if outcome == "PASS" and any(a.get("passed") is False or a.get("status") == "FAIL"
+                                         for a in res.get("assertions") or []):
+                outcome, reason = "FAIL", "ASSERTION_FAILED"
+            if outcome == "PASS" and not res.get("teardown_verified", not goal.requires_teardown):
+                outcome, reason = "BLOCKED", "TEARDOWN_NOT_VERIFIED"
             step_arts = list(res.get("artifacts") or [])
             for st_row in res.get("steps") or []:
-                ev = st_row.get("evidence") if isinstance(st_row, dict) and isinstance(st_row.get("evidence"), dict) else {}
+                ev = st_row["evidence"] if isinstance(st_row, dict) and isinstance(st_row.get("evidence"), dict) else {}
                 step_arts.extend(list(ev.get("artifacts") or []))
             artifacts.extend(step_arts)
             screenshot_ref = str(res.get("screenshot_path") or "")
@@ -436,7 +535,7 @@ class AgentRuntime:
                         failure_reason=reason or "step_failed",
                         pack_slug=pack.slug,
                         http_status=http_st,
-                        response_headers=res.get("response_headers") if isinstance(res.get("response_headers"), dict) else None,
+                        response_headers=res["response_headers"] if isinstance(res.get("response_headers"), dict) else None,
                         response_body=str(res.get("response_body") or ""),
                         console_errors=list(res.get("console_errors") or ()) if isinstance(res.get("console_errors"), list) else (),
                         evidence_refs=list(res.get("evidence_refs") or ()),
@@ -509,7 +608,7 @@ class AgentRuntime:
                 thought=f"执行 {goal.title}（引擎={goal.mode}）",
                 action={"mode": goal.mode, "target_ref": goal.target_ref, "client_targets": list(goal.client_targets)},
                 observation={"outcome": outcome, "reason": reason[:400], "evidence_refs": list(res.get("evidence_refs") or ())[:10]},
-                assertions=step_assertions[:30],
+                assertions=step_assertions,
                 screenshot_ref=screenshot_ref,
                 duration_ms=duration_ms,
             )
@@ -526,7 +625,7 @@ class AgentRuntime:
                     "reason": reason[:300],
                     "duration_ms": duration_ms,
                     "screenshot_ref": screenshot_ref,
-                    "assertions": step_assertions[:20],
+                    "assertions": step_assertions,
                 },
                 step_index=idx,
             )
@@ -536,7 +635,7 @@ class AgentRuntime:
                 linked_cid = ""
                 if goal.target_ref.startswith("case:"):
                     linked_cid = goal.target_ref.removeprefix("case:")
-                elif goal.target_ref.startswith("sandbox:") and goal.target_ref.removeprefix("sandbox:") in target_case_set:
+                elif goal.target_ref.startswith("sandbox:") and goal.target_ref.removeprefix("sandbox:") in (case_ids or ()):
                     linked_cid = goal.target_ref.removeprefix("sandbox:")
                 if linked_cid:
                     updated_case = self._write_back_case_result(
@@ -564,9 +663,14 @@ class AgentRuntime:
         passed_cnt = sum(1 for r in sub_results if r["outcome"] == "PASS")
         failed_cnt = sum(1 for r in sub_results if r["outcome"] == "FAIL")
         blocked_cnt = sum(1 for r in sub_results if r["outcome"] == "BLOCKED")
-        verdict = "NO_GO" if failed_cnt > 0 else ("NEEDS_INFO" if (blocked_cnt > 0 or not sub_results) else "GO")
+        teardown_all_ok = all(bool(r.get("teardown_verified", True)) for r in sub_results)
+        verdict = (
+            "NO_GO"
+            if failed_cnt > 0
+            else ("NEEDS_INFO" if (blocked_cnt > 0 or not sub_results or not teardown_all_ok) else "GO")
+        )
 
-        report = {
+        report: dict[str, Any] = {
             "session_id": run_id,
             "run_id": run_id,
             "pack_slug": pack.slug,
@@ -851,8 +955,9 @@ class AgentRuntime:
                     wdb.rollback()
                     self._persist_session(wdb, project_id=project_id, session=session, status="FAILED", version_id=version_id)
                     wdb.commit()
-                except Exception:
-                    pass
+                except Exception as exc:
+                    wdb.rollback()
+                    logging.getLogger(__name__).warning("Failed to persist terminal run state: %s", type(exc).__name__)
             finally:
                 wdb.close()
 
@@ -886,6 +991,9 @@ class AgentRuntime:
         data = dict(row.session_json or {})
         ctrl = self._get_or_create_control(run_id)
         body = dict(payload or {})
+
+        if row.state in _TERMINAL_STATUSES:
+            raise APIException(code=409, msg="RUN_TERMINAL: 任务已结束", http_status=409)
 
         if action == "pause":
             ctrl.pause_event.clear()
@@ -930,7 +1038,7 @@ class AgentRuntime:
             return {"run_id": run_id, "status": ctrl.status, "action": action, "queued": instruction[:500]}
 
         if action in ("confirm", "clarify"):
-            answers = body.get("answers") if isinstance(body.get("answers"), dict) else dict(body)
+            answers = body["answers"] if isinstance(body.get("answers"), dict) else dict(body)
             clean_data = {k: v for k, v in data.items() if k in OrchestrationSession.model_fields}
             if clean_data.get("state") not in ("UNDERSTAND", "CLARIFY", "PLAN_FROZEN", "EXECUTE", "TRIAGE", "REPORT", "CANCELLED"):
                 clean_data["state"] = "CLARIFY"
@@ -956,7 +1064,7 @@ class AgentRuntime:
 
             self._emit_and_buffer(run_id, "run_resumed", {"action": action, "answers": answers})
             rev_id = data.get("revision_id")
-            case_ids = data.get("case_ids") if isinstance(data.get("case_ids"), list) else None
+            case_ids = data["case_ids"] if isinstance(data.get("case_ids"), list) else None
             if sync_mode:
                 return self._run_sub_goals_and_finalize(
                     db,
@@ -1011,8 +1119,8 @@ class AgentRuntime:
         items: list[dict[str, Any]] = []
         for r in rows:
             js = r.session_json if isinstance(r.session_json, dict) else {}
-            report = js.get("report") if isinstance(js.get("report"), dict) else {}
-            summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+            report = js["report"] if isinstance(js.get("report"), dict) else {}
+            summary = report["summary"] if isinstance(report.get("summary"), dict) else {}
             items.append(
                 {
                     "run_id": r.session_id,
@@ -1022,8 +1130,11 @@ class AgentRuntime:
                     "environment": r.environment,
                     "mode": r.mode,
                     "status": str(js.get("runtime_status") or r.state),
+                    "release_verdict": str(report.get("release_verdict") or ""),
                     "step_count": int(summary.get("total_sub_goals") or len(js.get("sub_goals") or [])),
+                    "passed_count": int(summary.get("passed") or 0),
                     "failed_count": int(summary.get("failed") or 0),
+                    "blocked_count": int(summary.get("blocked") or 0),
                     "created_at": r.created_at.isoformat() if r.created_at else None,
                     "updated_at": r.updated_at.isoformat() if r.updated_at else None,
                 }
@@ -1036,6 +1147,14 @@ class AgentRuntime:
         traces = governance_store.list_run_traces(db, project_id=project_id, session_id=run_id)
         events = self._broker.list_events(run_id) or list(js.get("events") or ())
         status = str(js.get("runtime_status") or row.state)
+        can_crystallize = False
+        if status == "COMPLETED" and (js.get("report") or {}).get("release_verdict") == "GO":
+            try:
+                pack = self._resolve_pack(db, project_id, row.pack_slug)
+                self._compile_regression(row, pack, js, "run-preview", "Preview", "")
+                can_crystallize = True
+            except APIException:
+                can_crystallize = False
         return {
             "run_id": run_id,
             "pack_slug": row.pack_slug,
@@ -1046,6 +1165,7 @@ class AgentRuntime:
             "steps": traces.get("steps") or [],
             "events": events,
             "artifacts": list(js.get("artifacts") or ()),
+            "can_crystallize": can_crystallize,
             "report": js.get("report"),
             "stream_url": f"/api/v1/qa-agent/v2/runs/{run_id}/events",
         }
@@ -1071,6 +1191,51 @@ class AgentRuntime:
         mime = str(target_art.get("mime_type") or mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
         return candidate, mime
 
+    @staticmethod
+    def _compile_regression(row: Any, pack: Any, js: dict[str, Any], clean_sid: str,
+                            eff_name: str, eff_desc: str) -> tuple[SuiteSpec, str]:
+        report = js["report"] if isinstance(js.get("report"), dict) else {}
+        rel_verdict = str(report.get("release_verdict") or "")
+        sub_results = list(report.get("sub_goal_results") or ())
+        passing_results = [sr for sr in sub_results if isinstance(sr, dict) and sr.get("outcome") == "PASS"]
+        if (row.state != "COMPLETED" or rel_verdict != "GO" or not passing_results
+                or len(passing_results) != len(sub_results)
+                or any(not sr.get("teardown_verified") for sr in passing_results)):
+            raise APIException(
+                code=422,
+                msg="CRYSTALLIZE_NOT_PASSED: 当前任务存在失败步骤或无任何真实通过步骤，拒绝固化为回归套件",
+                http_status=422,
+            )
+        react_trace: list[dict[str, Any]] = []
+        for sr in passing_results:
+            ev = sr["evidence"] if isinstance(sr.get("evidence"), dict) else {}
+            react_trace.extend(list(ev.get("react_trace") or ()))
+
+        yaml_text = ""
+        spec: SuiteSpec | None = None
+        if react_trace:
+            try:
+                from app.qa_agent.react_agent import crystallize_react_trace_to_yaml
+
+                spec, yaml_text = crystallize_react_trace_to_yaml(
+                    pack,
+                    react_trace=react_trace,
+                    suite_id=clean_sid,
+                    name=eff_name,
+                    description=eff_desc,
+                    environment=row.environment or "test",
+                )
+            except (ValueError, PermissionError):
+                spec = None
+
+        if spec is None or not spec.steps or any(not step.assertions for step in spec.steps):
+            raise APIException(
+                code=422, msg="CRYSTALLIZE_NO_CONCRETE_TRACE: 缺少可验证的接口或浏览器轨迹，无法固化",
+                http_status=422,
+            )
+
+        return spec, yaml_text
+
     def crystallize_run(
         self,
         db: Session,
@@ -1090,69 +1255,7 @@ class AgentRuntime:
         eff_name = (name or f"结晶回归：{str(js.get('instruction') or run_id)[:40]}").strip()[:120]
         eff_desc = (description or str(js.get("instruction") or "由统一 Agent 运行链路结晶沉淀")).strip()[:500]
 
-        report = js.get("report") if isinstance(js.get("report"), dict) else {}
-        sub_results = list(report.get("sub_goal_results") or ())
-        react_trace: list[dict[str, Any]] = []
-        for sr in sub_results:
-            ev = sr.get("evidence") if isinstance(sr.get("evidence"), dict) else {}
-            react_trace.extend(list(ev.get("react_trace") or ()))
-
-        yaml_text = ""
-        spec: SuiteSpec | None = None
-        if react_trace:
-            try:
-                from app.qa_agent.react_agent import crystallize_react_trace_to_yaml
-
-                spec, yaml_text = crystallize_react_trace_to_yaml(
-                    pack,
-                    react_trace=react_trace,
-                    suite_id=clean_sid,
-                    name=eff_name,
-                    description=eff_desc,
-                    environment=row.environment or "test",
-                )
-            except Exception:
-                spec = None
-
-        if spec is None:
-            env_cfg = pack.environments.get(row.environment) or next(iter(pack.environments.values()), None)
-            base_url = (env_cfg.web_url or env_cfg.api_url or "https://app.example.test").rstrip("/") if env_cfg else "https://app.example.test"
-            step_defs: list[dict[str, Any]] = []
-            for idx, sr in enumerate(sub_results[:12], start=1):
-                step_defs.append(
-                    {
-                        "id": f"S{idx:02d}",
-                        "title": str(sr.get("title") or f"Step {idx}")[:80],
-                        "kind": "http",
-                        "method": "GET",
-                        "url": base_url,
-                        "assertions": [{"kind": "status_in", "expected": [200, 301, 302]}],
-                    }
-                )
-            if not step_defs:
-                step_defs.append(
-                    {
-                        "id": "S01",
-                        "title": "Baseline reachability check",
-                        "kind": "http",
-                        "method": "GET",
-                        "url": base_url,
-                        "assertions": [{"kind": "status_in", "expected": [200, 301, 302]}],
-                    }
-                )
-            spec = SuiteSpec.model_validate(
-                {
-                    "suite_id": clean_sid,
-                    "name": eff_name,
-                    "description": eff_desc,
-                    "category": "regression",
-                    "environment": row.environment or "test",
-                    "risk_level": "L0",
-                    "tags": ["crystallized"],
-                    "steps": step_defs,
-                }
-            )
-            yaml_text = dump_suite_yaml(spec)
+        spec, yaml_text = self._compile_regression(row, pack, js, clean_sid, eff_name, eff_desc)
 
         gen_row = QaAgentGeneratedCase(
             project_id=int(project_id),
@@ -1237,7 +1340,7 @@ class AgentRuntime:
                 with httpx.Client(timeout=2.5, trust_env=False, verify=True) as client:
                     resp = client.get(target_url, follow_redirects=True)
                 env_latency_ms = int((time.perf_counter() - t0) * 1000)
-                env_status = "healthy" if 0 < resp.status_code < 500 else "degraded"
+                env_status = "healthy" if 200 <= resp.status_code < 400 else "degraded"
             except Exception:
                 env_latency_ms = int((time.perf_counter() - t0) * 1000)
                 env_status = "unreachable"
@@ -1264,6 +1367,10 @@ class AgentRuntime:
             llm_ready
             and any(k in model_name.lower() for k in ("gemini", "gpt-4o", "gpt-4.1", "claude", "vision", "vl"))
         )
+        from app.services.ai_errors import ai_health_registry
+
+        ai_health = ai_health_registry.get(project_id).to_dict()
+        llm_verified = bool(llm_ready and ai_health.get("status") == "ok" and ai_health.get("provider_id") == getattr(ai_cfg, "provider_id", None))
 
         return {
             "environment": environment,
@@ -1272,6 +1379,8 @@ class AgentRuntime:
             "env_latency_ms": env_latency_ms,
             "online_devices": online_devices,
             "llm_ready": llm_ready,
+            "llm_verified": llm_verified,
+            "ai_health": ai_health,
             "vlm_ready": vlm_ready,
             "model_name": model_name,
         }
@@ -1413,6 +1522,9 @@ class AgentRuntime:
             plan_digest=stable_digest([run_id, pack.slug, spec.check_id]),
         )
         self._emit_and_buffer(run_id, "run_started", {"run_id": run_id, "pack_slug": pack.slug, "check_id": spec.check_id})
+        def relay(et: str, ep: dict[str, Any]) -> None:
+            self._emit_and_buffer(run_id, et, ep, step_index=0)
+
         res = run_cross_system_reconciliation(
             db,
             project_id,
@@ -1421,7 +1533,7 @@ class AgentRuntime:
             environment=environment,
             spec=spec,
             http_client_factory=http_client_factory,
-            on_event=lambda et, ep: self._emit_and_buffer(run_id, et, ep, step_index=0),
+            on_event=relay,
         )
         outcome = str(res["outcome"])
         findings: list[dict[str, Any]] = []
@@ -1463,7 +1575,7 @@ class AgentRuntime:
             step_index=0,
         )
         verdict = "NO_GO" if outcome == "FAIL" else ("NEEDS_INFO" if outcome == "BLOCKED" else "GO")
-        report = {
+        report: dict[str, Any] = {
             "session_id": run_id,
             "run_id": run_id,
             "pack_slug": pack.slug,
@@ -1537,6 +1649,7 @@ class AgentRuntime:
         project_id: int,
         fingerprint: str,
         status: str,
+        pack_slug: str = "",
         note: str = "",
     ) -> dict[str, Any]:
         from app.qa_agent.engine.knowledge_hub import update_defect_ledger_status
@@ -1545,9 +1658,92 @@ class AgentRuntime:
             db,
             project_id=project_id,
             fingerprint=fingerprint,
+            pack_slug=pack_slug,
             status=status,
             note=note,
         )
+
+    def inherit_default_ai_provider(self, db: Session, *, project_id: int) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_hub import inherit_default_ai_provider
+
+        return inherit_default_ai_provider(db, project_id=project_id)
+
+    def evaluate_ci_quality_gate(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        pack_slug: str,
+        version_id: str | None = None,
+        version_code: str | None = None,
+    ) -> dict[str, Any]:
+        """Machine-readable CI/CD release gate verdict for automated push/deploy pipelines."""
+        from app.models.qa_governance import QaReleaseVersion
+        from app.qa_agent import acceptance_engine
+
+        ver_row = None
+        if version_id:
+            ver_row = db.execute(
+                select(QaReleaseVersion).where(
+                    QaReleaseVersion.id == version_id,
+                    QaReleaseVersion.project_id == int(project_id),
+                )
+            ).scalar_one_or_none()
+        elif version_code:
+            ver_row = db.execute(
+                select(QaReleaseVersion)
+                .where(
+                    QaReleaseVersion.project_id == int(project_id),
+                    QaReleaseVersion.pack_slug == pack_slug,
+                    QaReleaseVersion.version_code == version_code,
+                )
+                .order_by(QaReleaseVersion.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        else:
+            ver_row = db.execute(
+                select(QaReleaseVersion)
+                .where(
+                    QaReleaseVersion.project_id == int(project_id),
+                    QaReleaseVersion.pack_slug == pack_slug,
+                )
+                .order_by(QaReleaseVersion.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+
+        if ver_row is None or ver_row.pack_slug != pack_slug:
+            return {
+                "pack_slug": pack_slug,
+                "version_id": "",
+                "version_code": version_code or "",
+                "verdict": "NO_GO",
+                "pass_gate": False,
+                "exit_code": 1,
+                "blocking_gates": [{"code": "NO_RELEASE_VERSION", "severity": "BLOCKER", "message": "未找到关联的发布版本记录"}],
+            }
+
+        readiness = acceptance_engine.compute_version_readiness(db, project_id=project_id, version_id=ver_row.id)
+        verdict = str(ver_row.status if ver_row.status in ("GO", "CONDITIONAL_GO", "NO_GO") else readiness["recommended_verdict"])
+        pass_gate = bool(
+            (ver_row.status == "GO" and readiness["can_go"])
+            or (ver_row.status == "CONDITIONAL_GO" and readiness["can_conditional_go"])
+            or (ver_row.status not in ("GO", "CONDITIONAL_GO", "NO_GO") and readiness["can_go"])
+        )
+        return {
+            "pack_slug": pack_slug,
+            "version_id": ver_row.id,
+            "version_code": ver_row.version_code,
+            "version_status": ver_row.status,
+            "verdict": verdict if pass_gate else "NO_GO",
+            "recommended_verdict": readiness["recommended_verdict"],
+            "pass_gate": pass_gate,
+            "exit_code": 0 if pass_gate else 1,
+            "can_go": readiness["can_go"],
+            "can_conditional_go": readiness["can_conditional_go"],
+            "blocking_gates": readiness["blocking_gates"],
+            "execution": readiness["execution"],
+            "defects": readiness["defects"],
+        }
 
 
 agent_runtime = AgentRuntime()

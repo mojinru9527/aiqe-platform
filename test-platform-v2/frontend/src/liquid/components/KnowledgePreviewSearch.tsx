@@ -7,6 +7,7 @@ import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 const SOURCE_LABELS: Record<string, { label: string; tone: 'accent' | 'success' | 'warning' | 'danger' | 'neutral' }> = {
   feedback_flywheel: { label: '飞轮规则', tone: 'success' },
   manual_rule: { label: '人工新增', tone: 'accent' },
+  onboarding_review: { label: '认知校对', tone: 'accent' },
   approved_heal: { label: '自愈选择器', tone: 'success' },
   pack_baseline: { label: '初始规则', tone: 'neutral' },
   doc_chunk: { label: '文档切片', tone: 'accent' },

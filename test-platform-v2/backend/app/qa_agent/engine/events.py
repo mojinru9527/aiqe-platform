@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+
 import asyncio
 import json
 import queue
@@ -128,14 +130,12 @@ class RunEventBroker:
             try:
                 sub.put_nowait(serialized)
             except queue.Full:
-                try:
+                with suppress(queue.Empty):
                     sub.get_nowait()
-                except queue.Empty:
-                    pass
                 try:
                     sub.put_nowait(serialized)
                 except queue.Full:
-                    pass
+                    continue
         return event
 
     def list_events(self, run_id: str, *, since_seq: int = 0) -> list[dict[str, Any]]:

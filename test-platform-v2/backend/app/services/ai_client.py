@@ -37,6 +37,24 @@ class AiClientResponseError(ValueError):
     """The model returned an unusable envelope/content (contract break)."""
 
 
+def _http_failure(response: httpx.Response) -> AiClientUnavailableError:
+    # Provider messages can echo credentials and prompts. Report only known machine codes.
+    known = {
+        "invalid_api_key", "invalid_request_error", "insufficient_quota", "context_length_exceeded",
+        "model_not_found", "rate_limit_exceeded", "rate_limit_error", "permission_denied",
+        "authentication_error", "invalid_argument", "resource_exhausted", "unsupported_parameter",
+    }
+    try:
+        payload = response.json()
+    except (ValueError, AttributeError):
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    codes = (str(error.get(k) or "").lower() for k in ("code", "status", "type")) if isinstance(error, dict) else ()
+    hint = next((code for code in codes if code in known), "")
+    suffix = f" ({hint})" if hint else ""
+    return AiClientUnavailableError(f"AI API returned HTTP {response.status_code}{suffix}")
+
+
 def resolve_config(db, project_id: int) -> Any | None:
     """Return the project's effective AI config or None.
 
@@ -73,17 +91,91 @@ def is_configured(db, project_id: int) -> bool:
 
 
 def parse_json_object(raw: str) -> dict[str, Any]:
-    """Parse a model reply into one JSON object, tolerating fenced output."""
+    """Parse a model reply into one JSON object, tolerating `<think>` blocks, prose & fences."""
+    import re
+
     text = (raw or "").strip()
+    if "<think>" in text and "</think>" in text:
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     if text.startswith("```"):
         text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    elif "```" in text:
+        m = re.search(r"```(?:json)?\s*\n(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
+        if m:
+            text = m.group(1).strip()
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise AiClientResponseError("AI response is not valid JSON") from exc
+        # Attempt to extract outermost balanced `{ ... }` when model prepended/appended prose
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            try:
+                parsed = json.loads(text[start : end + 1])
+            except json.JSONDecodeError:
+                raise AiClientResponseError("AI response is not valid JSON") from exc
+        else:
+            raise AiClientResponseError("AI response is not valid JSON") from exc
     if not isinstance(parsed, dict):
         raise AiClientResponseError("AI response must be a JSON object")
     return parsed
+
+
+def salvage_truncated_cases_json(raw: str) -> dict[str, Any] | None:
+    """Recover already-completed case objects when `finish_reason == 'length'` truncated a large JSON array."""
+    text = (raw or "").strip()
+    idx = text.find('"cases"')
+    if idx == -1:
+        return None
+    arr_start = text.find("[", idx)
+    if arr_start == -1:
+        return None
+    cases: list[dict[str, Any]] = []
+    depth = 0
+    in_str = False
+    esc = False
+    obj_start = -1
+    for pos in range(arr_start + 1, len(text)):
+        ch = text[pos]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                obj_start = pos
+            depth += 1
+        elif ch == "}":
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and obj_start != -1:
+                    try:
+                        obj = json.loads(text[obj_start : pos + 1])
+                        if isinstance(obj, dict):
+                            cases.append(obj)
+                    except json.JSONDecodeError:
+                        logger.debug("Discarded an invalid JSON fragment during recovery")
+                    obj_start = -1
+        elif ch == "]" and depth == 0:
+            break
+    return {"cases": cases, "clarification_questions": []} if cases else None
+
+
+def supports_vision(cfg: Any) -> bool:
+    """True when the configured model supports multimodal image inputs."""
+    if _is_gemini_native(cfg):
+        return True
+    model_low = str(getattr(cfg, "model", "") or "").lower()
+    return any(
+        k in model_low
+        for k in ("gemini", "gpt-4o", "gpt-4.1", "gpt-5", "claude", "vision", "-vl", "_vl", "vl-", "pixtral")
+    )
 
 
 def _is_gemini_native(cfg: Any) -> bool:
@@ -112,9 +204,11 @@ def _build_gemini_native_request(
     url = f"{base}/models/{model_id}:generateContent"
     parts: list[dict[str, Any]] = [{"text": user_message}]
     for img in images or []:
-        b64 = str(img.get("data_base64") or "").strip()
+        b64 = str(img.get("data_base64") or img.get("data_b64") or "").strip()
         if b64:
             parts.append({"inline_data": {"mime_type": str(img.get("mime_type") or "image/png"), "data": b64}})
+    if images and len(parts) == 1:
+        raise AiClientResponseError("VLM image payload is missing base64 data")
     gen_cfg: dict[str, Any] = {
         "maxOutputTokens": max_tokens,
         "temperature": settings.ai_temperature if temperature is None else temperature,
@@ -169,20 +263,28 @@ def _build_request(
     images: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     user_content: Any = user_message
+    vlm_skipped_reason = ""
     if images:
-        parts: list[dict[str, Any]] = [{"type": "text", "text": user_message}]
+        valid_imgs: list[tuple[str, str]] = []
         for img in images:
-            b64 = str(img.get("data_base64") or "").strip()
+            b64 = str(img.get("data_base64") or img.get("data_b64") or "").strip()
             if b64:
-                mime = str(img.get("mime_type") or "image/png")
+                valid_imgs.append((str(img.get("mime_type") or "image/png"), b64))
+        if not valid_imgs:
+            raise AiClientResponseError("VLM image payload is missing base64 data")
+        if supports_vision(cfg):
+            parts: list[dict[str, Any]] = [{"type": "text", "text": user_message}]
+            for mime, b64 in valid_imgs:
                 parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
-        user_content = parts
+            user_content = parts
+        else:
+            vlm_skipped_reason = f"模型 {cfg.model} 不支持视觉图片输入，已自动降级为纯文本上下文分析"
     model_low = str(cfg.model or "").lower()
     effective_max_tokens = max_tokens
     if any(tag in model_low for tag in ("deepseek-v4", "deepseek-flash", "deepseek-reasoner")):
         # DeepSeek V4 / reasoning models share max_tokens with internal reasoning_tokens;
-        # keep a safe floor so reasoning never starves the final content/JSON output.
-        effective_max_tokens = max(int(max_tokens), 2048)
+        # scale up to 8192 ceiling so multi-case JSON outputs are never truncated mid-array.
+        effective_max_tokens = min(8192, max(int(max_tokens) * 2, 4096))
 
     body: dict[str, Any] = {
         "model": cfg.model,
@@ -193,6 +295,8 @@ def _build_request(
         "max_tokens": effective_max_tokens,
         "temperature": settings.ai_temperature if temperature is None else temperature,
     }
+    if vlm_skipped_reason:
+        body["_vlm_skipped_reason"] = vlm_skipped_reason
     if json_mode:
         body["response_format"] = {"type": "json_object"}
     if _is_openai_official(cfg.api_base_url):
@@ -293,7 +397,10 @@ def _summary_from_response(response: httpx.Response) -> dict[str, Any]:
     data = response.json()
     try:
         choice = data["choices"][0]
-        content = str(choice["message"]["content"])
+        raw_content = choice["message"].get("content")
+        if raw_content is None:
+            raise AiClientResponseError("AI response content is empty (token limit exhausted during reasoning)")
+        content = str(raw_content)
         finish_reason = str(choice.get("finish_reason") or "unknown")
         return {
             "content": content,
@@ -365,9 +472,18 @@ def _call_configured_full(
             cache_namespace=cache_namespace,
             images=images,
         )
+    vlm_skipped = ""
+    if not native_gemini:
+        vlm_skipped = str(body.pop("_vlm_skipped_reason", "") or "")
+    from app.services.ai_errors import ai_health_registry
+
+    prov_id = getattr(cfg, "provider_id", None)
+    prov_name = str(getattr(cfg, "provider_name", "") or getattr(cfg, "provider_type", ""))
     started = time.perf_counter()
     last_error: Exception | None = None
-    for _ in _retry_attempts():
+    for attempt_idx in _retry_attempts():
+        if attempt_idx > 0 and last_error is not None:
+            time.sleep(min(1.5, 0.4 * (2 ** (attempt_idx - 1))))
         try:
             response = httpx.post(
                 url,
@@ -383,8 +499,11 @@ def _call_configured_full(
                     "model_name": str(cfg.model),
                     "prompt_cache_key": str(body.get("prompt_cache_key") or ""),
                     "duration_ms": round((time.perf_counter() - started) * 1000),
+                    **({"vlm_skipped_reason": vlm_skipped} if vlm_skipped else {}),
                 }
             )
+            if project_id:
+                ai_health_registry.record_success(int(project_id), prov_id)
             return summary
         except httpx.TimeoutException as exc:  # subclass first
             last_error = exc
@@ -393,12 +512,23 @@ def _call_configured_full(
         except httpx.HTTPStatusError as exc:
             last_error = exc
             if exc.response.status_code not in {429, 500, 502, 503, 504}:
-                raise AiClientUnavailableError(
-                    f"AI API returned HTTP {exc.response.status_code}"
-                ) from exc
+                err = _http_failure(exc.response)
+                if project_id:
+                    ai_health_registry.record_failure(int(project_id), err, prov_id, prov_name)
+                raise err from exc
+        except AiClientResponseError as exc:
+            if project_id:
+                ai_health_registry.record_failure(int(project_id), exc, prov_id, prov_name)
+            raise
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            if project_id:
+                ai_health_registry.record_failure(int(project_id), exc, prov_id, prov_name)
             raise AiClientResponseError("AI response envelope is invalid") from exc
-    raise AiClientUnavailableError(f"AI request failed: {last_error}") from last_error
+    final_err = (_http_failure(last_error.response) if isinstance(last_error, httpx.HTTPStatusError)
+                 else AiClientUnavailableError(f"AI request failed: {type(last_error).__name__}"))
+    if project_id:
+        ai_health_registry.record_failure(int(project_id), final_err, prov_id, prov_name)
+    raise final_err from last_error
 
 
 async def _acall_configured_full(
@@ -442,9 +572,20 @@ async def _acall_configured_full(
             cache_namespace=cache_namespace,
             images=images,
         )
+    vlm_skipped = ""
+    if not native_gemini:
+        vlm_skipped = str(body.pop("_vlm_skipped_reason", "") or "")
+    from app.services.ai_errors import ai_health_registry
+
+    prov_id = getattr(cfg, "provider_id", None)
+    prov_name = str(getattr(cfg, "provider_name", "") or getattr(cfg, "provider_type", ""))
     started = time.perf_counter()
     last_error: Exception | None = None
-    for _ in _retry_attempts():
+    for attempt_idx in _retry_attempts():
+        if attempt_idx > 0 and last_error is not None:
+            import asyncio as _aio
+
+            await _aio.sleep(min(1.5, 0.4 * (2 ** (attempt_idx - 1))))
         try:
             async with httpx.AsyncClient(timeout=timeout_seconds or settings.ai_timeout_seconds) as client:
                 response = await client.post(url, headers=headers, json=body)
@@ -456,8 +597,11 @@ async def _acall_configured_full(
                     "model_name": str(cfg.model),
                     "prompt_cache_key": str(body.get("prompt_cache_key") or ""),
                     "duration_ms": round((time.perf_counter() - started) * 1000),
+                    **({"vlm_skipped_reason": vlm_skipped} if vlm_skipped else {}),
                 }
             )
+            if project_id:
+                ai_health_registry.record_success(int(project_id), prov_id)
             return summary
         except httpx.TimeoutException as exc:
             last_error = exc
@@ -466,12 +610,23 @@ async def _acall_configured_full(
         except httpx.HTTPStatusError as exc:
             last_error = exc
             if exc.response.status_code not in {429, 500, 502, 503, 504}:
-                raise AiClientUnavailableError(
-                    f"AI API returned HTTP {exc.response.status_code}"
-                ) from exc
+                err = _http_failure(exc.response)
+                if project_id:
+                    ai_health_registry.record_failure(int(project_id), err, prov_id, prov_name)
+                raise err from exc
+        except AiClientResponseError as exc:
+            if project_id:
+                ai_health_registry.record_failure(int(project_id), exc, prov_id, prov_name)
+            raise
         except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            if project_id:
+                ai_health_registry.record_failure(int(project_id), exc, prov_id, prov_name)
             raise AiClientResponseError("AI response envelope is invalid") from exc
-    raise AiClientUnavailableError(f"AI request failed: {last_error}") from last_error
+    final_err = (_http_failure(last_error.response) if isinstance(last_error, httpx.HTTPStatusError)
+                 else AiClientUnavailableError(f"AI request failed: {type(last_error).__name__}"))
+    if project_id:
+        ai_health_registry.record_failure(int(project_id), final_err, prov_id, prov_name)
+    raise final_err from last_error
 
 
 def call_configured_full(

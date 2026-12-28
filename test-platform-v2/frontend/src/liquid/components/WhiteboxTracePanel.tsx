@@ -48,6 +48,8 @@ export function WhiteboxTracePanel({
   const [instruction, setInstruction] = useState('只读验证本版本核心主链路、安全响应头与首屏图片加载')
   const [clients, setClients] = useState<string[]>(['desktop_chromium'])
   const [running, setRunning] = useState(false)
+  const selected = sessions.find((s) => s.session_id === activeSessionId)
+  const canCancel = running || ['EXECUTE', 'RUNNING', 'QUEUED', 'PAUSED'].includes(String(selected?.state))
   const [cancelling, setCancelling] = useState(false)
   const [probeOpen, setProbeOpen] = useState(false)
 
@@ -166,7 +168,7 @@ export function WhiteboxTracePanel({
             <span>Code-Act 沙盒探针</span>
           </GlassButton>
           {(running || activeSessionId) && (
-            <GlassButton variant="danger" size="sm" disabled={cancelling || !running} title={!running ? '当前无正在执行的会话' : '终止执行'} onClick={() => void handleCancel()}>
+            <GlassButton variant="danger" size="sm" disabled={cancelling || !canCancel} title={!canCancel ? '当前无正在执行的会话' : '终止执行'} onClick={() => void handleCancel()}>
               <Square className="size-3" aria-hidden="true" />
               <span>{cancelling ? '终止中…' : '终止执行'}</span>
             </GlassButton>
@@ -178,7 +180,7 @@ export function WhiteboxTracePanel({
         </div>
       </div>
 
-      <ScreenshotFilmstrip steps={screenshotSteps} onSelectStep={onSelectStep} />
+      <ScreenshotFilmstrip sessionId={activeSessionId} steps={screenshotSteps} onSelectStep={onSelectStep} />
 
       <div className="space-y-2">
         {traces.length === 0 ? (

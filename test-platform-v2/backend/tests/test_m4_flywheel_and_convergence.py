@@ -192,7 +192,7 @@ def test_flywheel_feedback_loop_into_llm_planning_root_cause_and_runtime():
             assert llm_res["used_llm"] is True
             assert llm_res["flywheel_rules_injected"] >= 2
             eval_prompt = captured_prompts[0]
-            assert any("并发提交订单出现重复扣款" in r["title"] for r in eval_prompt["flywheel_learned_rules"])
+            assert any("并发提交订单出现重复扣款" in r["title"] for r in eval_prompt["business_rules"] if r.get("source") == "feedback_flywheel")
             assert eval_prompt["approved_selector_overrides"]["checkout.submit_btn"] == "[data-testid='checkout-submit-v2']"
 
             # 6. Verify root-cause diagnosis also receives learned flywheel rules

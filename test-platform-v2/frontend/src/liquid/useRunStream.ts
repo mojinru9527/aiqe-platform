@@ -81,17 +81,16 @@ export function useRunStream(
   const lastSeqRef = useRef(0)
 
   useEffect(() => {
-    if (initialEvents && initialEvents.length > 0) {
-      setEvents((prev) => mergeEvents(prev, initialEvents))
-      const maxSeq = initialEvents.reduce((m, e) => Math.max(m, e.seq), 0)
-      lastSeqRef.current = Math.max(lastSeqRef.current, maxSeq)
-    }
-  }, [initialEvents])
+    setEvents([])
+    lastSeqRef.current = 0
+  }, [runId])
 
   useEffect(() => {
-    setEvents(initialEvents || [])
-    lastSeqRef.current = (initialEvents || []).reduce((m, e) => Math.max(m, e.seq), 0)
-  }, [runId])
+    const scoped = initialEvents?.filter((event) => event.run_id === runId) ?? []
+    if (!scoped.length) return
+    setEvents((prev) => mergeEvents(prev, scoped))
+    lastSeqRef.current = scoped.reduce((m, event) => Math.max(m, event.seq), lastSeqRef.current)
+  }, [initialEvents, runId])
 
   useEffect(() => {
     if (!runId || !enabled) {

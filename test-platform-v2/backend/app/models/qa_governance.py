@@ -85,11 +85,14 @@ class QaDefectLedger(Base):
     """Cross-version SHA256-fingerprinted defect ledger for automatic regression re-verification."""
 
     __tablename__ = "qa_defect_ledger"
+    __table_args__ = (
+        UniqueConstraint("project_id", "pack_slug", "fingerprint", name="uq_defect_scope"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
     project_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
     pack_slug: Mapped[str] = mapped_column(String(80), index=True, nullable=False)
-    fingerprint: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
     first_version_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
     last_version_id: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
     severity: Mapped[str] = mapped_column(String(8), default="P1", nullable=False)

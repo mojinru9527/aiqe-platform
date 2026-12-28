@@ -75,6 +75,7 @@ vi.mock('../api', () => ({
       { key: 'llm_connectivity', title: 'LLM 模型连通配置', ok: true, severity: 'WARN', details: {} },
     ],
   }),
+  listReleaseVersions: vi.fn().mockResolvedValue({ items: [] }),
   createReleaseVersion: vi.fn().mockResolvedValue({
     id: 'ver-1',
     version_code: 'v1.0.0',
@@ -144,7 +145,7 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
     // Step 2 -> Step 3 (verify imported PRD rule appears in review list)
     fireEvent.click(screen.getByText('下一步：AI 认知校对与一键体检'))
     expect(screen.getByDisplayValue('配置保存必须带 ETag 锁')).toBeTruthy()
-    const finishBtn = screen.getByRole('button', { name: /体检通过 · 进入版本测试工作台/ }) as HTMLButtonElement
+    const finishBtn = screen.getByRole('button', { name: /完成接入 · 进入版本测试工作台/ }) as HTMLButtonElement
     expect(finishBtn.disabled).toBe(true)
 
     fireEvent.click(screen.getByText('立即运行一键体检'))

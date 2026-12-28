@@ -11,7 +11,8 @@ Backs all 6 VNext.15 tables:
 
 from __future__ import annotations
 
-import os
+import logging
+
 import re
 import time
 from collections.abc import Callable, Sequence
@@ -38,7 +39,7 @@ from app.models.qa_governance import (
 )
 from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep, SandboxHttpGuard
 from app.qa_agent.eval_revision import EvalSuiteRevision
-from app.qa_agent.pack_loader import discover_packs, stable_digest
+from app.qa_agent.pack_loader import stable_digest
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.schema import ProjectPackConfig
 from app.services import ai_client
@@ -190,17 +191,25 @@ def signoff_release_version(
                     http_status=409,
                 )
 
-    # VNext.18: Hard Senior QA readiness gates prevent empty/fake GO signoffs!
-    if status == "GO":
+    # VNext.18 + v5.0: Hard Senior QA readiness gates prevent empty/fake GO & CONDITIONAL_GO signoffs!
+    if status in ("GO", "CONDITIONAL_GO"):
         from app.qa_agent.acceptance_engine import compute_version_readiness
 
         readiness = compute_version_readiness(db, project_id=project_id, version_id=version_id)
         gates = readiness.get("blocking_gates") or []
-        if gates:
-            summary = "；".join(f"[{g['code']}] {g['message']}" for g in gates[:4])
+        if status == "GO" and (gates or not readiness.get("can_go")):
+            summary = "；".join(f"[{g['code']}] {g['message']}" for g in gates[:4]) or "存在未解除的会话失败阻断"
             raise APIException(
                 code=409,
                 msg=f"READINESS_GATE_BLOCKED: 当前版本不满足 GO 放行门禁 — {summary}",
+                http_status=409,
+            )
+        if status == "CONDITIONAL_GO" and not readiness.get("can_conditional_go"):
+            hard_gates = [g for g in gates if g.get("severity") == "BLOCKER"]
+            summary = "；".join(f"[{g['code']}] {g['message']}" for g in hard_gates[:4]) or "缺少有效实测执行证据或存在阻断缺陷"
+            raise APIException(
+                code=409,
+                msg=f"READINESS_GATE_BLOCKED: 当前版本不满足 CONDITIONAL_GO 带条件放行门禁 — {summary}",
                 http_status=409,
             )
 
@@ -416,7 +425,13 @@ def upsert_defect_ledger_entry(
     status: str = "OPEN",
 ) -> dict[str, Any]:
     fp = (fingerprint or "").strip().lower()
-    row = db.execute(select(QaDefectLedger).where(QaDefectLedger.fingerprint == fp)).scalar_one_or_none()
+    row = db.execute(
+        select(QaDefectLedger).where(
+            QaDefectLedger.project_id == int(project_id),
+            QaDefectLedger.pack_slug == pack_slug,
+            QaDefectLedger.fingerprint == fp,
+        )
+    ).scalar_one_or_none()
     if row is None:
         row = QaDefectLedger(
             project_id=int(project_id),
@@ -754,12 +769,58 @@ def update_eval_revision_cases(
     if row is None:
         raise APIException(code=404, msg=f"EVAL_REVISION_NOT_FOUND: 未找到评测集修订 {revision_id}", http_status=404)
     current = dict(row.revision_json or {})
+    if current.get("review_status") == "REVIEWED_FROZEN":
+        raise APIException(
+            code=409,
+            msg="REVISION_FROZEN: 当前评测集基线已评审冻结（REVIEWED_FROZEN），禁止直接篡改；请生成新修订版",
+            http_status=409,
+        )
     if title is not None:
         current["title"] = title.strip()[:240]
         row.title = current["title"]
     if cases is not None:
-        current["cases"] = cases
+        existing_by_id = {
+            str(c.get("case_id")): c
+            for c in (current.get("cases") or [])
+            if isinstance(c, dict) and c.get("case_id")
+        }
+        sanitized_cases: list[dict[str, Any]] = []
+        for incoming in cases:
+            if not isinstance(incoming, dict):
+                continue
+            cid = str(incoming.get("case_id") or "")
+            if not cid or any(c["case_id"] == cid for c in sanitized_cases):
+                raise APIException(code=400, msg="INVALID_CASE_ID: 用例编号为空或重复", http_status=400)
+            prev = existing_by_id.get(cid)
+            merged_c = dict(incoming)
+            if prev is not None:
+                prev_status = str(prev.get("status") or "NOT_RUN")
+                steps_changed = list(merged_c.get("steps") or []) != list(prev.get("steps") or [])
+                oracle_changed = dict(merged_c.get("oracle") or {}) != dict(prev.get("oracle") or {})
+                if (steps_changed or oracle_changed or merged_c.get("title") != prev.get("title") or merged_c.get("preconditions") != prev.get("preconditions")) and prev_status in ("PASS", "MANUAL_PASS"):
+                    merged_c["status"] = "STALE_NEED_RETEST"
+                    merged_c["evidence_source"] = "NONE"
+                    merged_c["evidence_note"] = "步骤或预期结果（Oracle）已修改，需重新验证"
+                else:
+                    merged_c["status"] = prev_status
+                    merged_c["evidence_source"] = prev.get("evidence_source", "NONE")
+                    merged_c["evidence_note"] = prev.get("evidence_note", "")
+                merged_c["execution_history"] = prev.get("execution_history", [])
+                merged_c["root_cause_card"] = prev.get("root_cause_card")
+                merged_c["screenshot_ref"] = prev.get("screenshot_ref", "")
+            else:
+                merged_c["status"] = "NOT_RUN"
+                merged_c["evidence_source"] = "NONE"
+                merged_c["evidence_note"] = ""
+                merged_c["execution_history"] = []
+                merged_c["root_cause_card"] = None
+            sanitized_cases.append(merged_c)
+        current["cases"] = sanitized_cases
     validated = EvalSuiteRevision.model_validate(current)
+    from app.qa_agent.eval_revision import _compute_coverage
+
+    recomputed_cov = _compute_coverage(validated.requirement_points, validated.cases)
+    validated = validated.model_copy(update={"coverage": recomputed_cov})
     proof = stable_digest(validated.model_dump(mode="json", exclude={"revision_proof"}))
     sealed = validated.model_copy(update={"revision_proof": proof}).model_dump(mode="json")
     row.revision_json = sealed
@@ -928,8 +989,8 @@ def _discover_spa_with_playwright(
                 resp = page.goto(url, wait_until="domcontentloaded", timeout=10000)
                 try:
                     page.wait_for_load_state("networkidle", timeout=4000)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.getLogger(__name__).debug("Discovery page did not settle: %s", type(exc).__name__)
                 title = (page.title() or "").strip()[:160]
                 dom_data = page.evaluate(
                     """() => {
@@ -1106,7 +1167,7 @@ def run_onboarding_preflight(
         try:
             with factory(8) as client:
                 resp = client.get(u, follow_redirects=True)
-            ok = resp.status_code < 500
+            ok = 200 <= resp.status_code < 400
             reach_details.append(
                 {
                     "endpoint": label,
@@ -1141,8 +1202,11 @@ def run_onboarding_preflight(
         ]
     auth_details = []
     auth_ok = True
+    from app.qa_agent.pack_loader import resolve_secret_value
+
+    encrypted_slots = next((p._encrypted_secrets for p in pack.auth_profiles.values()), {}) if pack else {}
     for slot in slots:
-        present = bool(os.environ.get(slot) or os.environ.get(f"AIQE_SECRET_{slot}"))
+        present = bool(resolve_secret_value(slot, ciphertexts=encrypted_slots))
         auth_details.append({"slot": slot, "present": present})
         if not present:
             auth_ok = False
@@ -1156,19 +1220,26 @@ def run_onboarding_preflight(
 
     # 4. LLM connectivity / configuration check
     ai_cfg = ai_client.resolve_config(db, project_id)
-    llm_ok = ai_cfg is not None
+    from app.services.ai_errors import ai_health_registry
+
+    health = ai_health_registry.get(project_id)
+    llm_ok = ai_cfg is not None and health.status == "ok" and health.provider_id == getattr(ai_cfg, "provider_id", None)
     llm_detail = (
         f"已配置 {getattr(ai_cfg, 'provider_type', 'llm')} / {getattr(ai_cfg, 'model', '')}"
         if llm_ok
-        else "尚未配置 LLM Provider（确定性执行不受影响，AI 生成/读图需配置模型）"
+        else ("模型尚未通过连通验证" if ai_cfg else "尚未配置 LLM Provider（确定性执行不受影响，AI 生成/读图需配置模型）")
     )
+
+    primary_targets = [d for d in reach_details if d.get("endpoint") in ("web_url", "api_url")]
+    primary_ok = any(d.get("ok") for d in (primary_targets or reach_details))
+    reach_severity = "BLOCKER" if (not reach_ok and not primary_ok) else ("WARN" if not reach_ok else "PASS")
 
     checks = [
         {
             "key": "reachability",
             "title": "多端网络可达性",
             "ok": reach_ok,
-            "severity": "BLOCKER",
+            "severity": reach_severity,
             "details": reach_details,
         },
         {
@@ -1190,7 +1261,7 @@ def run_onboarding_preflight(
             "title": "LLM 模型连通配置",
             "ok": llm_ok,
             "severity": "WARN",
-            "details": {"configured": llm_ok, "summary": llm_detail},
+            "details": {"configured": ai_cfg is not None, "verified": llm_ok, "summary": llm_detail},
         },
     ]
     has_blocker = any((not c["ok"]) and c["severity"] == "BLOCKER" for c in checks)

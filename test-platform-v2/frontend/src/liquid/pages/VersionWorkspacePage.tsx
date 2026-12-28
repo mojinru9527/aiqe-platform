@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchEnvironments } from '@/api/environment'
+import { useAuthStore } from '@/stores/auth'
 import {
   getLatestEvalRevision,
   getOrchestrateReleaseDecision,
@@ -25,6 +26,7 @@ import { useLiquidStore } from '../store'
 
 export default function VersionWorkspacePage() {
   const queryClient = useQueryClient()
+  const currentProjectId = useAuthStore((s) => s.currentProjectId)
   const { activePackSlug, activeVersionId, setActiveVersionId } = useLiquidStore()
   const [activeSessionId, setActiveSessionId] = useState('')
   const [selectedStep, setSelectedStep] = useState<RunTraceStepItem | null>(null)
@@ -33,41 +35,42 @@ export default function VersionWorkspacePage() {
   const [reportOpen, setReportOpen] = useState(false)
   const [livePolling, setLivePolling] = useState(false)
 
-  const { data: versionsData } = useQuery({
-    queryKey: ['liquid-versions', activePackSlug],
+  const { data: versionsData, isFetching: versionsFetching } = useQuery({
+    queryKey: ['liquid-versions', currentProjectId ?? 0, activePackSlug],
     queryFn: () => listReleaseVersions(activePackSlug),
+    enabled: Boolean(currentProjectId && activePackSlug),
     retry: false,
   })
-  const versions = versionsData?.items || []
+  const versions = useMemo(() => versionsData?.items || [], [versionsData])
 
   useEffect(() => {
-    if (versions.length > 0 && !versions.some((v) => v.id === activeVersionId)) {
+    if (!versionsFetching && versions.length > 0 && !versions.some((v) => v.id === activeVersionId)) {
       setActiveVersionId(versions[0].id)
     }
-  }, [versions, activeVersionId, setActiveVersionId])
+  }, [versions, versionsFetching, activeVersionId, setActiveVersionId])
 
   const activeVersion: ReleaseVersionItem | null =
     versions.find((v) => v.id === activeVersionId) || versions[0] || null
 
   const { data: persistedRevision = null, isFetched: revFetched } = useQuery({
-    queryKey: ['liquid-eval-revision', activePackSlug, activeVersion?.version_code || ''],
+    queryKey: ['liquid-eval-revision', currentProjectId ?? 0, activePackSlug, activeVersion?.version_code || ''],
     queryFn: () => getLatestEvalRevision(activePackSlug, activeVersion?.version_code),
-    enabled: Boolean(activePackSlug),
+    enabled: Boolean(currentProjectId && activePackSlug && activeVersion?.version_code),
     retry: false,
   })
 
   useEffect(() => {
-    if (revFetched) {
-      setRevision(persistedRevision)
-    }
+    setRevision(revFetched ? persistedRevision : null)
   }, [persistedRevision, revFetched, activeVersion?.id])
 
-  const { data: readiness = null } = useQuery({
+  const readinessQuery = useQuery({
     queryKey: ['liquid-readiness', activeVersion?.id || ''],
     queryFn: () => getVersionReadiness(activeVersion!.id),
     enabled: Boolean(activeVersion?.id),
     retry: false,
   })
+
+  const readiness = readinessQuery.isError || readinessQuery.isFetching ? null : readinessQuery.data ?? null
 
   const { data: environments = [] } = useQuery({
     queryKey: ['liquid-environments'],
@@ -84,7 +87,7 @@ export default function VersionWorkspacePage() {
       }),
     retry: false,
   })
-  const sessions = sessionsData?.items || []
+  const sessions = useMemo(() => sessionsData?.items || [], [sessionsData])
 
   useEffect(() => {
     if (sessions.length > 0 && !sessions.some((s) => String(s.session_id || '') === activeSessionId)) {
@@ -116,7 +119,7 @@ export default function VersionWorkspacePage() {
   })
 
   const refreshProofState = () => {
-    void queryClient.invalidateQueries({ queryKey: ['liquid-versions', activePackSlug] })
+    void queryClient.invalidateQueries({ queryKey: ['liquid-versions', currentProjectId ?? 0, activePackSlug] })
     if (activeVersion?.id) {
       void queryClient.invalidateQueries({ queryKey: ['liquid-readiness', activeVersion.id] })
       void queryClient.invalidateQueries({ queryKey: ['liquid-acceptance-report', activeVersion.id] })

@@ -55,6 +55,7 @@ interface LiquidState {
   settingsOpen: boolean
   settingsTab: SettingsTab
   onboardingOpen: boolean
+  onboardingMode: 'new' | 'supplement'
   prodWriteModes: Record<string, ProdWriteMode>
   setTheme: (theme: LiquidTheme) => void
   toggleTheme: () => void
@@ -67,6 +68,7 @@ interface LiquidState {
   closeSettings: () => void
   setSettingsTab: (tab: SettingsTab) => void
   setOnboardingOpen: (open: boolean) => void
+  openOnboarding: (mode?: 'new' | 'supplement') => void
   setProdWriteMode: (envKey: string, mode: ProdWriteMode) => void
   resetSessionState: () => void
 }
@@ -81,6 +83,7 @@ export const useLiquidStore = create<LiquidState>((set) => ({
   settingsOpen: false,
   settingsTab: 'envs',
   onboardingOpen: false,
+  onboardingMode: 'new',
   prodWriteModes: readStoredProdModes(),
   setTheme: (theme) => {
     try {
@@ -124,6 +127,7 @@ export const useLiquidStore = create<LiquidState>((set) => ({
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
   setOnboardingOpen: (open) => set({ onboardingOpen: open }),
+  openOnboarding: (mode = 'new') => set({ onboardingOpen: true, onboardingMode: mode }),
   setProdWriteMode: (envKey, mode) =>
     set((state) => {
       const next = { ...state.prodWriteModes, [envKey]: mode }
@@ -141,6 +145,6 @@ export const useLiquidStore = create<LiquidState>((set) => ({
     } catch {
       /* noop */
     }
-    set({ activePackSlug: '', activeVersionId: '', activeRunId: '', onboardingOpen: false })
+    set({ activePackSlug: '', activeVersionId: '', activeRunId: '', onboardingOpen: false, onboardingMode: 'new' })
   },
 }))

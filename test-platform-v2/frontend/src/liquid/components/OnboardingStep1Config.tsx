@@ -1,6 +1,17 @@
 import { useState } from 'react'
 import { GlassButton } from '../primitives'
 
+export type Step1Field =
+  | 'projectName'
+  | 'packSlugInput'
+  | 'versionCode'
+  | 'pcUrl'
+  | 'h5Url'
+  | 'apiUrl'
+  | 'adminUrl'
+  | 'prodUrl'
+  | 'accountSlots'
+
 interface Props {
   projectName: string
   packSlugInput: string
@@ -8,10 +19,11 @@ interface Props {
   pcUrl: string
   h5Url: string
   apiUrl: string
+  adminUrl: string
   prodUrl: string
   accountSlots: string
   isPrefilled: boolean
-  onChange: (field: 'projectName' | 'packSlugInput' | 'versionCode' | 'pcUrl' | 'h5Url' | 'apiUrl' | 'prodUrl' | 'accountSlots', value: string) => void
+  onChange: (field: Step1Field, value: string) => void
   onResetBlank: () => void
   onNext: () => void
 }
@@ -23,6 +35,7 @@ export function OnboardingStep1Config({
   pcUrl,
   h5Url,
   apiUrl,
+  adminUrl,
   prodUrl,
   accountSlots,
   isPrefilled,
@@ -74,10 +87,14 @@ export function OnboardingStep1Config({
           <input aria-label="API Base URL" placeholder="https://api-staging.example.org" value={apiUrl} onChange={(e) => onChange('apiUrl', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
         <label className="block space-y-1">
+          <span className="font-medium">运营后台 Admin URL（可选）</span>
+          <input aria-label="运营后台地址" placeholder="https://admin-staging.example.org" value={adminUrl} onChange={(e) => onChange('adminUrl', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
+        </label>
+        <label className="block space-y-1">
           <span className="font-medium">生产地址（默认严格只读锁，可选）</span>
           <input aria-label="生产地址" placeholder="https://www.example.org" value={prodUrl} onChange={(e) => onChange('prodUrl', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
-        <label className="block space-y-1">
+        <label className="block space-y-1 sm:col-span-2">
           <span className="font-medium">测试账号凭证槽位（环境变量句柄）</span>
           <input aria-label="测试账号凭证槽位" value={accountSlots} onChange={(e) => onChange('accountSlots', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
@@ -89,15 +106,9 @@ export function OnboardingStep1Config({
       )}
       <div className="flex items-center justify-between gap-2">
         <div>
-          {isPrefilled && (
-            <GlassButton size="sm" onClick={() => { onResetBlank(); setError('') }}>
-              清空新建
-            </GlassButton>
-          )}
+          {isPrefilled && <GlassButton size="sm" onClick={() => { onResetBlank(); setError('') }}>清空新建</GlassButton>}
         </div>
-        <GlassButton variant="primary" onClick={handleNext}>
-          下一步：自动勘探 / 导入资料
-        </GlassButton>
+        <GlassButton variant="primary" onClick={handleNext}>下一步：自动勘探 / 导入资料</GlassButton>
       </div>
     </div>
   )

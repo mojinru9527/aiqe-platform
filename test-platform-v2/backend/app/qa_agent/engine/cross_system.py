@@ -7,6 +7,8 @@ enforcing origin whitelists, denied-path redlines, account lease safety, and sec
 
 from __future__ import annotations
 
+import logging
+
 import time
 from collections.abc import Callable
 from typing import Any
@@ -58,15 +60,15 @@ def _build_guard(pack: ProjectPackConfig, environment: str) -> SandboxHttpGuard:
             if norm and norm not in origins:
                 origins.append(norm)
     denied = sorted(set([*PERMANENT_DENIED_PATHS, *(pack.target_boundary.denied_paths or [])]))
-    return SandboxHttpGuard(allowed_origins=origins, denied_paths=denied)
+    return SandboxHttpGuard(allowed_origins=origins, denied_paths=denied, allow_private_cidrs=pack.target_boundary.allow_private_cidrs)
 
 
 def _emit(on_event: EventCallback | None, event_type: str, payload: dict[str, Any]) -> None:
     if on_event is not None:
         try:
             on_event(event_type, payload)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Reconciliation event not delivered: %s", type(exc).__name__)
 
 
 def run_cross_system_reconciliation(
@@ -97,6 +99,7 @@ def run_cross_system_reconciliation(
     conflicts: list[dict[str, Any]] = []
     any_blocked = False
     any_http_error = False
+    teardown_ok = True
 
     for idx, src in enumerate(spec.sources, start=1):
         label = src.label or src.system_key
@@ -281,15 +284,39 @@ def run_cross_system_reconciliation(
                 }
             )
         finally:
+            cleanup: list[dict[str, Any]] = []
+            if auth_sessions:
+                try:
+                    cleanup = auth_runner._cleanup_auth_sessions(
+                        pack, auth_sessions, env_vars, {}, secrets, recorder
+                    )
+                    auth_sessions.clear()
+                    if any(c.get("logout_verified") is False for c in cleanup):
+                        teardown_ok = False
+                except Exception:
+                    teardown_ok = False
+                    cleanup = []
             if db is not None and leases:
                 try:
-                    qa_service._release_suite_account_leases(db, leases, run_id=f"{run_id}-xc-{idx}"[:64])
+                    released = qa_service._release_suite_account_leases(
+                        db,
+                        leases=leases,
+                        run_id=f"{run_id}-xc-{idx}"[:64],
+                        auth_cleanup=cleanup,
+                    )
+                    db.commit()
+                    if len(released) != len(leases) or any(slot.get("status") != "FREE" for slot in released):
+                        teardown_ok = False
                 except Exception:
-                    pass
+                    db.rollback()
+                    teardown_ok = False
 
-    # Deterministic comparison
+    # Deterministic comparison (fail-closed on insufficient sources!)
     ok_rows = [r for r in rows if r["status"] == "OK"]
+    insufficient_sources = any(r["extracted"] is None for r in ok_rows)
     if spec.compare_mode == "match_expected":
+        if not ok_rows or not any(r["expected"] is not None for r in ok_rows):
+            insufficient_sources = True
         for r in ok_rows:
             if r["expected"] is not None and r["extracted"] != r["expected"]:
                 r["conflict"] = True
@@ -304,7 +331,9 @@ def run_cross_system_reconciliation(
                     }
                 )
     else:
-        if len(ok_rows) >= 2:
+        if len(ok_rows) < 2:
+            insufficient_sources = True
+        else:
             baseline = ok_rows[0]["extracted"]
             for r in ok_rows[1:]:
                 if r["extracted"] != baseline:
@@ -324,7 +353,7 @@ def run_cross_system_reconciliation(
         outcome = "BLOCKED"
     elif conflicts or any_http_error:
         outcome = "FAIL"
-    elif any_blocked:
+    elif any_blocked or insufficient_sources or not teardown_ok:
         outcome = "BLOCKED"
     else:
         outcome = "PASS"
@@ -332,8 +361,14 @@ def run_cross_system_reconciliation(
     reason = (
         f"检测到 {len(conflicts)} 项跨系统不一致"
         if conflicts
-        else ("存在被红线拦截或未配置的系统源" if outcome == "BLOCKED" else ("存在接口错误" if any_http_error else "全部系统状态一致"))
+        else (
+            "跨系统对账有效数据源不足（至少需要 2 个可达系统或明确预期值）"
+            if (insufficient_sources and not any_blocked and not any_http_error)
+            else ("存在被红线拦截或未配置的系统源" if outcome == "BLOCKED" else ("存在接口错误" if any_http_error else "全部系统状态一致"))
+        )
     )
+    if not teardown_ok:
+        reason += "；账号清理或租约释放未验证"
     duration_ms = int((time.perf_counter() - t_start) * 1000)
 
     payload: dict[str, Any] = {
@@ -345,7 +380,7 @@ def run_cross_system_reconciliation(
         "rows": rows,
         "conflicts": conflicts,
         "duration_ms": duration_ms,
-        "teardown_verified": True,
+        "teardown_verified": teardown_ok,
     }
     payload["reconciliation_proof"] = stable_digest(payload)
 

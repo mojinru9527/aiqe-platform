@@ -37,13 +37,19 @@ export default function AgentWorkspacePage() {
   const [submitting, setSubmitting] = useState(false)
   const [selectedStepIdx, setSelectedStepIdx] = useState(0)
   const [screenVisible, setScreenVisible] = useState(true)
+  const [pollFallback, setPollFallback] = useState(false)
 
-  const { data: snapshot } = useQuery({
+  const { data: snapshot, isError: snapshotError } = useQuery({
     queryKey: ['liquid-unified-run', activeRunId],
     queryFn: () => getUnifiedRun(activeRunId),
     enabled: Boolean(activeRunId),
+    refetchInterval: pollFallback ? 3000 : false,
     retry: false,
   })
+
+  useEffect(() => {
+    if (snapshotError && activeRunId) setActiveRunId('')
+  }, [snapshotError, activeRunId, setActiveRunId])
 
   const snapshotStatus = String(snapshot?.status || 'QUEUED')
   const isSnapshotTerminal = TERMINAL_STATUSES.has(snapshotStatus)
@@ -61,6 +67,10 @@ export default function AgentWorkspacePage() {
   )
 
   const status = useMemo(() => deriveLiveStatus(snapshotStatus, events), [snapshotStatus, events])
+
+  useEffect(() => {
+    setPollFallback(Boolean(activeRunId && !isSnapshotTerminal && connectionState !== 'live'))
+  }, [activeRunId, isSnapshotTerminal, connectionState])
 
   const mergedSteps = useMemo<UnifiedRunStepRecord[]>(() => {
     const persisted = snapshot?.steps || []
@@ -139,12 +149,16 @@ export default function AgentWorkspacePage() {
     }
   }
 
-  const summaryText = useMemo(() => {
-    const summary = snapshot?.report?.summary
-    if (!summary) return ''
-    const verdict = snapshot?.report?.release_verdict || ''
-    return `本轮结论：${verdict || '已完成'}（通过 ${summary.passed ?? 0} · 失败 ${summary.failed ?? 0} · 阻塞 ${summary.blocked ?? 0}）。点击上方步骤可在右侧大屏查看对应画面与证据。`
-  }, [snapshot?.report])
+  const releaseVerdict = String(snapshot?.report?.release_verdict || '')
+  const findings = snapshot?.report?.findings || []
+  const canCrystallize = useMemo(
+    () => releaseVerdict === 'GO' && snapshot?.can_crystallize === true,
+    [releaseVerdict, snapshot?.can_crystallize],
+  )
+  const failureError = useMemo(() => {
+    const failEv = [...events].reverse().find((e) => e.event_type === 'run_failed' || e.event_type === 'run_cancelled')
+    return String(failEv?.payload?.error || failEv?.payload?.reason || snapshot?.session?.failure_reason || '')
+  }, [events, snapshot?.session?.failure_reason])
 
   const hasFeedbackCandidates = useMemo(
     () =>
@@ -178,15 +192,23 @@ export default function AgentWorkspacePage() {
         runId={activeRunId}
         title={String(snapshot?.session?.instruction || activeRunId)}
         status={status}
+        releaseVerdict={releaseVerdict}
         environment={snapshot?.environment || activeEnvName || 'test'}
         clientTargets={snapshot?.session?.client_targets || ['desktop_chromium']}
         steps={mergedSteps}
         subGoals={snapshot?.session?.sub_goals || []}
+        findings={findings}
+        failureError={failureError}
+        canCrystallize={canCrystallize}
         hasFeedbackCandidates={hasFeedbackCandidates}
         provenance={planProvenance}
         selectedStepIdx={selectedStepIdx}
         clarifications={snapshot?.session?.clarifications || []}
-        summaryText={summaryText}
+        summaryText={
+          snapshot?.report?.summary
+            ? `本轮结论：${releaseVerdict || '已完成'}（通过 ${snapshot.report.summary.passed ?? 0} · 失败 ${snapshot.report.summary.failed ?? 0} · 阻塞 ${snapshot.report.summary.blocked ?? 0}）。点击步骤可在右侧查看证据与断言明细。`
+            : ''
+        }
         screenVisible={screenVisible}
         onSelectStep={(idx) => {
           setSelectedStepIdx(idx)
