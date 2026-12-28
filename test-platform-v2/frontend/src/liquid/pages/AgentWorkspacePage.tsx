@@ -224,6 +224,7 @@ export default function AgentWorkspacePage() {
       </MissionChatPane>
       {screenVisible && (
         <AgentScreenPane
+          snapshot={snapshot}
           runId={activeRunId}
           status={status}
           steps={mergedSteps}

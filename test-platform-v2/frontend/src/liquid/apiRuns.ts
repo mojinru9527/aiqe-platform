@@ -47,13 +47,15 @@ export interface UnifiedRunStepRecord {
   thought?: string
   action?: Record<string, unknown>
   observation?: Record<string, unknown>
-  assertions?: Array<{ label?: string; expected?: unknown; actual?: unknown; passed?: boolean }>
+  assertions?: Array<{ label?: string; expected?: unknown; actual?: unknown; passed?: boolean; status?: string; source?: string }>
   screenshot_path?: string
   duration_ms?: number
 }
 
 export interface UnifiedRunArtifact {
   id: string
+  step_id?: string
+  sha256?: string
   name?: string
   kind?: string
   mime_type?: string
