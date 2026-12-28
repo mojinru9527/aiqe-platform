@@ -326,7 +326,18 @@ def propose(
     data = definition.model_dump(mode="json")
     if previous and previous.definition == data and previous.provenance.get("binding_digest") == digest:
         return previous
-    signature = stable_digest([_active_key(scope, definition.rule_key), parent_id, digest, data, origin])
+    # A fresh, explicit submission after revocation is a new lineage. Repeated
+    # observations within a lineage, including rejected ones, stay deduplicated.
+    anchor = parent_id
+    if not anchor:
+        retired = db.scalar(
+            scoped(scope)
+            .filter_by(rule_key=definition.rule_key, status="revoked")
+            .order_by(Revision.reviewed_at.desc(), Revision.id.desc())
+        )
+        if retired:
+            anchor = "revoked:" + retired.id
+    signature = stable_digest([_active_key(scope, definition.rule_key), anchor, digest, data, origin])
     existing = db.scalar(scoped(scope).filter_by(proposal_key=signature))
     if existing:
         return existing
@@ -370,35 +381,41 @@ def revision(db: Session, scope: KnowledgeScope, revision_id: str) -> Revision:
     return row
 
 
-def impact(db: Session, scope: KnowledgeScope, rule_key: str) -> dict:
+def impacts(db: Session, scope: KnowledgeScope) -> dict[str, dict]:
     from app.models.qa_agent import QaAgentPack
+    from collections import defaultdict
 
-    rows = db.scalars(
-        select(QaOrchestrationSessionRecord)
+    result = defaultdict(lambda: {"run_count": 0, "run_ids": [], "suite_ids": []})
+    record = QaOrchestrationSessionRecord
+    runs = db.execute(
+        select(
+            record.session_id, record.session_json["planning_provenance"]["business_binding"]["rule_key"].as_string()
+        )
         .filter_by(
             project_id=scope.project_id,
             pack_slug=scope.pack_slug,
             version_id=scope.version_id,
             environment=scope.environment,
         )
-        .order_by(QaOrchestrationSessionRecord.updated_at.desc())
+        .order_by(record.updated_at.desc())
     )
-    runs = []
-    for row in rows:
-        binding = (row.session_json.get("planning_provenance") or {}).get("business_binding") or {}
-        if binding.get("rule_key") == rule_key:
-            runs.append(row.session_id)
+    for run_id, key in runs:
+        if key:
+            row = result[key]
+            row["run_count"] += 1
+            if len(row["run_ids"]) < 50:
+                row["run_ids"].append(run_id)
     pack = db.scalar(select(QaAgentPack).filter_by(project_id=scope.project_id, slug=scope.pack_slug))
-    suites = []
     for suite in (pack.custom_suites_json if pack else []) or []:
         plan = suite.get("business_plan") or {}
-        if (
-            plan.get("definition", {}).get("rule_key") == rule_key
-            and plan.get("version_id") == scope.version_id
-            and plan.get("environment") == scope.environment
-        ):
-            suites.append(suite["suite_id"])
-    return {"run_count": len(runs), "run_ids": runs[:50], "suite_ids": suites}
+        key = plan.get("definition", {}).get("rule_key")
+        if key and plan.get("version_id") == scope.version_id and plan.get("environment") == scope.environment:
+            result[key]["suite_ids"].append(suite["suite_id"])
+    return result
+
+
+def impact(db: Session, scope: KnowledgeScope, rule_key: str) -> dict:
+    return impacts(db, scope)[rule_key]
 
 
 def _invalidate_signoff(db: Session, scope: KnowledgeScope, actor: str, rule_key: str) -> None:

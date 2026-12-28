@@ -707,6 +707,9 @@ class AgentRuntime:
             "sub_goal_results": sub_results,
             "artifacts": artifacts,
         }
+        from app.qa_agent.business.learning import observe
+
+        report["learning"] = observe(db, project_id, version_id, session, report)
         report["report_proof"] = stable_digest(report)
         session.report = report
         session.state = "REPORT"

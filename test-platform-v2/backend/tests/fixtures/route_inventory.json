@@ -1,5 +1,5 @@
 {
-  "count": 540,
+  "count": 548,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1038,6 +1038,34 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/business/correct",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/preview",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/proposals",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/revisions/{revision_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/signals/{signal_id}/dismiss",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/suggest",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/workspace",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/canary/validate",
       "method": "POST"
     },
@@ -1443,6 +1471,10 @@
     },
     {
       "path": "/api/v1/qa-agent/v2/runs/{run_id}/intervene",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/recompute",
       "method": "POST"
     },
     {

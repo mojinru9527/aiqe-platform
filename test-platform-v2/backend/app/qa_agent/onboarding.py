@@ -207,6 +207,27 @@ def complete(db: Session, project_id: int, user_id: int, data: IntakeRequest) ->
             if data.prod_url:
                 _environment(db, project_id, data.slug, data.prod_url, True)
             db.flush()
+            from app.qa_agent.business.learning import learn_from_documents
+            from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+            learned = (
+                learn_from_documents(
+                    db,
+                    KnowledgeScope(project_id, data.slug, version["id"]),
+                    params["sources"]["business_rules"],
+                    actor=f"user:{user_id}",
+                )
+                if data.rules
+                else []
+            )
+            if old and data.endpoints:
+                from app.qa_agent.business.drift import learn_contract
+
+                learned.extend(
+                    learn_contract(
+                        db, KnowledgeScope(project_id, data.slug, version["id"]), old, actor=f"user:{user_id}"
+                    )
+                )
     except IntegrityError as exc:
         raise APIException(code=409, msg="配置已被其他人修改，请刷新。此次导入已回滚", http_status=409) from exc
     except (ValidationError, TypeError, AttributeError, ValueError) as exc:
@@ -216,6 +237,7 @@ def complete(db: Session, project_id: int, user_id: int, data: IntakeRequest) ->
     return {
         "pack": pack,
         "version": version,
+        "learning": learned,
         "counts": {
             "rules": len(pack["sources"]["business_rules"]),
             "endpoints": len(pack["sources"]["api_catalog"]),

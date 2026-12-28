@@ -627,6 +627,12 @@ def list_knowledge_feedback(
         stmt = stmt.where(QaKnowledgeFeedbackLog.version_id == version_id)
     if item_type:
         stmt = stmt.where(QaKnowledgeFeedbackLog.item_type == item_type)
+    if pack_slug:
+        owner = QaKnowledgeFeedbackLog.payload_json["pack_slug"].as_string()
+        stmt = stmt.where((owner == pack_slug) | (
+            (owner.is_(None) | (owner == "")) &
+            QaKnowledgeFeedbackLog.session_id.endswith(f":{pack_slug}", autoescape=True)
+        ))
     rows = list(
         db.execute(stmt.order_by(QaKnowledgeFeedbackLog.applied_at.desc()).limit(max(1, min(limit, 300))))
         .scalars()
