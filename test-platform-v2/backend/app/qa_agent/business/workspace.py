@@ -139,6 +139,17 @@ def workspace(db: Session, scope: KnowledgeScope) -> dict:
     pack = resolve(db, scope)
     rows = list(db.scalars(scoped(scope).order_by(Revision.created_at.desc(), Revision.id.desc())))
     active = {row.rule_key: row.id for row in rows if row.status == "approved"}
+    # A proposal without a parent may predate a publish/revoke cycle.
+    # Batch the same lineage check that approval repeats inside its transaction.
+    revocations = {
+        key: ident
+        for key, ident in db.execute(
+            scoped(scope)
+            .with_only_columns(Revision.rule_key, Revision.id)
+            .filter_by(status="revoked")
+            .order_by(Revision.reviewed_at, Revision.id)
+        )
+    }
     by_id = {row.id: row for row in rows}
     items = []
     for row in rows:
@@ -162,6 +173,8 @@ def workspace(db: Session, scope: KnowledgeScope) -> dict:
                 validate_import(db, scope, row)
                 if row.parent_id != active.get(row.rule_key):
                     issue = "生效规则已变化，请以当前规则为准重新核对"
+                elif not row.parent_id and row.provenance.get("after_revocation") != revocations.get(row.rule_key):
+                    issue = "提交后该规则已被撤销，请基于当前状态重新提交"
                 elif (
                     dependency_digest(db, scope, pack, Definition.model_validate(row.definition))
                     != row.provenance["binding_digest"]

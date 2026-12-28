@@ -230,9 +230,17 @@ def _publish(db: Session, scope: KnowledgeScope, row: Revision, rule: Definition
 
 
 def _retire(db: Session, row: Revision, status: str) -> None:
+    # A different reviewer may revoke the parent after it was selected
+    # and before we write. Claim the exact active row in the same savepoint
+    # as the replacement, before retiring any of its graph.
+    updated = db.execute(
+        update(Revision)
+        .where(Revision.id == row.id, Revision.status == "approved", Revision.active_key == row.active_key)
+        .values(status=status, active_key=None)
+    )
+    if getattr(updated, "rowcount", 0) != 1:
+        invalid("原规则已被撤销或替代，请刷新后重新评审")
     source_id = row.graph.get("source_id")
-    row.active_key = None
-    row.status = status
     if source_id:
         db.execute(
             update(KnowledgeSource)
@@ -331,6 +339,16 @@ def verify_plan(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, pla
             invalid("冻结计划与当前已批准关系不一致")
 
 
+def _last_revocation(db: Session, scope: KnowledgeScope, key: str) -> str | None:
+    return db.scalar(
+        scoped(scope)
+        .with_only_columns(Revision.id)
+        .filter_by(rule_key=key, status="revoked")
+        .order_by(Revision.reviewed_at.desc(), Revision.id.desc())
+        .limit(1)
+    )
+
+
 def propose(
     db: Session,
     scope: KnowledgeScope,
@@ -351,15 +369,8 @@ def propose(
         return previous
     # A fresh, explicit submission after revocation is a new lineage. Repeated
     # observations within a lineage, including rejected ones, stay deduplicated.
-    anchor = parent_id
-    if not anchor:
-        retired = db.scalar(
-            scoped(scope)
-            .filter_by(rule_key=definition.rule_key, status="revoked")
-            .order_by(Revision.reviewed_at.desc(), Revision.id.desc())
-        )
-        if retired:
-            anchor = "revoked:" + retired.id
+    retired = _last_revocation(db, scope, definition.rule_key) if not parent_id else None
+    anchor = "revoked:" + retired if retired else parent_id
     parts = [_active_key(scope, definition.rule_key), anchor, digest, data, origin]
     if origin == "inherit":
         parts.append((context or {}).get("source_revision"))
@@ -378,7 +389,7 @@ def propose(
         proposal_key=signature,
         definition=data,
         author=actor,
-        provenance={**(context or {}), "origin": origin, "binding_digest": digest},
+        provenance={**(context or {}), "origin": origin, "binding_digest": digest, "after_revocation": retired},
     )
     try:
         with write_savepoint(db):
@@ -557,6 +568,8 @@ def review(
             elif action == "reject":
                 row.status = "rejected"
             else:
+                if not previous and row.provenance.get("after_revocation") != _last_revocation(db, scope, row.rule_key):
+                    invalid("提交后该规则已被撤销，请基于当前状态重新提交")
                 validate_import(db, scope, row, lock=True)
                 definition = Definition.model_validate(row.definition)
                 if dependency_digest(db, scope, pack, definition) != row.provenance["binding_digest"]:

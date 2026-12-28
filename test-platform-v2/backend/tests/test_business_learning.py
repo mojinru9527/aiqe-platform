@@ -937,3 +937,75 @@ def test_line_renames_are_scoped_and_protected(variant):
     assert delta["renames"] == {"line": {"quantity": "due"}}
     assert data["checks"][0]["reference"] == "line.due"
     assert data["sources"] == Definition.model_validate(draft).model_dump(mode="json")["sources"]
+
+
+def test_approval_cannot_revive_a_parent_revoked_by_another_reviewer(workspace, monkeypatch, tmp_path):
+    """A candidate must still have its approved parent when the write is claimed."""
+    import sqlite3
+    from contextlib import closing, contextmanager
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from app.qa_agent.business import registry
+
+    db, scope, *_ = workspace
+    parent = baseline(db, scope)
+    parent_id = parent.id
+    proposal = propose(db, scope, Definition.model_validate(definition(91)), actor="author", parent_id=parent_id)
+    proposal_id = proposal.id
+    db.commit()
+    path = tmp_path / "review.db"
+    with closing(sqlite3.connect(path)) as copy:
+        db.connection().connection.driver_connection.backup(copy)
+        copy.execute("PRAGMA journal_mode=WAL")
+    engine = create_engine("sqlite:///" + path.as_posix())
+    factory = sessionmaker(bind=engine)
+    original = registry.write_savepoint
+    completed = []
+
+    @contextmanager
+    def interleave(session):
+        # Revoke after the first reviewer read the current revision, just
+        # before that reviewer attempts to replace it.
+        if session is first and not completed:
+            with factory.begin() as owner:
+                review(owner, scope, parent_id, action="revoke", actor="owner")
+            completed.append("revoked")
+        with original(session):
+            yield
+
+    monkeypatch.setattr(registry, "write_savepoint", interleave)
+    try:
+        with factory() as first:
+            with pytest.raises(APIException) as error:
+                review(first, scope, proposal_id, action="approve", actor="late reviewer")
+            assert error.value.http_status == 409
+            first.commit()
+        assert completed == ["revoked"]
+        with factory() as latest:
+            assert current(latest, scope, "cancel") is None
+            assert registry.revision(latest, scope, parent_id).status == "revoked"
+            pending = registry.revision(latest, scope, proposal_id)
+            assert pending.status == "pending" and not pending.reviewer and not pending.graph
+    finally:
+        engine.dispose()
+
+
+def test_initial_candidate_from_before_revocation_requires_fresh_submission(workspace):
+    from app.qa_agent.business.workspace import workspace as inspect
+
+    db, scope, *_ = workspace
+    alternate = Definition.model_validate(definition(83))
+    older = propose(db, scope, alternate, actor="one")
+    approved = baseline(db, scope)
+    review(db, scope, approved.id, action="revoke", actor="reviewer")
+    with pytest.raises(APIException) as error:
+        review(db, scope, older.id, action="approve", actor="reviewer")
+    assert error.value.http_status == 409
+    assert current(db, scope, "cancel") is None and older.status == "pending"
+    fresh = propose(db, scope, alternate, actor="one")
+    assert fresh.id != older.id and fresh.provenance["after_revocation"] == approved.id
+    issues = {row["id"]: row["issue"] for row in inspect(db, scope)["revisions"]}
+    assert "撤销" in issues[older.id] and not issues[fresh.id]
+    assert review(db, scope, fresh.id, action="approve", actor="reviewer").status == "approved"
