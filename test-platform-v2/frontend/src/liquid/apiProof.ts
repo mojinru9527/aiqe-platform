@@ -14,7 +14,30 @@ export const importOnboardingDoc = (body: {
   filename?: string
   content?: string
   openapi_url?: string
+  allow_private?: boolean
 }) => client.post<unknown, ImportedDocResult>('/qa-agent/onboarding/import-doc', body)
+
+export const completeOnboarding = (body: {
+  mode: 'create' | 'supplement'
+  slug: string
+  display_name: string
+  version_code: string
+  version_id?: string
+  urls: Record<string, string>
+  prod_url: string
+  allow_private: boolean
+  bearer_token?: string
+  denied_paths: string[]
+  documents: ImportedDocResult['documents']
+  endpoints: ImportedDocResult['endpoints']
+  routes: Array<{ path: string }>
+  controls: Array<{ selector: string }>
+  rules: ImportedDocResult['rules']
+}) => client.post<unknown, {
+  pack: QaPackDetail
+  version: { id: string; version_code: string }
+  counts: { endpoints: number; rules: number; pages: number }
+}>('/qa-agent/onboarding/complete', body)
 
 export const upsertQaPack = (body: {
   slug: string

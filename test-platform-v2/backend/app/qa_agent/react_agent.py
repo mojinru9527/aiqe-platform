@@ -112,17 +112,19 @@ _REACT_SYSTEM_PROMPT = """你是一名世界顶级的「资深测试工程师 AI
 
 
 def load_pack_api_catalog(pack: ProjectPackConfig) -> list[dict[str, Any]]:
+    from app.qa_agent.intake import merge_sources
+
+    persisted = pack.sources.api_catalog
     if not pack.pack_dir:
-        return []
-    cat_path = Path(pack.pack_dir) / "api_catalog.json"
-    if not cat_path.is_file():
-        return []
+        return persisted
     try:
-        data = json.loads(cat_path.read_text(encoding="utf-8"))
-        eps = data.get("endpoints") if isinstance(data, dict) else data
-        return eps if isinstance(eps, list) else []
-    except Exception:
-        return []
+        data = json.loads((Path(pack.pack_dir) / "api_catalog.json").read_text(encoding="utf-8"))
+        files = data.get("endpoints") if isinstance(data, dict) else data
+        if isinstance(files, list):
+            return merge_sources({"api_catalog": files}, {"api_catalog": persisted})["api_catalog"]
+    except (OSError, ValueError):
+        pass
+    return persisted
 
 
 def load_pack_knowledge_context(pack: ProjectPackConfig, *, max_chars: int = 14000) -> str:
@@ -163,13 +165,16 @@ def append_learned_facts(pack: ProjectPackConfig, *, instruction: str, facts: li
 
 def _search_catalog(catalog: list[dict[str, Any]], query: str, service: str = "", limit: int = 15) -> list[dict[str, Any]]:
     tokens = [t.lower() for t in re.split(r"[\s,，、/|]+", (query or "").strip()) if t]
+    for phrase in re.findall(r"[一-龥]{3,}", query or ""):
+        tokens.extend(phrase[i:i + 2] for i in range(len(phrase) - 1))
     svc_filter = (service or "").strip().lower()
     scored: list[tuple[int, dict[str, Any]]] = []
     for ep in catalog:
         if svc_filter and svc_filter not in str(ep.get("service", "")).lower():
             continue
         hay = " ".join(
-            [str(ep.get("path", "")), str(ep.get("summary", "")), " ".join(ep.get("tags") or []), str(ep.get("service", ""))]
+            [str(ep.get("path", "")), str(ep.get("summary", "")), " ".join(ep.get("tags") or []), str(ep.get("service", "")),
+             str(ep.get("operation_id", "")), str(ep.get("fields", ""))]
         ).lower()
         score = 1 if not tokens else sum(3 if tk in str(ep.get("path", "")).lower() else 1 for tk in tokens if tk in hay)
         if score > 0:
@@ -184,6 +189,8 @@ def _search_catalog(catalog: list[dict[str, Any]], query: str, service: str = ""
             "path": e.get("path"),
             "summary": e.get("summary"),
             "params": [p.get("name") for p in (e.get("params") or []) if isinstance(p, dict)][:8],
+            "operation_id": e.get("operation_id"),
+            "fields": (e.get("fields") or [])[:18],
             "readonly_hint": bool(e.get("readonly_hint")),
         }
         for _, e in scored[: max(1, min(limit, 25))]

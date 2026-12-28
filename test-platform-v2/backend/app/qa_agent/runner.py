@@ -102,8 +102,14 @@ class ArtifactRecorder:
     def _write_bytes(self, step_id: str, name: str, kind: str, mime_type: str, raw: bytes) -> dict[str, Any]:
         safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{step_id}_{name}")[:140]
         artifact_id = f"art-{uuid.uuid4().hex}"
-        target = self.root / f"{artifact_id}-{safe_name}"
-        target.write_bytes(raw)
+        target = self.root / safe_name
+        try:
+            stream = target.open("xb")
+        except FileExistsError:
+            target = self.root / f"{artifact_id}-{safe_name}"
+            stream = target.open("xb")
+        with stream:
+            stream.write(raw)
         sha = hashlib.sha256(raw).hexdigest()
         record = {
             "id": artifact_id,
@@ -974,6 +980,9 @@ class DeclarativeScenarioRunner:
             raise PermissionError("未配置该认证角色")
         if env_vars.get("is_production") or env_vars.get("name") not in profile.environments:
             raise PermissionError("当前环境不能使用该认证模板")
+        if profile.kind == "bearer":
+            # Dedicated credentials are sent only by the origin-pinned read adapter.
+            raise PermissionError("该只读令牌仅允许访问已绑定的业务检查接口")
         if profile.secret_ref:
             secret_val = interpolate(profile.secret_ref, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
             from app.core.target_env import is_primary_pack

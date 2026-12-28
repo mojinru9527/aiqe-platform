@@ -89,7 +89,8 @@ class AuthProfile(BaseModel):
     _encrypted_secrets: dict[str, str] = PrivateAttr(default_factory=dict)
     name: str
     environments: list[str] = Field(default_factory=lambda: ["test"])
-    kind: Literal["anonymous_http", "http_login", "browser_login", "cookie_state"] = "anonymous_http"
+    kind: Literal["anonymous_http", "http_login", "browser_login", "cookie_state", "bearer"] = "anonymous_http"
+    bound_origin: str = ""
     login_url: str = ""
     logout_url: str = ""
     verify_url: str = ""
@@ -136,6 +137,8 @@ class SourceConfig(BaseModel):
     lanhu_project: str = ""
     knowledge_docs: list[str] = Field(default_factory=list)
     business_rules: list[dict[str, Any]] = Field(default_factory=list)
+    api_catalog: list[dict[str, Any]] = Field(default_factory=list)
+    documents: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AssertionSpec(BaseModel):

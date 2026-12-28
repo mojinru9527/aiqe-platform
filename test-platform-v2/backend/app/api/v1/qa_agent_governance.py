@@ -30,11 +30,12 @@ class OnboardingDiscoverIn(BaseModel):
     admin_url: str = Field(default="", max_length=500)
     max_routes: int = Field(default=20, ge=1, le=50)
     use_browser: bool = False
+    allow_private: bool = False
 
 
 class OnboardingRulesSaveIn(BaseModel):
     pack_slug: str = Field(min_length=1, max_length=80)
-    rules: list[dict[str, Any] | str] = Field(min_length=1, max_length=50)
+    rules: list[dict[str, Any] | str] = Field(min_length=1, max_length=2000)
 
 
 class ProdCanaryValidateIn(BaseModel):
@@ -60,6 +61,7 @@ class OnboardingPreflightIn(BaseModel):
     environment: str = Field(default="test", max_length=32)
     urls: dict[str, str] = Field(default_factory=dict)
     auth_slots: list[str] = Field(default_factory=list)
+    allow_private: bool = False
     denied_paths: list[str] = Field(default_factory=list)
 
 
@@ -79,6 +81,7 @@ class OnboardingImportDocIn(BaseModel):
     filename: str = Field(default="", max_length=200)
     content: str = Field(default="", max_length=500000)
     openapi_url: str = Field(default="", max_length=500)
+    allow_private: bool = False
 
 
 class PackSafetyUpdateIn(BaseModel):
@@ -97,14 +100,16 @@ class StandaloneSandboxProbeIn(BaseModel):
 
 
 @router.post("/onboarding/discover", response_model=R[dict])
-def discover_onboarding(body: OnboardingDiscoverIn, current: CurrentUser = Depends(_execute)):
-    _ = current
+def discover_onboarding(body: OnboardingDiscoverIn, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
+    if body.allow_private:
+        require_permission("execution:manage")(current, db)
     res = governance_store.discover_onboarding_site(
         target_url=body.target_url,
         api_url=body.api_url,
         admin_url=body.admin_url,
         max_routes=body.max_routes,
         use_browser=body.use_browser,
+        allow_private=body.allow_private,
     )
     return R.ok(res)
 
@@ -166,12 +171,14 @@ def list_knowledge_feedback(
 
 
 @router.post("/onboarding/import-doc", response_model=R[dict])
-def import_onboarding_doc(body: OnboardingImportDocIn, current: CurrentUser = Depends(_execute)):
-    _ = current
+def import_onboarding_doc(body: OnboardingImportDocIn, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
+    if body.allow_private:
+        require_permission("execution:manage")(current, db)
     res = acceptance_engine.parse_onboarding_document(
         filename=body.filename,
         content=body.content,
         openapi_url=body.openapi_url,
+        allow_private=body.allow_private,
     )
     return R.ok(res)
 
@@ -279,8 +286,11 @@ def preflight_onboarding(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
+    if body.allow_private:
+        require_permission("execution:manage")(current, db)
     res = governance_store.run_onboarding_preflight(
         db,
+        allow_private=body.allow_private,
         project_id=current.project_id or 0,
         pack_slug=body.pack_slug,
         environment=body.environment,

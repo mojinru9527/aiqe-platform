@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.aiqe.services.evidence_redactor import redact_result
 from app.core.exceptions import APIException
+from app.qa_agent.target_access import check_target, onboarding_guard
 from app.models.qa_agent import QaAgentPack
 from app.models.qa_governance import (
     QaDefectLedger,
@@ -958,6 +959,7 @@ def _discover_spa_with_playwright(
     url: str,
     origin: str,
     max_routes: int,
+    guard: SandboxHttpGuard | None = None,
 ) -> dict[str, Any] | None:
     """Optional headless Playwright Chromium SPA discovery guarded by same-origin & denied_paths."""
     try:
@@ -965,27 +967,31 @@ def _discover_spa_with_playwright(
     except Exception:
         return None
 
-    guard = SandboxHttpGuard(allowed_origins=[origin], denied_paths=list(PERMANENT_DENIED_PATHS))
+    guard = guard or SandboxHttpGuard(allowed_origins=[origin], denied_paths=list(PERMANENT_DENIED_PATHS))
     xhr_urls: set[str] = set()
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
-                context = browser.new_context()
+                context = browser.new_context(service_workers="block")
                 page = context.new_page()
 
                 def _route_guard(route: Any) -> None:
                     req_url = str(getattr(route.request, "url", ""))
                     rtype = str(getattr(route.request, "resource_type", ""))
+                    if route.request.method not in ("GET", "HEAD", "OPTIONS"):
+                        return route.abort("blockedbyclient")
+                    try:
+                        check_target(req_url, guard)
+                    except APIException:
+                        return route.abort("blockedbyclient")
                     if rtype in ("xhr", "fetch"):
-                        xhr_urls.add(req_url)
-                    ok, _ = guard.check_url(req_url)
-                    if not ok:
-                        route.abort("blockedbyclient")
-                    else:
-                        route.continue_()
+                        xhr_urls.add(req_url.split("?")[0])
+                    route.continue_()
 
-                page.route("**/*", _route_guard)
+                context.route("**/*", _route_guard)
+                if hasattr(context, "route_web_socket"):
+                    context.route_web_socket("**/*", lambda ws: ws.close())
                 resp = page.goto(url, wait_until="domcontentloaded", timeout=10000)
                 try:
                     page.wait_for_load_state("networkidle", timeout=4000)
@@ -1044,6 +1050,7 @@ def discover_onboarding_site(
     admin_url: str = "",
     max_routes: int = 20,
     use_browser: bool = False,
+    allow_private: bool = False,
     client_factory: Callable[[int], httpx.Client] | None = None,
     browser_discover_fn: Callable[[str, str, int], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any]:
@@ -1054,13 +1061,15 @@ def discover_onboarding_site(
         raise APIException(code=400, msg="INVALID_TARGET_URL: 请输入合法的 http/https 地址", http_status=400)
 
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
+    guard = onboarding_guard([url], allow_private)
+    check_target(url, guard, resolve=client_factory is None)
     t0 = time.perf_counter()
     http_status = 0
     html = ""
     fetch_error = ""
     try:
         with factory(10) as client:
-            resp = client.get(url, follow_redirects=True)
+            resp = client.get(url, follow_redirects=False)
             http_status = resp.status_code
             html = resp.text[:512_000]
     except Exception as exc:
@@ -1094,8 +1103,8 @@ def discover_onboarding_site(
         or (client_factory is None and not same_origin_routes and bool(_SPA_SHELL_HINT_RE.search(html)))
     )
     if should_try_spa:
-        runner = browser_discover_fn or _discover_spa_with_playwright
-        spa_res = runner(url, origin, max_routes)
+        spa_res = (browser_discover_fn(url, origin, max_routes) if browser_discover_fn
+                   else _discover_spa_with_playwright(url, origin, max_routes, guard))
         if spa_res is not None:
             discovery_mode = "playwright_spa"
             http_status = int(spa_res.get("http_status") or http_status or 200)
@@ -1115,7 +1124,7 @@ def discover_onboarding_site(
         "target_url": url,
         "origin": origin,
         "discovery_mode": discovery_mode,
-        "reachable": http_status > 0 and http_status < 500,
+        "reachable": 200 <= http_status < 300,
         "http_status": http_status,
         "latency_ms": round((time.perf_counter() - t0) * 1000),
         "title": title,
@@ -1136,6 +1145,7 @@ def run_onboarding_preflight(
     environment: str = "test",
     urls: dict[str, str] | None = None,
     auth_slots: Sequence[str] = (),
+    allow_private: bool = False,
     denied_paths: Sequence[str] = (),
     client_factory: Callable[[int], httpx.Client] | None = None,
 ) -> dict[str, Any]:
@@ -1161,13 +1171,18 @@ def run_onboarding_preflight(
 
     # 1. Multi-end reachability
     reach_details: list[dict[str, Any]] = []
+    from app.qa_agent.code_sandbox import build_guard_from_pack
+
+    guard = (build_guard_from_pack(pack, environment) if pack and not explicit_urls
+             else onboarding_guard(target_urls.values(), allow_private, denied_paths))
     reach_ok = bool(target_urls)
     for label, u in target_urls.items():
         t0 = time.perf_counter()
         try:
+            check_target(u, guard, resolve=client_factory is None)
             with factory(8) as client:
-                resp = client.get(u, follow_redirects=True)
-            ok = 200 <= resp.status_code < 400
+                resp = client.get(u, follow_redirects=False)
+            ok = 200 <= resp.status_code < 300
             reach_details.append(
                 {
                     "endpoint": label,

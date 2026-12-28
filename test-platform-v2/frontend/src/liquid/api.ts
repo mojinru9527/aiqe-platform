@@ -43,6 +43,7 @@ export const discoverOnboarding = (body: {
   api_url?: string
   admin_url?: string
   use_browser?: boolean
+  allow_private?: boolean
 }) => client.post<unknown, OnboardingDiscoverResult>('/qa-agent/onboarding/discover', body)
 
 export const saveOnboardingRules = (body: {
@@ -62,6 +63,7 @@ export const runOnboardingPreflight = (body: {
   environment?: string
   urls?: Record<string, string>
   auth_slots?: string[]
+  allow_private?: boolean
   denied_paths?: string[]
 }) => client.post<unknown, OnboardingPreflightResult>('/qa-agent/onboarding/preflight', body)
 

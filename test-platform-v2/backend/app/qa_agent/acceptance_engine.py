@@ -26,7 +26,6 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-import yaml
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -44,20 +43,14 @@ from app.qa_agent import governance_store
 from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep, SandboxHttpGuard
 from app.qa_agent.eval_revision import (
     EvalSuiteRevision,
-    parse_requirement_points,
     select_execution_scope,
 )
+from app.qa_agent.intake import parse_onboarding_document as parse_onboarding_document
 from app.qa_agent.pack_loader import stable_digest
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 
-_REDLINE_RE = re.compile(
-    r"(/pay|/payment|/recharge|/withdraw|/refund|/transfer|/delete|/drop|"
-    r"支付|充值|提现|退款|资金|扣费|越权|串号|删库|清表|不可逆)",
-    re.I,
-)
 _IN_DEV_RE = re.compile(r"(开发中|未提测|待后端|待联调|待实现|尚未部署|WIP|in[\s_-]?development)", re.I)
-_HTTP_METHOD_KEYS = {"get", "post", "put", "patch", "delete", "head", "options"}
 
 
 def _utcnow_iso() -> str:
@@ -69,143 +62,6 @@ def _case_fingerprint(pack_slug: str, case_id: str) -> str:
 
 
 # ── 1. Onboarding PRD / OpenAPI Document Parser ─────────────────────────────
-
-
-def parse_onboarding_document(
-    *,
-    filename: str = "",
-    content: str = "",
-    openapi_url: str = "",
-    client_factory: Callable[[int], httpx.Client] | None = None,
-) -> dict[str, Any]:
-    """Parse uploaded PRD Markdown/Text or OpenAPI JSON/YAML into rules, endpoints & requirement points."""
-    raw = (content or "").strip()
-    source_name = (filename or openapi_url or "inline-document").strip()
-    if not raw and openapi_url:
-        origin = normalize_origin(openapi_url)
-        if not origin:
-            raise APIException(code=400, msg="INVALID_OPENAPI_URL: 请输入合法的 http/https 契约地址", http_status=400)
-        factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
-        try:
-            with factory(10) as client:
-                resp = client.get(openapi_url, follow_redirects=True)
-                if resp.status_code >= 400:
-                    raise APIException(
-                        code=400,
-                        msg=f"OPENAPI_FETCH_FAILED: 拉取契约返回 HTTP {resp.status_code}",
-                        http_status=400,
-                    )
-                raw = resp.text[:512_000].strip()
-        except APIException:
-            raise
-        except Exception as exc:
-            raise APIException(code=400, msg=f"OPENAPI_FETCH_ERROR: {str(exc)[:200]}", http_status=400) from exc
-
-    if not raw:
-        raise APIException(code=400, msg="EMPTY_DOCUMENT: 请提供文档正文或 OpenAPI URL", http_status=400)
-
-    endpoints: list[dict[str, Any]] = []
-    rules: list[dict[str, Any]] = []
-    requirement_points: list[dict[str, Any]] = []
-    suggested_denied: set[str] = set(PERMANENT_DENIED_PATHS)
-    source_type: Literal["openapi", "prd_markdown"] = "prd_markdown"
-
-    # Attempt OpenAPI / Swagger JSON or YAML parsing first
-    parsed_doc: Any = None
-    if raw.startswith("{") or filename.lower().endswith((".json", ".yaml", ".yml")) or "openapi:" in raw[:400] or "swagger:" in raw[:400]:
-        try:
-            parsed_doc = json.loads(raw) if raw.startswith("{") else yaml.safe_load(raw)
-        except Exception:
-            parsed_doc = None
-
-    if isinstance(parsed_doc, dict) and isinstance(parsed_doc.get("paths"), dict):
-        source_type = "openapi"
-        idx = 0
-        for path, ops in list(parsed_doc["paths"].items())[:80]:
-            if not isinstance(ops, dict):
-                continue
-            for method, meta in ops.items():
-                ml = str(method).lower()
-                if ml not in _HTTP_METHOD_KEYS or not isinstance(meta, dict):
-                    continue
-                idx += 1
-                summary = str(meta.get("summary") or meta.get("description") or f"{ml.upper()} {path}").strip()[:180]
-                is_redline = bool(_REDLINE_RE.search(f"{path} {summary}") or ml == "delete")
-                if is_redline:
-                    seg = "/" + str(path).strip("/").split("/")[0] if str(path).strip("/") else str(path)
-                    if seg and len(seg) > 1:
-                        suggested_denied.add(seg)
-                endpoints.append(
-                    {
-                        "method": ml.upper(),
-                        "path": str(path),
-                        "summary": summary,
-                        "redline": is_redline,
-                    }
-                )
-                rules.append(
-                    {
-                        "id": f"API-{idx:02d}",
-                        "title": f"[{ml.upper()}] {path} — {summary}"[:220],
-                        "detail": f"来自 OpenAPI 契约（{source_name}），方法={ml.upper()}",
-                        "redline": is_redline,
-                    }
-                )
-                requirement_points.append(
-                    {
-                        "point_id": f"REQ-{idx:02d}",
-                        "text": f"接口契约核验：{ml.upper()} {path}（{summary}）",
-                        "priority": "P0" if is_redline else "P1",
-                        "dev_status": "IN_DEVELOPMENT" if _IN_DEV_RE.search(summary) else "READY",
-                        "targets": ["api"],
-                    }
-                )
-    else:
-        # Markdown / PRD text extraction
-        clean_lines: list[str] = []
-        for raw_line in raw.splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("```") or set(line) <= {"-", "=", "|", " ", ":"}:
-                continue
-            line = re.sub(r"^#{1,6}\s*", "", line)
-            line = re.sub(r"^(?:\d+[.)、]|[•\-*])\s*", "", line).strip()
-            if len(line) >= 4:
-                clean_lines.append(line)
-
-        pts = parse_requirement_points("\n".join(clean_lines[:50]))
-        for i, pt in enumerate(pts, start=1):
-            is_redline = bool(_REDLINE_RE.search(pt.text))
-            requirement_points.append(
-                {
-                    "point_id": pt.point_id,
-                    "text": pt.text,
-                    "priority": "P0" if is_redline else pt.priority,
-                    "dev_status": pt.dev_status,
-                    "targets": pt.targets,
-                }
-            )
-            rules.append(
-                {
-                    "id": f"DOC-{i:02d}",
-                    "title": pt.text[:220],
-                    "detail": f"解析自文档 {source_name}" + ("（命中安全红线关键词，已自动保护）" if is_redline else ""),
-                    "redline": is_redline,
-                }
-            )
-        # Also extract inline API paths mentioned in PRD markdown
-        for m in sorted(set(re.findall(r"(?:GET|POST|PUT|DELETE|PATCH)\s+(/[a-zA-Z0-9_./:{}-]{2,120})", raw)))[:30]:
-            is_red = bool(_REDLINE_RE.search(m))
-            endpoints.append({"method": "API", "path": m, "summary": "PRD 文档提及接口", "redline": is_red})
-
-    return {
-        "source_type": source_type,
-        "filename": source_name,
-        "endpoints": endpoints[:80],
-        "rules": rules[:50],
-        "requirement_points": requirement_points[:50],
-        "redline_count": sum(1 for r in rules if r.get("redline")),
-        "suggested_denied_paths": sorted(suggested_denied),
-    }
 
 
 # ── 2. Eval Revision Review Freeze ──────────────────────────────────────────

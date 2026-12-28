@@ -1,5 +1,5 @@
 {
-  "count": 537,
+  "count": 538,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1155,6 +1155,10 @@
     },
     {
       "path": "/api/v1/qa-agent/nl-dispatch",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/onboarding/complete",
       "method": "POST"
     },
     {

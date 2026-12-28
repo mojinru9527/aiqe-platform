@@ -53,10 +53,11 @@ export interface EvalRoundSummary {
 }
 
 export interface ImportedDocResult {
-  source_type: 'openapi' | 'prd_markdown'
+  source_type: 'openapi' | 'prd_markdown' | 'mixed'
+  documents: Array<{ filename: string; digest: string; source_type: string; rules: number; endpoints: number }>
   filename: string
   endpoints: Array<{ method: string; path: string; summary: string; redline: boolean }>
-  rules: Array<{ id: string; title: string; detail: string; redline: boolean }>
+  rules: Array<{ id: string; title: string; detail: string; redline: boolean; kind?: string; source_name?: string; source_digest?: string }>
   requirement_points: RequirementPointItem[]
   redline_count: number
   suggested_denied_paths: string[]

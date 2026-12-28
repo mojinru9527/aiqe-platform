@@ -5,6 +5,7 @@ import { GlassBadge, GlassButton } from '../primitives'
 export interface DraftRule {
   id: string
   text: string
+  source?: string
   redline: boolean
 }
 
@@ -72,9 +73,12 @@ export function OnboardingStep3Review({
   return (
     <div className="space-y-4">
       <div className="glass-sub space-y-2 rounded-2xl p-4">
-        <div className="font-bold">AI 认知校对（命中资金/越权关键词已自动标为红线，可随时纠偏）</div>
+        <div className="font-bold">本次导入 {rules.length} 条资料</div>
+        <p className="lg-muted">核对契约与需求后保存。业务断言需在项目知识库确认字段和关系后发布。标记红线会提示复核，平台禁用路径始终受保护。</p>
+        <div className="max-h-96 space-y-2 overflow-y-auto">
         {rules.map((r, idx) => (
           <div key={r.id} className="glass-pill flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
+            {r.source && <span className="lg-muted max-w-40 truncate" title={r.source}>{r.source}</span>}
             <input aria-label={`认知规则-${idx + 1}`} value={r.text} onChange={(e) => onUpdateRule(r.id, e.target.value)} className="min-w-[200px] flex-1 bg-transparent focus:outline-none" />
             <div className="flex items-center gap-1.5">
               <GlassButton size="sm" onClick={() => onToggleRedline(r.id)}>
@@ -87,6 +91,7 @@ export function OnboardingStep3Review({
             </div>
           </div>
         ))}
+        </div>
       </div>
 
       <div className="glass-sub space-y-3 rounded-2xl p-4">

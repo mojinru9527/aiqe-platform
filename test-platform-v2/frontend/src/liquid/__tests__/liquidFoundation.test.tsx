@@ -8,6 +8,7 @@ import { EnvironmentManager } from '../components/EnvironmentManager'
 import { OnboardingWizard } from '../components/OnboardingWizard'
 import { ProjectSettingsDrawer } from '../components/ProjectSettingsDrawer'
 import { TopDock } from '../components/TopDock'
+import { importOnboardingDoc } from '../api'
 import { useLiquidStore } from '../store'
 
 vi.mock('@/api/environment', () => ({
@@ -35,16 +36,18 @@ vi.mock('@/api/qaAgent', () => ({
   }),
 }))
 
-const mockUpsertPack = vi.fn().mockResolvedValue({ slug: 'nova-app', display_name: 'Nova App' })
+const mockUpsertPack = vi.fn().mockResolvedValue({
+  version: { id: 'version1', version_code: 'v1.0.0' }, counts: { rules: 1, endpoints: 0, pages: 1 },
+})
 
 vi.mock('../api', () => ({
-  upsertQaPack: (...args: unknown[]) => mockUpsertPack(...args),
+  completeOnboarding: (...args: unknown[]) => mockUpsertPack(...args),
   updatePackSafety: vi.fn().mockResolvedValue({ slug: 'demo-webapp' }),
   importOnboardingDoc: vi.fn().mockResolvedValue({
     source_type: 'prd_markdown',
     filename: 'prd.md',
     endpoints: [],
-    rules: [{ id: 'DOC-01', title: '支付接口 /pay 禁止自动扣费', detail: '', redline: true }],
+    rules: [{ id: 'DOC-01', title: '配置保存必须带 ETag 锁', detail: '', redline: false }],
     requirement_points: [],
     redline_count: 1,
     suggested_denied_paths: ['/pay', '/withdraw', '/refund'],
@@ -144,7 +147,7 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
 
     // Step 2 -> Step 3 (verify imported PRD rule appears in review list)
     fireEvent.click(screen.getByText('下一步：AI 认知校对与一键体检'))
-    expect(screen.getByDisplayValue('配置保存必须带 ETag 锁')).toBeTruthy()
+    expect(await screen.findByDisplayValue('配置保存必须带 ETag 锁')).toBeTruthy()
     const finishBtn = screen.getByRole('button', { name: /完成接入 · 进入版本测试工作台/ }) as HTMLButtonElement
     expect(finishBtn.disabled).toBe(true)
 
@@ -154,6 +157,33 @@ describe('PR-C FE-1 Liquid Glass Foundation', () => {
     fireEvent.click(finishBtn)
     await waitFor(() => expect(mockUpsertPack).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+  })
+
+  it('accepts API alone and parses both sources before submitting a single intake transaction', async () => {
+    mockUpsertPack.mockClear()
+    const onComplete = vi.fn()
+    render(wrap(<OnboardingWizard onComplete={onComplete} />))
+    const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+    change('项目名称', 'Book API')
+    change('API Base URL', 'https://example.test/api')
+    fireEvent.click(screen.getByText('下一步：自动勘探 / 导入资料'))
+    expect(screen.queryByText('一键自动勘探环境')).toBeNull()
+    change('OpenAPI 文档地址', 'https://example.test/schema')
+    change('PRD 需求要点导入', '配置保存必须带 ETag 锁')
+    fireEvent.click(screen.getByText('下一步：AI 认知校对与一键体检'))
+    await screen.findByDisplayValue('配置保存必须带 ETag 锁')
+    expect(importOnboardingDoc).toHaveBeenLastCalledWith(expect.objectContaining({
+      openapi_url: 'https://example.test/schema', content: '配置保存必须带 ETag 锁',
+    }))
+    fireEvent.click(screen.getByText('立即运行一键体检'))
+    const done = screen.getByRole('button', { name: /完成接入/ }) as HTMLButtonElement
+    await waitFor(() => expect(done.disabled).toBe(false))
+    fireEvent.click(done)
+    await waitFor(() => expect(onComplete).toHaveBeenCalledTimes(1))
+    expect(mockUpsertPack).toHaveBeenCalledWith(expect.objectContaining({
+      mode: 'create', slug: 'book-api', urls: { api_url: 'https://example.test/api' },
+      routes: [], rules: [expect.objectContaining({ id: 'DOC-01' })],
+    }))
   })
 
   it('keeps every Liquid Glass component/module under 250 lines', () => {
