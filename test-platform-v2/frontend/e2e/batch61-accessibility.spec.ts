@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
@@ -7,145 +7,140 @@ const VIEWPORTS = [
   { name: 'mobile', width: 390, height: 844 },
 ] as const
 
+// Wait for the final route, not a transient heading painted by the legacy layout.
+const automation = { destination: '/v3/automations', heading: /^自动化用例库/ }
+const ledger = { destination: '/v3/releases', heading: /^版本验收档案/ }
 const SURFACES = [
-  { path: '/login', heading: 'CamelTv 测试平台', authenticated: false },
-  // Keep each legacy bookmark under test, including the actual destination in the current router.
-  { path: '/apitest', destination: '/assets', heading: '测试资产库与 AI 用例编译工坊', authenticated: true },
-  { path: '/uitest', destination: '/assets', heading: '测试资产库与 AI 用例编译工坊', authenticated: true },
-  { path: '/tasks', heading: '任务中心 · 资深测试 AI Agent', authenticated: true },
-  { path: '/reports', heading: '报告与缺陷工作台', authenticated: true },
-  { path: '/defect', heading: '缺陷管理', authenticated: true },
-  { path: '/schedule', heading: '定时任务', authenticated: true },
-  { path: '/release-bundles', destination: '/reports', heading: '报告与缺陷工作台', authenticated: true },
-] as const
+  { path: '/login', destination: '/login', heading: /^AIQE 测试平台$/ },
+  { path: '/apitest', ...automation }, { path: '/uitest', ...automation },
+  { path: '/tasks', destination: '/v3/workspace', heading: /^今天要测试什么/ },
+  { path: '/reports', ...ledger }, { path: '/defect', ...ledger },
+  { path: '/schedule', ...automation }, { path: '/release-bundles', ...ledger },
+  { path: '/knowledge', destination: '/v3/knowledge', heading: /^项目知识库/ },
+  { path: '/project-setup', destination: '/v3/version', heading: /^版本验收工作台/ },
+]
 
-const EMPTY_PAGE = { total: 0, page: 1, page_size: 20, items: [] }
-const NEWS_SUITE = {
-  suite_id: 'cross-end-sync', name: '资讯投放', environment: 'test', category: 'cross_end',
-  risk_level: 'L0', tags: ['news'], step_count: 1, description: '按球类与上线网站检查',
+const auth = {
+  user: { id: 61, username: 'a11y-admin', nickname: 'A11y Admin', email: '' },
+  projects: [{ id: 61, code: 'batch61', name: 'Batch 61 A11y 项目' }],
+  permissions: ['*'], currentProjectId: 61, mustChangePassword: false, projectThemeMap: {},
 }
-const PACK = {
-  slug: 'demo-webapp', display_name: 'Camel 体育', platforms: ['web'], environments: { test: {} },
-  suites: [NEWS_SUITE], suite_count: 1, news_sites: [
-    { site: 'g3_tv', label: '主站', node: 'camel', sports: ['football', 'basketball'], locale: 'en' },
-    { site: 'bball1', label: 'bball.example.com', node: 'bball1', sports: ['basketball'], locale: 'en' },
+const pack = {
+  slug: 'demo-webapp', display_name: '多端资讯', platforms: ['web', 'h5'],
+  environments: { test: { name: 'test' } }, suites: [], sources: { business_rules: [], knowledge_docs: [] },
+}
+const rule = {
+  title: '资讯跨端同步', rule_key: 'news', identity: 'news_id', subject_label: '资讯',
+  aliases: ['资讯跨端同步'], applies: { site: '已勾选' },
+  sources: [
+    { name: 'main', path: '/articles/{news_id}', channel: 'api' },
+    { name: 'desktop', path: '/news', channel: 'web', joins: { news_id: 'main.news_id' } },
+    { name: 'mobile', path: '/news', channel: 'h5', joins: { news_id: 'main.news_id' } },
   ],
+  checks: ['desktop', 'mobile'].map(source => ({
+    id: 'hidden_' + source, label: (source === 'desktop' ? 'PC' : 'H5') + ' 首屏', kind: 'eq',
+    source, field: 'visible', expected: false,
+  })),
 }
-const RUN = {
-  id: 'test-news-run', project_id: 61, pack_slug: PACK.slug, suite_id: NEWS_SUITE.suite_id, suite_name: NEWS_SUITE.name,
-  environment: 'test', mode: 'suite', risk_level: 'L0', approval_status: 'AUTO_APPROVED', status: 'COMPLETED',
-  outcome: 'FAIL', total_cases: 1, passed_cases: 0, failed_cases: 1, blocked_cases: 0, artifacts: [],
-  summary: { goal_suites: [NEWS_SUITE.suite_id], evidence_mode: 'replay' },
-  cases: [{
-    case_id: 'NEWS', kind: 'cross_end_check', platform: 'cross_end', outcome: 'FAIL', title: '资讯可见性',
-    reasons: ['首屏混显'], artifact_ids: [], duration_ms: 1,
-    detail: { target: { news_id: 'story', nodes: ['bball1', 'camel'], sport: 'basketball', clients: ['pc', 'h5'] } },
-    assertions: [{
-      kind: 'business_observation', path: 'PC', expected: '应隐藏', actual: '误展示', status: 'FAIL',
-      scope: { site: 'g3_tv', node: 'camel', sport: 'football', phase: 'initial', sport_match: false, node_selected: true },
-      ref: 'fixture-observation',
-    }],
-  }],
+const version = { id: 'v1', version_code: '1.0', title: '资讯', status: 'TESTING', pack_slug: pack.slug, fed_back_count: 0 }
+const defect = {
+  fingerprint: 'test-news-run', title: '球类不符 · 上线网站已勾选 · PC 首屏误展示', severity: 'P1', status: 'OPEN',
+  first_version_id: 'v1', last_version_id: 'v1', business_retest: { run_id: 'run-news', check_id: 'hidden_desktop' },
 }
 
-function ok(route: Route, data: unknown) {
-  return route.fulfill({
-    status: 200,
-    contentType: 'application/json',
-    body: JSON.stringify({ code: 0, msg: 'ok', data }),
-  })
-}
-
-function responseFor(path: string) {
-  if (path === '/qa-agent/packs') return [PACK]
-  if (path.endsWith('/knowledge-overview')) return { knowledge_files: [], api_catalog_total: 1, business_rule_count: 1 }
-  if (path === '/qa-agent/runs') return [RUN]
-  if (path === '/qa-agent/runs/' + RUN.id) return RUN
-  if (path === '/qa-agent/packs/' + PACK.slug) return {
-    ...PACK, suite_details: { [NEWS_SUITE.suite_id]: { ...NEWS_SUITE, steps: [], yaml: '' } },
-    sources: { business_rules: [], knowledge_docs: [] },
-  }
-  if (path === '/qa-agent/sources') return { endpoints: [], requirements: [], lanhu_jobs: [] }
-  if (path === '/system/menus') return []
-  if (path === '/apitest/services') return []
-  if (path === '/apitest/endpoints') return EMPTY_PAGE
-  if (path === '/ui-tests') return EMPTY_PAGE
-  if (path === '/ui-tests/scripts') return { available_specs: [] }
-  if (path === '/environments') return []
-  // 平台简化批次：/reports* 与 /notify/channels 随报告中心/通知配置删除，mock 分支一并移除
-  if (path === '/schedules') return EMPTY_PAGE
-  if (path === '/test-plans') return EMPTY_PAGE
-  if (path === '/defects') return EMPTY_PAGE
-  if (path === '/release-bundles') return { ...EMPTY_PAGE, page_size: 200 }
-  return []
-}
-
-async function installFixture(page: Page, authenticated: boolean) {
+async function installFixture(page: Page, login: boolean) {
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  if (authenticated) {
-    await page.addInitScript(() => {
-      localStorage.setItem('cameltv-auth', JSON.stringify({
-        state: {
-          user: { id: 61, username: 'a11y-admin', nickname: 'A11y Admin', email: '' },
-          projects: [{ id: 61, code: 'batch61', name: 'Batch 61 A11y 项目' }],
-          permissions: ['*'],
-          currentProjectId: 61,
-          mustChangePassword: false,
-          projectThemeMap: {},
-        },
-        version: 0,
-      }))
-    })
-  }
-  await page.route('**/api/v1/**', async (route) => {
-    const request = route.request()
-    const path = new URL(request.url()).pathname.replace(/^\/api\/v1/, '')
-    if (request.method() !== 'GET') return ok(route, null)
-    return ok(route, responseFor(path))
+  if (!login) await page.addInitScript(state => {
+    localStorage.setItem('aiqe-auth', JSON.stringify({ state, version: 0 }))
+  }, auth)
+  await page.route('**/api/v1/**', route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname.replace(/^\/api\/v1/, '')
+    const replies: Record<string, unknown> = {
+      '/auth/me': { ...auth, current_project_id: 61 },
+      '/qa-agent/packs': [pack], ['/qa-agent/packs/' + pack.slug]: pack, '/environments': [],
+      '/qa-agent/versions': { total: 2, items: [version, { ...version, id: 'v0', version_code: '0.9' }] },
+      '/qa-agent/defect-ledger': { total: 1, items: [defect] },
+      '/qa-agent/devices': { devices: [] }, '/qa-agent/v2/runs': { items: [] },
+      '/qa-agent/business/workspace': {
+        revisions: [{ id: 'rule1', status: 'approved', definition: rule, provenance: { origin: 'manual' },
+          title: rule.title, rule_key: rule.rule_key, edge_ids: [1, 2] }],
+        impacts: {}, signals: [], endpoints: [], documents: [], roles: [],
+      },
+      '/qa-agent/business/preview': { business_binding: {
+        ...rule, subject: 'S-1', revision: 'rule1', edge_ids: [1, 2], digest: 'abcdef', matched_aliases: rule.aliases,
+      } },
+    }
+    const data = path.endsWith('/eval-revisions/latest') ? null
+      : path.endsWith('/readiness') ? {
+        version_id: 'v1', pack_slug: pack.slug, version_code: '1.0', version_status: 'TESTING',
+        can_go: false, can_conditional_go: false, recommended_verdict: 'NO_GO',
+        blocking_gates: [{ code: 'OPEN_DEFECT', message: '存在待复核的业务反例' }],
+      } : replies[path] ?? []
+    return route.fulfill({ json: { code: 0, msg: 'ok', data } })
   })
+}
+
+async function audit(page: Page) {
+  const widths = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('main')]
+    .map(el => ({ area: el.tagName, overflow: el.scrollWidth - el.clientWidth })).filter(w => w.overflow > 1))
+  expect(widths, 'document and workspace fit in the viewport').toEqual([])
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()
+  expect(axe.violations.map(({ id, nodes }) => ({ id, targets: nodes.map(node => node.target) }))).toEqual([])
 }
 
 test.describe('Batch 61 keyboard, responsive and axe baseline', () => {
   for (const surface of SURFACES) {
     for (const viewport of VIEWPORTS) {
-      test(`${surface.path} ${viewport.name}`, async ({ page }) => {
-        await installFixture(page, surface.authenticated)
+      test(surface.path + ' ' + viewport.name, async ({ page }) => {
+        const errors: string[] = []
+        page.on('pageerror', error => errors.push(error.message))
+        await installFixture(page, surface.path === '/login')
         await page.setViewportSize(viewport)
         await page.goto(surface.path)
-        if ('destination' in surface) await expect(page).toHaveURL(new RegExp(surface.destination + '$'))
+        await expect(page).toHaveURL(new RegExp(surface.destination + '$'))
         await expect(page.getByRole('heading', { level: 1, name: surface.heading })).toBeVisible()
-        if (surface.path === '/tasks') {
-          const area = page.getByRole('region', { name: '多端核验' })
-          await area.getByRole('button', { name: '资讯跨端同步' }).click()
-          await area.getByLabel('资讯 ID').fill('story')
-          await area.getByLabel(/bball.example.com · node bball1/).check()
-          await expect(area.getByLabel(/主站 · node camel/)).toBeChecked()
-          await expect(area.getByLabel('前端球类栏目')).toHaveValue('')
-        }
-        if (surface.path === '/reports' || surface.path === '/tasks') {
-          const result = page.getByRole('region', { name: '核验结果' })
-          for (const condition of ['球类不符', '上线网站已勾选', 'PC 首屏', '误展示']) {
-            await expect(result.getByText(condition, { exact: true })).toBeVisible()
-          }
-        }
-
-        const overflow = await page.evaluate(
-          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        )
-        expect(overflow, 'global viewport overflow').toBeLessThanOrEqual(1)
-
         await page.keyboard.press('Tab')
-        const focused = page.locator(':focus')
-        await expect(focused).toHaveCount(1)
-        await expect(focused).toHaveAccessibleName(/\S/)
-
-        const axe = await new AxeBuilder({ page })
-          .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
-          .analyze()
-        expect(axe.violations.map(({ id, nodes }) => ({
-          id,
-          targets: nodes.map((node) => node.target),
-        }))).toEqual([])
+        await expect(page.locator(':focus')).toHaveAccessibleName(/\S/)
+        if (surface.path === '/tasks') {
+          const prompt = page.getByLabel('输入自然语言测试目标')
+          await prompt.fill('核对 S-1 资讯跨端同步')
+          await expect(page.getByRole('button', { name: 'PC', exact: true })).toHaveAttribute('aria-pressed', 'true')
+          const mobile = page.getByRole('button', { name: 'H5', exact: true })
+          await mobile.click()
+          await expect(mobile).toHaveAttribute('aria-pressed', 'true')
+          await page.getByText('预览业务检查', { exact: true }).click()
+          await page.getByText('查看 3 个来源和 2 条断言').click()
+          for (const label of ['PC 首屏', 'H5 首屏']) await expect(page.getByText(label, { exact: true })).toBeVisible()
+          await expect(page.getByText('关系编号 1、2', { exact: false })).toBeVisible()
+          if (viewport.width < 960) {
+            const open = page.getByRole('button', { name: '展开侧栏' })
+            await open.focus()
+            await page.keyboard.press('Enter')
+            const dialog = page.getByRole('dialog', { name: '项目与导航' })
+            await expect(dialog).toBeVisible()
+            await audit(page)
+            const versions = dialog.getByLabel('切换测试版本')
+            await versions.selectOption('v0')
+            await expect(versions).toHaveValue('v0')
+            await page.keyboard.press('Escape')
+            await expect(dialog).toBeHidden()
+            await expect(open).toBeFocused()
+            await expect(page.getByText('查看 3 个来源和 2 条断言')).toHaveCount(0)
+          }
+        } else if (surface.destination === ledger.destination) {
+          await expect(page.getByText(defect.title)).toBeVisible()
+          await expect(page.getByRole('link', { name: 'run-news' })).toBeVisible()
+          await expect(page.getByRole('button', { name: '按当前规则复测原对象' })).toBeVisible()
+        } else if (surface.path === '/project-setup') {
+          await expect(page.getByText(/存在待复核的业务反例/).first()).toBeVisible()
+        } else if (surface.path === '/knowledge') {
+          await expect(page.getByRole('heading', { name: '业务关系与持续学习' })).toBeVisible()
+          await page.getByText('复核 3 个数据来源和 2 条断言').click()
+          await expect(page.getByText('H5 首屏', { exact: true })).toBeVisible()
+        }
+        await audit(page)
+        expect(errors).toEqual([])
       })
     }
   }

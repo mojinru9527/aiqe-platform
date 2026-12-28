@@ -19,7 +19,9 @@ function statusDotColor(run: Pick<UnifiedRunSummary, 'status' | 'release_verdict
   return 'var(--lg-muted)'
 }
 
-export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSummary[]; packsLoading?: boolean }) {
+export function AgentSidebar({ packs, packsLoading = false, dismiss }: {
+  packs: QaPackSummary[]; packsLoading?: boolean; dismiss?: () => void
+}) {
   const navigate = useNavigate()
   const location = useLocation()
   const {
@@ -74,8 +76,9 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
     navigate('/v3/workspace')
   }
 
-  if (sidebarCollapsed) {
-    return (
+  if (sidebarCollapsed && !dismiss) {
+    return (<>
+      <div hidden><VersionScope /></div>
       <button
         type="button"
         onClick={toggleSidebar}
@@ -86,13 +89,13 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
       >
         <PanelLeft className="size-4" aria-hidden="true" />
       </button>
-    )
+    </>)
   }
 
   return (
     <aside
       aria-label="主侧边栏"
-      className="flex h-full w-[240px] shrink-0 flex-col border-r"
+      className={`flex h-full min-h-[31rem] shrink-0 flex-col border-r ${dismiss ? 'w-full' : 'w-[240px]'}`}
       style={{
         background: 'var(--lg-surface)',
         borderColor: 'var(--lg-border-outer)',
@@ -129,7 +132,7 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
           <button type="button" onClick={() => (onboardingOpen ? setOnboardingOpen(false) : openOnboarding('new'))} title="导入新项目" aria-label="导入新项目" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
             <Plus className="size-4" aria-hidden="true" />
           </button>
-          <button type="button" onClick={toggleSidebar} title="收起侧栏" aria-label="收起侧栏" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
+          <button type="button" onClick={dismiss ?? toggleSidebar} title="收起侧栏" aria-label="收起侧栏" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
             <PanelLeft className="size-4" aria-hidden="true" />
           </button>
         </div>

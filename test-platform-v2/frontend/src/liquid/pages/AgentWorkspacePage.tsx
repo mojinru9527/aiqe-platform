@@ -189,6 +189,7 @@ export default function AgentWorkspacePage() {
   if (!activeRunId) {
     return (
       <EmptyMissionPrompt
+        key={[project, activePackSlug].join('/')}
         submitting={submitting}
         onSubmit={(payload) => handleStartRun(payload)}
       />

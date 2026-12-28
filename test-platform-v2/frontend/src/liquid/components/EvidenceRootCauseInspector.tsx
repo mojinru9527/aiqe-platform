@@ -63,7 +63,7 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
 
   const sessionVerdict = String(releaseDecision?.release_verdict || '')
   const sessionGates = Array.isArray(releaseDecision?.blocking_gates) ? (releaseDecision.blocking_gates as string[]) : []
-  const readinessGates = readiness ? readiness.blocking_gates.map((g) => `[${g.code}] ${g.message}`) : []
+  const readinessGates = (readiness?.blocking_gates ?? []).map((g) => `[${g.code}] ${g.message}`)
   const blockingGates = Array.from(new Set([...readinessGates, ...sessionGates]))
   const verdict =
     sessionVerdict === 'NO_GO' || readiness?.recommended_verdict === 'NO_GO'

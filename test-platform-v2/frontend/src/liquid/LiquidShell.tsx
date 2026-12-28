@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { PanelLeft } from 'lucide-react'
 import { Outlet, useLocation } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { fetchQaPacks } from '@/api/qaAgent'
@@ -8,7 +9,17 @@ import { OnboardingWizard } from './components/OnboardingWizard'
 import { ProjectSettingsDrawer } from './components/ProjectSettingsDrawer'
 import { useLiquidStore } from './store'
 
+const compact = '(max-width: 959px)'
+function watchScreen(update: () => void) {
+  const screen = window.matchMedia?.(compact)
+  screen?.addEventListener?.('change', update)
+  return () => screen?.removeEventListener?.('change', update)
+}
+const smallScreen = () => !!window.matchMedia?.(compact).matches
+
 export default function LiquidShell() {
+  const narrow = useSyncExternalStore(watchScreen, smallScreen)
+  const menu = useRef<HTMLDialogElement>(null)
   const location = useLocation()
   const queryClient = useQueryClient()
   const {
@@ -21,6 +32,7 @@ export default function LiquidShell() {
     setActiveVersionId,
     onboardingOpen,
     onboardingMode,
+    settingsOpen,
     setOnboardingOpen,
   } = useLiquidStore()
 
@@ -67,15 +79,37 @@ export default function LiquidShell() {
     }
   }, [activePack, activeEnvName, setActiveEnvName])
 
+  useEffect(() => {
+    if (menu.current?.open) menu.current.close()
+  }, [location.key, onboardingOpen, settingsOpen])
+
   const isAgentWorkspace = !onboardingOpen && location.pathname.startsWith('/v3/workspace')
 
   return (
     <div
       id="liquid-app"
-      className={`${theme === 'midnight' ? 'glass-dark' : 'glass-light'} flex h-screen w-screen overflow-hidden`}
+      className={`${theme === 'midnight' ? 'glass-dark' : 'glass-light'} flex h-dvh w-full overflow-hidden ${narrow ? 'flex-col' : ''}`}
     >
-      <AgentSidebar packs={packs} packsLoading={isLoading} />
-      <main className="min-w-0 flex-1 overflow-hidden">
+      {narrow ? <>
+        <header className="glass-sub flex min-h-12 shrink-0 items-center gap-3 px-3 text-sm font-semibold">
+          <button type="button" className="flex size-9 shrink-0 items-center justify-center rounded-lg"
+            aria-haspopup="dialog" aria-label="展开侧栏" onClick={() => menu.current?.showModal()}>
+            <PanelLeft className="size-5" aria-hidden="true" />
+          </button>
+          <span className="truncate">{activePack?.display_name || 'AIQE'}</span>
+          <span className="lg-muted ml-auto text-xs">{activeEnvName}</span>
+        </header>
+        <dialog className="m-0 h-dvh max-h-dvh w-80 max-w-[90vw] border-0 bg-transparent p-0 backdrop:bg-black/40"
+          style={{ color: 'var(--lg-text)', background: 'var(--lg-surface-strong)' }}
+          aria-label="项目与导航" ref={menu} onClick={e => {
+            if (e.target === e.currentTarget && e.clientX > e.currentTarget.getBoundingClientRect().right) {
+              e.currentTarget.close()
+            }
+          }}>
+          <AgentSidebar packs={packs} packsLoading={isLoading} dismiss={() => menu.current?.close()} />
+        </dialog>
+      </> : <AgentSidebar packs={packs} packsLoading={isLoading} />}
+      <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
         {onboardingOpen ? (
           <div className="h-full overflow-y-auto px-5 py-5">
             <div className="mx-auto max-w-4xl">

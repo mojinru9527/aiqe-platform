@@ -138,6 +138,7 @@ export default function VersionWorkspacePage() {
 
   return (
     <div className="space-y-4">
+      <h1 className="sr-only">版本验收工作台</h1>
       <VersionHeaderBar
         versions={versions}
         activeVersion={activeVersion}

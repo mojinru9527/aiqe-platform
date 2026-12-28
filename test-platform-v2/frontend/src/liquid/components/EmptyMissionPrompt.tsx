@@ -182,6 +182,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
                   <button
                     key={t.id}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => toggleTarget(t.id)}
                     className="rounded-full px-2.5 py-1 text-xs transition-colors"
                     style={{
