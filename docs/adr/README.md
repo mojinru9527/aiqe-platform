@@ -41,6 +41,7 @@ related: ["template.md", "0001-use-python-fastapi-monostack.md", "../document-st
 | [0031](0031-ai-rag-python-dependency-layers.md) | AI/RAG Python 依赖分层 | ❌ 已被平台简化批次取代（2026-10-07） | 2026-09 |
 | [0032](0032-aiqe-v16-product-tc-baseline-mapping.md) | AIQE V1.6 产品 TC 基线与编号映射（V1.6.2 整改） | 🟡 提议中（批准人待定） | 2026-11 |
 | [0033](0033-qa-agent-client-evidence.md) | 按业务对象和必需端核验体育项目任务 | 🟡 提议中 | 2026-12 |
+| [0034](0034-reviewed-business-evidence.md) | 用经评审的业务关系驱动自然语言验收 | 🟡 提议中 | 2026-12 |
 
 > **平台简化批次（2026-10-07）取代的 ADR**：除上表标注的 0018 / 0021 / 0031 外，未列入本索引的
 > [0009](0009-knowledge-center-agent-continuous-learning.md)（知识中心与 Agent 持续学习）与
