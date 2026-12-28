@@ -31,6 +31,7 @@ Business-specific domains, API catalogs, credentials, and test suites are **stri
 | [scripts/ci/](scripts/ci/) | CI & Privacy Gates | Python / PowerShell | Privacy compliance guard, credential scanner, Alembic checks, API contract checks |
 | [deploy/](deploy/CLAUDE.md) | Deployment & Release Control | Docker + Jenkins + GitHub Actions | Reproducible deployment templates and release state machine |
 | [docs/](docs/) | Technical Documentation | Markdown | Architecture decisions (ADR), engineering standards, testing strategy |
+| [Business knowledge guide](docs/aiqe/business-knowledge.md) | Natural-language testing | Reviewed assertions | Connect an API, verify business relationships, review corrections and replay evidence |
 
 ## Quick Start
 

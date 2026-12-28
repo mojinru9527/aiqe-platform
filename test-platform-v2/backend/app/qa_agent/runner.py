@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -86,12 +87,15 @@ class ArtifactRecorder:
         self.secrets = secrets if secrets is not None else []
         self.records: list[dict[str, Any]] = []
 
-    def save_json(self, step_id: str, name: str, kind: str, payload: Any) -> dict[str, Any]:
-        cleaned = redact(
+    def redact_json(self, payload: Any) -> Any:
+        return redact(
             payload,
             known_secrets=self.secrets,
             extra_sensitive_fields=("accessToken", "password", "token", "cookie", "Authorization", "userSig"),
         )
+
+    def save_json(self, step_id: str, name: str, kind: str, payload: Any) -> dict[str, Any]:
+        cleaned = self.redact_json(payload)
         raw = json.dumps(cleaned, ensure_ascii=False, indent=2, default=str).encode("utf-8")
         return self._write_bytes(step_id, name, kind, "application/json", raw)
 
@@ -100,11 +104,18 @@ class ArtifactRecorder:
 
     def _write_bytes(self, step_id: str, name: str, kind: str, mime_type: str, raw: bytes) -> dict[str, Any]:
         safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{step_id}_{name}")[:140]
+        artifact_id = f"art-{uuid.uuid4().hex}"
         target = self.root / safe_name
-        target.write_bytes(raw)
+        try:
+            stream = target.open("xb")
+        except FileExistsError:
+            target = self.root / f"{artifact_id}-{safe_name}"
+            stream = target.open("xb")
+        with stream:
+            stream.write(raw)
         sha = hashlib.sha256(raw).hexdigest()
         record = {
-            "id": f"art-{len(self.records) + 1:03d}",
+            "id": artifact_id,
             "step_id": step_id,
             "name": safe_name,
             "kind": kind,
@@ -717,6 +728,7 @@ class DeclarativeScenarioRunner:
         run_id: str,
         project_id: int = 0,
         lease_guard: Callable[[str], bool] | None = None,
+        business_db: Any = None,
         approved_hash: str = "",
         environment: str | None = None,
         extra_vars: dict[str, Any] | None = None,
@@ -733,6 +745,12 @@ class DeclarativeScenarioRunner:
             return RunExecutionResult(
                 "BLOCKED", 0, 0, 0, 0, summary={"blocked_reasons": [policy.reason], "teardown_verified": False},
             )
+        if suite.business_plan:
+            from app.qa_agent.business.regression import run_suite
+
+            return run_suite(business_db, project_id, pack, suite, env_name, run_id, cancelled=is_cancelled,
+                             factory=self._http_client_factory if self.has_test_transport else None,
+                             artifacts_root=self._artifacts_root)
         env_profile = pack.environments.get(env_name)
         env_vars = env_profile.model_dump() if env_profile else {}
         runtime_vars: dict[str, Any] = {**suite.variables, **(extra_vars or {})}
@@ -745,7 +763,10 @@ class DeclarativeScenarioRunner:
                     allowed_origins.add(normalize_origin(u))
 
         cases: list[dict[str, Any]] = []
+        from app.qa_agent.engine.dataset_replay import dataset_keys
+
         observed: dict[str, str] = {}
+        datasets = dataset_keys(suite.steps)
         producers: dict[str, str] = {}
         completed: set[str] = set()
         auth_sessions: dict[str, dict[str, Any]] = {}
@@ -795,6 +816,7 @@ class DeclarativeScenarioRunner:
                     project_id=project_id,
                     lease_guard=lease_guard,
                     observed=observed,
+                    datasets=datasets,
                     recovery=recoveries.get(step.id),
                     release_after_read=bool(step.auth_profile) and all(
                         later.auth_profile != step.auth_profile
@@ -888,6 +910,9 @@ class DeclarativeScenarioRunner:
             overall = "BLOCKED"
         elif failed > 0:
             overall = "FAIL"
+        elif any(c.get("error_code") == "ENTITY_JOIN_BLOCKED" for c in cases):
+            # Fetches are prerequisites. A failed prerequisite cannot substitute for the join.
+            overall = "BLOCKED"
         elif not teardown_verified or cleanup_failed:
             overall = "BLOCKED"
         elif blocked > 0:
@@ -972,6 +997,9 @@ class DeclarativeScenarioRunner:
             raise PermissionError("未配置该认证角色")
         if env_vars.get("is_production") or env_vars.get("name") not in profile.environments:
             raise PermissionError("当前环境不能使用该认证模板")
+        if profile.kind == "bearer":
+            # Dedicated credentials are sent only by the origin-pinned read adapter.
+            raise PermissionError("该只读令牌仅允许访问已绑定的业务检查接口")
         if profile.secret_ref:
             secret_val = interpolate(profile.secret_ref, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
             from app.core.target_env import is_primary_pack
@@ -1170,6 +1198,7 @@ class DeclarativeScenarioRunner:
         allowed_origins: set[str],
         auth_sessions: dict[str, dict[str, Any]],
         is_prod: bool,
+        datasets: dict | None = None,
         release_after_read: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
@@ -1220,7 +1249,7 @@ class DeclarativeScenarioRunner:
                         recovery.prepare(snapshot, runtime_vars)
                 if step.auth_profile and lease_guard and not lease_guard(step.auth_profile):
                     raise ValueError("请求前租约失效")
-                out = self._run_http(pack, step, env_vars, runtime_vars, secrets, auth_headers, recorder, allowed_origins)
+                out = self._run_http(pack, step, env_vars, runtime_vars, secrets, auth_headers, recorder, allowed_origins, datasets)
                 if recovery and step.restore:
                     restored = recovery.snapshot(pack, env_vars, auth_headers, self._http_client_factory)
                     recovery.verified = restored == recovery.initial and out["outcome"] == "PASS"
@@ -1265,7 +1294,12 @@ class DeclarativeScenarioRunner:
             artifact = recorder.save_json(step.id, "verification.json", "business_observations", out)
             out["artifact_ids"] = [artifact["id"]]
         elif step.kind == "cross_end_check":
-            out = self._run_cross_end_check(step, runtime_vars, recorder, observed)
+            from app.qa_agent.engine.dataset_replay import ENTITY_PAIR, replay_pair
+
+            if step.patrol_config and step.patrol_config.entity_type == ENTITY_PAIR:
+                out = replay_pair(step, datasets or {}, recorder)
+            else:
+                out = self._run_cross_end_check(step, runtime_vars, recorder, observed)
         else:
             out = {"outcome": "BLOCKED", "error_code": "UNSUPPORTED_KIND", "reasons": [f"Unknown kind {step.kind}"], "assertions": [], "artifact_ids": []}
 
@@ -1356,7 +1390,10 @@ class DeclarativeScenarioRunner:
         auth_headers: dict[str, str],
         recorder: ArtifactRecorder,
         allowed_origins: set[str],
+        datasets: dict | None = None,
     ) -> dict[str, Any]:
+        from app.qa_agent.engine.evidence_policy import response_rejected
+
         url = interpolate(step.url, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
         params = interpolate(step.params, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
         body = interpolate(step.json_body, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets) if step.json_body is not None else None
@@ -1420,6 +1457,10 @@ class DeclarativeScenarioRunner:
             return {"outcome": "BLOCKED", "error_code": "MISSING_ASSERTIONS",
                     "reasons": ["未配置可验证断言"], "assertions": [], "artifact_ids": art_ids}
         failed_asserts = [a for a in assertions if a["status"] != "PASS"]
+        if (datasets is not None and step.id in datasets and resp.is_success and not failed_asserts
+                and body_json is not None and not response_rejected(body_json)):
+            key = stable_digest([step.auth_profile, step.method, url, params, body])
+            datasets[step.id] = (key, redact(body_json, known_secrets=secrets))
         return {
             "rejected": resp.status_code in (400, 422) or (isinstance(body_json, dict) and
                          (body_json.get("status") in (400, 422) or body_json.get("code") in (400, 422))),

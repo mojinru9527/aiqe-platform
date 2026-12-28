@@ -1,10 +1,13 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth'
 import { fetchQaPackDetail } from '@/api/qaAgent'
-import { listHealProposals, listKnowledgeFeedback, reviewHealProposal } from '../api'
-import { previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
+import { listHealProposals, reviewHealProposal } from '../api'
+import { effectiveKnowledge, previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
+import { BusinessKnowledge } from '../components/BusinessKnowledge'
 import { KnowledgeDocPreviewModal } from '../components/KnowledgeDocPreviewModal'
 import { KnowledgePreviewSearch } from '../components/KnowledgePreviewSearch'
 import { KnowledgeRulesPanel, type KnowledgeRuleItem } from '../components/KnowledgeRulesPanel'
@@ -13,13 +16,20 @@ import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
 export default function KnowledgePage() {
+  const project = useAuthStore(s => s.currentProjectId)
+  const { activePackSlug, activeEnvName, activeVersionId } = useLiquidStore()
+  return <ScopedKnowledge key={[project, activePackSlug, activeEnvName, activeVersionId].join('/')} project={project} />
+}
+
+function ScopedKnowledge({ project }: { project: number | null }) {
+  const { execute, onboard } = useProjectActions()
   const queryClient = useQueryClient()
-  const { activePackSlug, openOnboarding } = useLiquidStore()
+  const { activePackSlug, activeEnvName, activeVersionId, openOnboarding } = useLiquidStore()
   const [previewDoc, setPreviewDoc] = useState<KnowledgeDocPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
 
   const { data: packDetail, isLoading: packLoading } = useQuery({
-    queryKey: ['liquid-pack-detail', activePackSlug],
+    queryKey: ['liquid-pack-detail', activePackSlug, project],
     queryFn: ({ signal }) => fetchQaPackDetail(activePackSlug, signal),
     enabled: Boolean(activePackSlug),
     staleTime: 30_000,
@@ -27,7 +37,7 @@ export default function KnowledgePage() {
   })
 
   const { data: healData, isLoading: healLoading } = useQuery({
-    queryKey: ['liquid-heal-proposals', activePackSlug],
+    queryKey: ['liquid-heal-proposals', activePackSlug, project],
     queryFn: () => listHealProposals(activePackSlug),
     enabled: Boolean(activePackSlug),
     staleTime: 30_000,
@@ -35,8 +45,10 @@ export default function KnowledgePage() {
   })
 
   const { data: feedbackData, isLoading: feedbackLoading } = useQuery({
-    queryKey: ['liquid-knowledge-feedback', activePackSlug],
-    queryFn: () => listKnowledgeFeedback({ pack_slug: activePackSlug }),
+    queryKey: ['liquid-knowledge-feedback', activePackSlug, activeEnvName, activeVersionId, project],
+    queryFn: () => effectiveKnowledge({
+      pack_slug: activePackSlug, environment: activeEnvName || 'test', version_id: activeVersionId || undefined,
+    }),
     enabled: Boolean(activePackSlug),
     staleTime: 30_000,
     retry: false,
@@ -46,7 +58,7 @@ export default function KnowledgePage() {
     mutationFn: ({ id, decision }: { id: string; decision: 'APPROVED' | 'REJECTED' }) =>
       reviewHealProposal(id, decision, decision === 'APPROVED' ? '已人工确认选择器有效' : '已驳回'),
     onSuccess: (updated) => {
-      void queryClient.invalidateQueries({ queryKey: ['liquid-heal-proposals', activePackSlug] })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-heal-proposals', activePackSlug, project] })
       toast.success(`自愈建议 ${updated.proposal_id} 已标记为 ${updated.status}`)
     },
     onError: (err: Error) => toast.error(err.message || '审批失败'),
@@ -65,27 +77,13 @@ export default function KnowledgePage() {
     }
   }
 
-  const packRules: KnowledgeRuleItem[] = (packDetail?.sources?.business_rules || []).map((r) => ({
-    id: r.id,
-    title: r.title,
-    detail: r.detail,
-    sourceLabel: '初始导入',
-    tone: 'neutral',
+  const rules: KnowledgeRuleItem[] = (feedbackData?.items || []).map((item) => ({
+    id: item.id, title: item.title, detail: item.detail,
+    sourceLabel: item.source === 'manual_rule' ? '人工新增' : item.source === 'onboarding_review'
+      ? '认知校对' : item.source === 'pack_baseline' ? '初始导入' : '评测反哺',
+    tone: item.source === 'manual_rule' ? 'accent' : 'neutral',
+    deletable: item.source !== 'approved_heal',
   }))
-  const persistedRules: KnowledgeRuleItem[] = (feedbackData?.items || []).map((fb) => {
-    const src = String(fb.payload?.source || '')
-    const isOnboarding = src === 'onboarding_review'
-    const isManual = src === 'manual_rule'
-    return {
-      id: `fb-${fb.id}`,
-      title: fb.title,
-      detail: String(fb.payload?.detail || `由 ${fb.applied_by} 反哺入库 (${fb.item_type})`),
-      sourceLabel: isManual ? '人工新增' : isOnboarding ? '认知校对' : '评测反哺',
-      tone: isManual ? 'accent' : isOnboarding ? 'accent' : 'success',
-      deletable: true,
-    }
-  })
-  const rules = [...persistedRules, ...packRules]
   const docs = packDetail?.sources?.knowledge_docs || []
   const openapis = [...(packDetail?.sources?.openapi_files || []), ...(packDetail?.sources?.swagger_urls || [])]
   const proposals = healData?.items || []
@@ -115,27 +113,32 @@ export default function KnowledgePage() {
             <Brain className="size-5" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
             <h1 className="text-lg font-bold">项目知识库（业务规则 · 勘探索引 · 元素自愈审批）</h1>
           </div>
-          <p className="lg-muted">区分初始导入与评测反哺溯源；支持语义试搜预览 Agent 召回与新增自定义规则。</p>
+          <p className="lg-muted">导入需求和接口，复核业务关系，查看测试观察与变更历史。</p>
         </div>
         <div className="flex items-center gap-2">
           <GlassButton size="sm" disabled={approvedCount === 0} title={approvedCount === 0 ? '暂无已批准的自愈补丁可导出' : '导出已批准的 ui_map.yaml 补丁'} onClick={handleExportYaml}>
             <Download className="size-3.5" aria-hidden="true" />
             <span>导出已批 ui_map.yaml 补丁 ({approvedCount})</span>
           </GlassButton>
-          <GlassButton variant="primary" size="sm" onClick={() => openOnboarding('supplement')}>
+          {onboard && <GlassButton variant="primary" size="sm" onClick={() => openOnboarding('supplement')}>
             自动勘探 / 补充导入资料
-          </GlassButton>
+          </GlassButton>}
         </div>
       </GlassPanel>
 
-      {activePackSlug && <KnowledgePreviewSearch packSlug={activePackSlug} />}
+      {activePackSlug && <BusinessKnowledge key={["business", activePackSlug, activeEnvName, activeVersionId].join('/')}
+        scope={{ pack_slug: activePackSlug, version_id: activeVersionId || undefined, environment: activeEnvName || 'test' }} />}
+      {activePackSlug && <KnowledgePreviewSearch key={[activePackSlug, activeEnvName, activeVersionId].join('/')} packSlug={activePackSlug} />}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <KnowledgeRulesPanel
           packSlug={activePackSlug}
           rules={rules}
           loading={packLoading || feedbackLoading}
-          onMutated={() => void queryClient.invalidateQueries({ queryKey: ['liquid-knowledge-feedback', activePackSlug] })}
+          onMutated={() => {
+            void queryClient.invalidateQueries({ queryKey: ['liquid-knowledge-feedback', activePackSlug] })
+            void queryClient.invalidateQueries({ queryKey: ['liquid-business', project] })
+          }}
         />
 
         <GlassPanel className="space-y-3 p-4">
@@ -162,7 +165,7 @@ export default function KnowledgePage() {
                 </div>
               ))}
               {docs.length === 0 && openapis.length === 0 && (
-                <div className="glass-sub rounded-2xl p-3 lg-muted">尚未绑定文档源，点击右上角补充导入或运行自动勘探。</div>
+                <div className="glass-sub rounded-2xl p-3 lg-muted">{onboard ? '尚未绑定文档源，点击右上角补充导入或运行自动勘探。' : '尚未绑定文档源，请联系项目负责人。'}</div>
               )}
             </div>
           )}
@@ -191,7 +194,7 @@ export default function KnowledgePage() {
                   <div className="break-all rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
                     {p.old_selector} → {p.new_selector}
                   </div>
-                  {p.status === 'PENDING_REVIEW' && (
+                  {execute && p.status === 'PENDING_REVIEW' && (
                     <div className="flex justify-end gap-1.5">
                       <GlassButton variant="success" size="sm" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({ id: p.proposal_id, decision: 'APPROVED' })}>
                         <Check className="size-3" aria-hidden="true" /><span>批准</span>

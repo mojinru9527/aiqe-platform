@@ -23,20 +23,17 @@ import json
 import logging
 import re
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.aiqe.services.evidence_redactor import redact
 from app.core.exceptions import APIException
-from app.models.lanhu_evidence import LanhuEvidenceJob, LanhuEvidencePage
-from app.models.requirement import RequirementDocument
+from app.qa_agent.engine.evidence_policy import api_target, response_rejected, transport_question
 from app.qa_agent.pack_loader import dump_suite_yaml, json_path_get, parse_suite_yaml, stable_digest
 from app.qa_agent.risk_policy import evaluate_autonomy, normalize_origin
 from app.qa_agent.runner import (
@@ -49,7 +46,7 @@ from app.qa_agent.runner import (
 from app.qa_agent.schema import ProjectPackConfig, StepSpec, SuiteSpec
 from app.qa_agent.verification.news import ADMIN_QUERY
 from app.qa_agent.verification.planning import business_plan
-from app.qa_agent.verification.retrieval import contains, relevant_excerpt, rule_hits
+from app.qa_agent.verification.retrieval import contains
 from app.services import ai_client
 
 MAX_REACT_TURNS = 10
@@ -111,29 +108,31 @@ _REACT_SYSTEM_PROMPT = """你是一名世界顶级的「资深测试工程师 AI
 
 
 def load_pack_api_catalog(pack: ProjectPackConfig) -> list[dict[str, Any]]:
+    from app.qa_agent.intake import merge_sources
+
+    persisted = pack.sources.api_catalog
     if not pack.pack_dir:
-        return []
-    cat_path = Path(pack.pack_dir) / "api_catalog.json"
-    if not cat_path.is_file():
-        return []
+        return persisted
     try:
-        data = json.loads(cat_path.read_text(encoding="utf-8"))
-        eps = data.get("endpoints") if isinstance(data, dict) else data
-        return eps if isinstance(eps, list) else []
-    except Exception:
-        return []
+        data = json.loads((Path(pack.pack_dir) / "api_catalog.json").read_text(encoding="utf-8"))
+        files = data.get("endpoints") if isinstance(data, dict) else data
+        if isinstance(files, list):
+            return merge_sources({"api_catalog": files}, {"api_catalog": persisted})["api_catalog"]
+    except FileNotFoundError:
+        return persisted
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Optional catalog unavailable (%s), using imported endpoints", type(exc).__name__)
+    return persisted
 
 
 def load_pack_knowledge_context(pack: ProjectPackConfig, *, max_chars: int = 14000) -> str:
     parts: list[str] = []
-    if pack.sources.business_rules:
-        rules_txt = "\n".join(f"- [{r.get('id', '')}] {r.get('title', '')}: {r.get('detail', '')}" for r in pack.sources.business_rules[:25])
-        parts.append(f"## 项目已确认业务规则（Oracle）\n{rules_txt}")
-
     if pack.pack_dir:
         kdir = Path(pack.pack_dir) / "knowledge"
         if kdir.is_dir():
             for md_file in sorted(kdir.glob("*.md")):
+                if md_file.name == "learned_memory.md":
+                    continue
                 try:
                     txt = md_file.read_text(encoding="utf-8", errors="ignore").strip()
                     if txt:
@@ -144,31 +143,18 @@ def load_pack_knowledge_context(pack: ProjectPackConfig, *, max_chars: int = 140
     return "\n\n".join(parts)[:max_chars]
 
 
-def append_learned_facts(pack: ProjectPackConfig, *, instruction: str, facts: list[str]) -> list[str]:
-    clean = [str(f).strip() for f in (facts or []) if str(f).strip() and len(str(f).strip()) >= 6][:5]
-    if not clean or not pack.pack_dir:
-        return []
-    kdir = Path(pack.pack_dir) / "knowledge"
-    kdir.mkdir(parents=True, exist_ok=True)
-    mem_file = kdir / "learned_memory.md"
-    existing = mem_file.read_text(encoding="utf-8", errors="ignore") if mem_file.is_file() else "# Agent 持续学习业务记忆\n\n"
-    added = [f for f in clean if f not in existing]
-    if added:
-        ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-        block = f"\n### [{ts}] 任务：{instruction[:80]}\n" + "\n".join(f"- {a}" for a in added) + "\n"
-        mem_file.write_text(existing.rstrip() + "\n" + block, encoding="utf-8")
-    return added
-
-
 def _search_catalog(catalog: list[dict[str, Any]], query: str, service: str = "", limit: int = 15) -> list[dict[str, Any]]:
     tokens = [t.lower() for t in re.split(r"[\s,，、/|]+", (query or "").strip()) if t]
+    for phrase in re.findall(r"[一-龥]{3,}", query or ""):
+        tokens.extend(phrase[i:i + 2] for i in range(len(phrase) - 1))
     svc_filter = (service or "").strip().lower()
     scored: list[tuple[int, dict[str, Any]]] = []
     for ep in catalog:
         if svc_filter and svc_filter not in str(ep.get("service", "")).lower():
             continue
         hay = " ".join(
-            [str(ep.get("path", "")), str(ep.get("summary", "")), " ".join(ep.get("tags") or []), str(ep.get("service", ""))]
+            [str(ep.get("path", "")), str(ep.get("summary", "")), " ".join(ep.get("tags") or []), str(ep.get("service", "")),
+             str(ep.get("operation_id", "")), str(ep.get("fields", ""))]
         ).lower()
         score = 1 if not tokens else sum(3 if tk in str(ep.get("path", "")).lower() else 1 for tk in tokens if tk in hay)
         if score > 0:
@@ -183,126 +169,42 @@ def _search_catalog(catalog: list[dict[str, Any]], query: str, service: str = ""
             "path": e.get("path"),
             "summary": e.get("summary"),
             "params": [p.get("name") for p in (e.get("params") or []) if isinstance(p, dict)][:8],
+            "operation_id": e.get("operation_id"),
+            "fields": (e.get("fields") or [])[:18],
             "readonly_hint": bool(e.get("readonly_hint")),
         }
         for _, e in scored[: max(1, min(limit, 25))]
     ]
 
 
-def _search_knowledge_and_reqs(db: Session, project_id: int, pack: ProjectPackConfig, query: str, top_k: int = 5) -> dict[str, Any]:
-    """Query platform RAG hybrid search + RequirementDocument + LanhuEvidenceJob + pack knowledge files."""
-    from app.services.knowledge import search_service
+def _search_knowledge_and_reqs(
+    db: Session, project_id: int, pack: ProjectPackConfig, query: str, top_k: int = 5, *,
+    version_id: str | None = None, environment: str = "test",
+) -> dict[str, Any]:
+    """The interactive tool consumes the same filtered hits as the mission planner."""
+    from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
     limit = min(3, max(1, top_k))
-    rules = rule_hits(pack, query, limit=limit)
-    unavailable: list[str] = []
-    tokens = sorted(set(search_service._tokenize(query)), key=lambda term: (-len(term), term))[:36]
-    rag_hits: list[dict[str, Any]] = []
-    try:
-        remaining = limit - len(rules)
-        hits = search_service.hybrid_search(db, project_id=project_id, query=query, top_k=remaining) if remaining else []
-        for h in hits[:remaining]:
-            if any(hit["source_id"] == h.source_id and hit["chunk_id"] == h.chunk_id for hit in rag_hits):
-                continue
-            rag_hits.append({
-                "title": h.title, "score": round(h.score, 4), "excerpt": h.snippet[:450],
-                "source_id": h.source_id, "chunk_id": h.chunk_id, "source": h.source_name,
-            })
-    except Exception:
-        unavailable.append("hybrid_search")
+    hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k,
+                                  version_id=version_id, environment=environment, tool_limit=limit)
 
-    req_hits: list[dict[str, Any]] = []
-    try:
-        reqs = list(
-            db.scalars(
-                select(RequirementDocument)
-                .where(RequirementDocument.project_id == int(project_id))
-                .order_by(RequirementDocument.id.desc())
-                .limit(10)
-            )
-        )
-        for r in reqs:
-            txt = str(getattr(r, "content", None) or getattr(r, "parsed_text", None) or getattr(r, "raw_text", None) or "")
-            title = str(getattr(r, "title", "") or getattr(r, "filename", "") or f"需求 #{r.id}")
-            excerpt = relevant_excerpt(txt, tokens, 400)
-            if excerpt or relevant_excerpt(title, tokens, 120):
-                req_hits.append({"type": "requirement", "id": r.id, "title": title, "excerpt": excerpt or txt[:400]})
-    except Exception:
-        unavailable.append("requirements")
+    def brief(item: dict) -> dict:
+        source = "sources.yaml" if item["source"] == "pack_baseline" and pack.pack_dir else item["source"]
+        return {**item, "source": source, "excerpt": item["snippet"]}
 
-    lanhu_hits: list[dict[str, Any]] = []
-    try:
-        pages = list(
-            db.scalars(
-                select(LanhuEvidencePage)
-                .where(LanhuEvidencePage.project_id == int(project_id))
-                .order_by(LanhuEvidencePage.id.desc())
-                .limit(25)
-            )
-        )
-        for p in pages:
-            page_txt = str(p.merged_text or p.dom_text or p.ocr_text or "")
-            page_title = str(p.page_name or p.page_path or f"蓝湖页 #{p.id}")
-            excerpt = relevant_excerpt(page_txt, tokens, 360)
-            if excerpt or relevant_excerpt(page_title, tokens, 120):
-                lanhu_hits.append(
-                    {
-                        "type": "lanhu_page",
-                        "id": p.id,
-                        "job_id": p.job_id,
-                        "name": page_title[:120],
-                        "folder": str(p.folder or ""),
-                        "excerpt": excerpt or page_txt[:360],
-                    }
-                )
-        if not lanhu_hits:
-            jobs = list(
-                db.scalars(
-                    select(LanhuEvidenceJob)
-                    .where(LanhuEvidenceJob.project_id == int(project_id))
-                    .order_by(LanhuEvidenceJob.id.desc())
-                    .limit(10)
-                )
-            )
-            for j in jobs:
-                if not relevant_excerpt(str(getattr(j, "document_name", "") or getattr(j, "source_url", "")), tokens, 120):
-                    continue
-                lanhu_hits.append(
-                    {
-                        "type": "lanhu_job",
-                        "id": j.id,
-                        "name": str(getattr(j, "document_name", "") or getattr(j, "source_url", "") or f"蓝湖 #{j.id}")[:120],
-                        "status": str(getattr(j, "status", "")),
-                    }
-                )
-    except Exception:
-        unavailable.append("lanhu")
-
-    pack_doc_hits: list[dict[str, Any]] = []
-    if pack.pack_dir:
-        kdir = Path(pack.pack_dir) / "knowledge"
-        if kdir.is_dir():
-            for md in sorted(kdir.glob("*.md")):
-                txt = md.read_text(encoding="utf-8", errors="ignore")
-                excerpt = relevant_excerpt(txt, tokens, 600)
-                if excerpt:
-                    pack_doc_hits.append({"file": md.name, "excerpt": excerpt})
-
-    candidates = [
-        *rules, *rag_hits,
-        *({**hit, "source": "requirement"} for hit in req_hits),
-        *({**hit, "source": hit["file"]} for hit in pack_doc_hits),
-        *({**hit, "source": "lanhu"} for hit in lanhu_hits),
-    ]
+    groups = hub["groups"]
+    hits = sorted(hub["items"], key=lambda x: (
+        not x.get("exact", False), x["source"] not in ("approved_relation", "rag_chunk"), -x["score"]
+    ))
     return {
-        "query": query,
-        "candidates": candidates[:limit],
-        "unavailable_sources": unavailable,
-        "rule_hits": rules,
-        "rag_hits": rag_hits,
-        "requirement_hits": req_hits[:limit],
-        "lanhu_jobs": lanhu_hits[:limit],
-        "pack_knowledge_hits": pack_doc_hits[:limit],
+        "query": query, "candidates": [brief(h) for h in hits[:limit]],
+        "unavailable_sources": hub["unavailable_sources"],
+        "rule_hits": [brief(h) for h in hits if h.get("exact")][:limit],
+        "rag_hits": [brief(h) for h in groups["rag_chunk"][:limit]],
+        "requirement_hits": [brief(h) for h in groups["requirement"][:limit]],
+        "lanhu_jobs": [brief(h) for h in groups["lanhu"][:limit]],
+        "pack_knowledge_hits": [brief(h) for h in groups["doc_chunk"][:limit]],
+        "relations": hub["relations"], "matched_endpoints": hub["matched_endpoints"],
     }
 
 
@@ -333,6 +235,12 @@ def _summarize_json(data: Any, depth: int = 0) -> Any:
     return data
 
 
+def _entity_identifier(key: str) -> bool:
+    return key in ("sku", "ref", "id", "number") or bool(
+        re.search(r"(?:_id|_no|_key|_ref|_number|Id|No|Ref|Number)$|^(?:source|original|parent)_\w+$", key)
+    )
+
+
 def _extract_entities_recursive(node: Any, *, max_items: int = 300) -> list[dict[str, Any]]:
     entities: list[dict[str, Any]] = []
 
@@ -358,17 +266,18 @@ def _extract_entities_recursive(node: Any, *, max_items: int = 300) -> list[dict
             return
         id_keys = ("id", "matchId", "match_id", "competitionId", "competition_id", "teamId", "team_id", "playerId", "homeTeamId", "awayTeamId")
         name_keys = ("name", "name_en", "homeName", "awayName", "home_name", "away_name", "title")
-        has_entity_key = any(k in obj and obj.get(k) not in (None, "") for k in id_keys) or any(
+        generic = any(_entity_identifier(k) and type(v) in (str, int) and str(v).strip() for k, v in obj.items())
+        has_entity_key = generic or any(k in obj and obj.get(k) not in (None, "") for k in id_keys) or any(
             k in obj and isinstance(obj[k], str) and obj[k].strip() for k in name_keys
         )
         child_lists = [v for v in obj.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
         if child_lists and not any(k in obj for k in ("home_name", "homeName", "away_name", "awayName", "home_team", "away_team", "matchTime", "match_time")):
             for cl in child_lists:
                 _walk(cl)
-            if has_entity_key and len(entities) < max_items:
+            if (has_entity_key and any(k in obj for k in (*id_keys, *name_keys))) and len(entities) < max_items:
                 entities.append(obj)
             return
-        if has_entity_key:
+        if has_entity_key or (obj and not any(isinstance(v, (dict, list)) for v in obj.values())):
             entities.append(obj)
             return
         for v in obj.values():
@@ -383,7 +292,7 @@ def _compact_entity(item: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in item.items():
         if isinstance(v, (str, int, float, bool)) and v not in ("", None):
-            if any(skip in k.lower() for skip in ("logo", "img", "avatar", "url")):
+            if any(skip in k.lower() for skip in ("logo", "img", "avatar", "url", "token", "password", "cookie", "secret", "authorization")):
                 continue
             out[k] = v if not isinstance(v, str) or len(v) <= 80 else v[:80] + "..."
         elif isinstance(v, dict) and k.lower() in ("competition", "home", "away", "home_team", "away_team", "hometeam", "awayteam"):
@@ -391,30 +300,12 @@ def _compact_entity(item: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _collect_ids_and_names(entity: dict[str, Any]) -> tuple[set[str], set[str]]:
-    ids: set[str] = set()
-    names: set[str] = set()
-
-    def _scan(obj: Any) -> None:
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                kl = k.lower()
-                if isinstance(v, (str, int)) and str(v).strip():
-                    sv = str(v).strip()
-                    if kl == "id" or kl.endswith("id") or kl.endswith("_id"):
-                        if len(sv) >= 3 and sv not in ("0", "1", "2", "3", "4", "5", "6", "7", "8"):
-                            ids.add(sv)
-                    elif "name" in kl and "logo" not in kl and "url" not in kl:
-                        names.add(sv.lower())
-                elif isinstance(v, dict):
-                    _scan(v)
-        elif isinstance(obj, list):
-            for it in obj[:5]:
-                if isinstance(it, dict):
-                    _scan(it)
-
-    _scan(entity)
-    return ids, names
+def _requests_suite(instruction: str, suite_id: str) -> bool:
+    """Only a literal request to run this suite is fully answered by its outcome."""
+    return bool(suite_id and re.fullmatch(
+        r"(?:请)?(?:仅|只)?(?:执行|运行|回放|run\s+)(?:(?:测试|回归)?套件|\s*suite\s+)?[：:\s]*"
+        + re.escape(suite_id) + r"[。.!！\s]*", instruction.strip(), re.I,
+    ))
 
 
 def cross_check_datasets(
@@ -424,46 +315,57 @@ def cross_check_datasets(
     left_path: str = "",
     right_path: str = "",
     label: str = "交叉核对",
+    frozen_keys: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     l_root = json_path_get(left_data, left_path) if left_path else left_data
     r_root = json_path_get(right_data, right_path) if right_path else right_data
-    l_items = _extract_entities_recursive(l_root)
-    r_items = _extract_entities_recursive(r_root)
+    l_items = _extract_entities_recursive(l_root, max_items=301)
+    r_items = _extract_entities_recursive(r_root, max_items=301)
+    limited = len(l_items) > 300 or len(r_items) > 300
+    keys_l = {k for r in l_items for k in r if _entity_identifier(k)}
+    keys_r = {k for r in r_items for k in r if _entity_identifier(k)}
+    # The envelope adapter flattens a nested parent into an explicit foreign key.
+    keys = {k: k for k in sorted(keys_l & keys_r)}
+    if "_competition_id" in keys_l and "id" in keys_r and "_competition_id" not in keys_r:
+        keys = {"_competition_id": "id"}
+    if frozen_keys is not None:
+        keys = frozen_keys
 
-    r_id_map: dict[str, dict[str, Any]] = {}
-    r_name_map: dict[str, dict[str, Any]] = {}
-    for rit in r_items:
-        rids, rnames = _collect_ids_and_names(rit)
-        compact_r = _compact_entity(rit)
-        for rid in rids:
-            r_id_map[rid] = compact_r
-        for rn in rnames:
-            if len(rn) >= 3:
-                r_name_map[rn] = compact_r
+    def index(row, names):
+        values = tuple(row.get(k) for k in names)
+        if values and all(type(v) in (int, str) and str(v).strip() and len(str(v)) <= 200 for v in values):
+            return values
+        return None
 
-    matched: list[dict[str, Any]] = []
+    lookup: dict[tuple, list] = {}
+    incomplete = not keys
+    for row in r_items:
+        key = index(row, keys.values())
+        if key is None:
+            incomplete = True
+        else:
+            lookup.setdefault(key, []).append(row)
+    matched, ambiguous, missing = [], [], []
     for lit in l_items:
-        lids, lnames = _collect_ids_and_names(lit)
-        hit_ids = [i for i in lids if i in r_id_map]
-        hit_names = [n for n in lnames if n in r_name_map]
-        if hit_ids or hit_names:
-            ref_target = r_id_map[hit_ids[0]] if hit_ids else r_name_map[hit_names[0]]
-            matched.append(
-                {
-                    "left_item": _compact_entity(lit),
-                    "matched_by": {"ids": hit_ids[:5], "names": hit_names[:5]},
-                    "right_reference": ref_target,
-                }
-            )
+        key = index(lit, keys)
+        if key is None:
+            incomplete = True
+        references = lookup.get(key, [])
+        if not references:
+            missing.append(_compact_entity(lit))
+        elif len(references) != 1:
+            ambiguous.append({"item": _compact_entity(lit), "candidates": len(references)})
+        else:
+            matched.append({"left_item": _compact_entity(lit),
+                            "matched_by": {"ids": list(key), "fields": keys},
+                            "right_reference": _compact_entity(references[0])})
 
     return {
-        "label": label,
-        "left_count": len(l_items),
-        "right_count": len(r_items),
-        "matched_count": len(matched),
-        "has_match": len(matched) > 0,
-        "matched_items": matched[:25],
-        "left_sample_unmatched": [_compact_entity(x) for x in l_items[:5]] if not matched else [],
+        "label": label, "left_count": len(l_items), "right_count": len(r_items),
+        "matched_count": len(matched), "has_match": bool(matched), "matched_items": matched[:25],
+        "ambiguous_count": len(ambiguous), "ambiguous": ambiguous[:5], "truncated": limited,
+        "keys": keys, "incomplete": incomplete, "left_sample_unmatched": missing[:5],
+        "complete": bool(matched) and not (limited or ambiguous or missing or incomplete),
     }
 
 
@@ -497,8 +399,11 @@ def crystallize_react_trace_to_yaml(
 ) -> tuple[SuiteSpec, str]:
     """Compile verified ReAct API & Browser steps into a schema-valid declarative YAML SuiteSpec."""
     clean_sid = re.sub(r"[^a-z0-9-]+", "-", (suite_id or "gen-react-suite").lower()).strip("-")[:48] or "gen-react-suite"
+    from app.qa_agent.engine.dataset_replay import compile_pair
+
     steps: list[dict[str, Any]] = []
     idx = 0
+    datasets: dict[str, str] = {}
 
     for t in react_trace:
         if t.get("status") != "PASS":
@@ -520,13 +425,13 @@ def crystallize_react_trace_to_yaml(
             if not env:
                 continue
             base = env.admin_url if profile == "admin_test" else env.api_url
-            target = raw_path if raw_path.startswith(("http://", "https://")) else base.rstrip("/") + "/" + raw_path.lstrip("/")
+            target = api_target(base, raw_path)
             try:
                 _approved_read(pack, environment, target, method, profile)
             except PermissionError:
                 continue
             prefix = "${env.admin_url}" if profile == "admin_test" else "${env.api_url}"
-            url_expr = raw_path if raw_path.startswith(("http://", "https://")) else prefix + "/" + raw_path.lstrip("/")
+            url_expr = prefix + target[len(base.rstrip("/")):] if base and target.startswith(base.rstrip("/") + "/") else target
             step_obj: dict[str, Any] = {
                 "id": f"REACT-API-{idx:02d}",
                 "title": (str(t.get("thought") or "") or f"{method} {raw_path}")[:80],
@@ -548,6 +453,13 @@ def crystallize_react_trace_to_yaml(
             if args.get("json_body") is not None:
                 step_obj["json_body"] = args["json_body"]
             steps.append(step_obj)
+            key = str(args.get("save_as") or f"api_{t.get('turn')}").strip()
+            if key:
+                datasets[key] = step_obj["id"]
+
+        elif act == "cross_check_datasets":
+            idx += 1
+            steps.append(compile_pair(args, datasets, idx, t.get("relationship")))
 
         elif act in ("inspect_live_page", "browser_execute_flow"):
             raw_u = str(args.get("url_or_path") or args.get("start_url_or_path") or "/").strip()
@@ -572,6 +484,8 @@ def crystallize_react_trace_to_yaml(
             }
             steps.append(step_obj)
 
+    if len(steps) > 20:
+        raise ValueError("完整轨迹超过 20 步，不能裁剪断言后固化")
     if not steps:
         raise ValueError("本次 ReAct 轨迹中没有可固化的通过接口或页面步骤")
 
@@ -584,7 +498,7 @@ def crystallize_react_trace_to_yaml(
             "risk_level": "L0",
             "environment": environment,
             "tags": ["react-crystallized", "auto-generated"],
-            "steps": steps[:20],
+            "steps": steps,
         }
     )
     yaml_spec = dump_suite_yaml(suite)
@@ -624,6 +538,8 @@ def run_react_qa_session(
     client_target: str = "desktop_chromium",
     required_roles: list[str] | None = None,
     max_turns: int = MAX_REACT_TURNS,
+    original_instruction: str = "",
+    version_id: str | None = None,
     artifacts_root: Path | None = None,
     http_client_factory: Callable[[int], httpx.Client] | None = None,
     browser_visitor: Callable[..., dict[str, Any]] | None = None,
@@ -643,14 +559,18 @@ def run_react_qa_session(
     allowed_origins = {normalize_origin(o) for o in pack.target_boundary.allowed_origins if normalize_origin(o)}
 
     catalog = load_pack_api_catalog(pack)
-    knowledge_ctx = load_pack_knowledge_context(pack)
+    hub: dict[str, Any] = {}
     secrets: list[str] = []
     recorder = ArtifactRecorder(run_id, artifacts_root=artifacts_root or default_artifacts_root(), secrets=secrets)
     visitor = browser_visitor or _default_browser_visit
 
     cached_data: dict[str, Any] = {}
     dataset_sources: dict[str, str] = {}
-    required = _required_observations(pack, instruction)
+    dataset_paths: dict[str, str] = {}
+    legacy_membership = False
+    original = original_instruction or instruction
+    required = _required_observations(pack, original) | _required_observations(pack, instruction)
+    failed_tools: set[str] = set()
     observed: set[str] = set()
     auth_sessions: dict[str, dict[str, Any]] = {}
     leases: list[dict[str, Any]] = []
@@ -675,6 +595,7 @@ def run_react_qa_session(
                     "total_steps": eff_max_turns,
                     "current_step": current_step[:180],
                     "latest_screenshot_artifact_id": latest_screenshot_id,
+                    "latest_screenshot": next((a for a in reversed(recorder.records) if a["id"] == latest_screenshot_id), None),
                     "react_trace": react_trace[-12:],
                 }
             )
@@ -690,7 +611,8 @@ def run_react_qa_session(
     try:
         from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
-        hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=10)
+        hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=10,
+                                      version_id=version_id, environment=environment)
         retrieved_knowledge = [
             {"title": it["title"], "source": it["source"], "snippet": it["snippet"]}
             for it in (hub.get("items") or [])
@@ -705,7 +627,8 @@ def run_react_qa_session(
         retrieved_knowledge = []
 
     initial_context = {
-        "matched_rules": rule_hits(pack, instruction),
+        "matched_rules": [h for h in hub.get("items", []) if h.get("exact")][:3],
+        "approved_relations": hub.get("relations", [])[:5],
         "retrieved_knowledge": retrieved_knowledge,
         "learned_flywheel_rules": flywheel_rules,
         "approved_selectors": approved_selectors,
@@ -721,8 +644,9 @@ def run_react_qa_session(
             "available_suites": suite_catalog_brief,
             "default_client_target": client_target,
         },
-        "domain_knowledge": knowledge_ctx[:2000],
-        "user_instruction": instruction,
+        "domain_knowledge": "\n".join(h["snippet"] for h in retrieved_knowledge)[:2000],
+        "user_instruction": original,
+        "step_instruction": instruction,
     }
     conversation_log: list[dict[str, Any]] = [{"role": "context", "content": initial_context}]
 
@@ -803,6 +727,11 @@ def run_react_qa_session(
                 _emit_progress("AI 已完成分析并生成业务结论", 95)
                 break
 
+            attempt_key = stable_digest([action, args, sorted(dataset_sources.items())])
+            if attempt_key in failed_tools:
+                react_trace.append({"turn": turn, "action": action, "status": "BLOCKED",
+                                    "observation_summary": "相同证据下已尝试过该操作，请补充来源或修改检查条件"})
+                break
             _emit_progress(f"第 {turn} 步：{thought or action}", 10 + int((turn / eff_max_turns) * 80))
             observation: dict[str, Any] = {}
             step_status = "PASS"
@@ -820,7 +749,8 @@ def run_react_qa_session(
 
             elif action == "search_knowledge_and_requirements":
                 candidates = _search_knowledge_and_reqs(
-                    db, project_id, pack, query=str(args.get("query") or instruction[:60]), top_k=int(args.get("top_k") or 5)
+                    db, project_id, pack, query=str(args.get("query") or instruction[:60]), top_k=int(args.get("top_k") or 5),
+                    version_id=version_id, environment=environment,
                 )
                 observation = {"query": candidates["query"], "candidates": candidates["candidates"]}
 
@@ -839,7 +769,7 @@ def run_react_qa_session(
                     rel_path = "/" + raw_path.split("://", 1)[1].split("/", 1)[-1] if "/" in raw_path.split("://", 1)[1] else "/"
                 else:
                     rel_path = raw_path if raw_path.startswith("/") else f"/{raw_path}"
-                    target_url = f"{base_for_call}{rel_path}"
+                    target_url = api_target(base_for_call, rel_path)
 
                 try:
                     if environment != "test" or env_cfg.is_production or not raw_path:
@@ -881,13 +811,11 @@ def run_react_qa_session(
                     if len(http_resp.content) > MAX_RESPONSE_BYTES or not http_resp.is_success:
                         raise ValueError("响应截断或请求失败")
                     parsed = http_resp.json()
-                    if isinstance(parsed, dict) and (
-                        parsed.get("success") is False or parsed.get("status", 200) not in (0, 200, "200")
-                        or parsed.get("code", 0) not in (0, 200, "0", "200")
-                    ):
+                    if response_rejected(parsed):
                         raise ValueError("查询业务状态失败")
                     parsed = redact(parsed, known_secrets=secrets)
                     cached_data[save_as] = parsed
+                    dataset_paths[save_as] = rel_path
                     dataset_sources[save_as] = stable_digest([auth_profile, method, target_url, params, json_body])
                     observed.add("接口")
                     if auth_profile == "admin_test":
@@ -914,7 +842,7 @@ def run_react_qa_session(
                     step_status = "BLOCKED"
                     observation = {"error": str(exc) if isinstance(exc, PermissionError) else "测试账号不可用"}
                 except Exception as exc:
-                    step_status = "FAIL"
+                    step_status = "BLOCKED"
                     observation = {"error": f"查询失败（{type(exc).__name__}）"}
                     step_assertions.append(
                         {
@@ -930,7 +858,7 @@ def run_react_qa_session(
                 path = str(args.get("path") or "")
                 max_items = max(1, min(int(args.get("max_items") or 20), 30))
                 if key not in cached_data:
-                    step_status = "FAIL"
+                    step_status = "BLOCKED"
                     observation = {"error": f"未找到缓存数据 key='{key}'，可用 keys={list(cached_data.keys())}"}
                 else:
                     target = json_path_get(cached_data[key], path) if path else cached_data[key]
@@ -943,16 +871,27 @@ def run_react_qa_session(
                     step_status = "BLOCKED"
                     observation = {"error": "两侧数据源相同，无法作为独立对账证据"}
                 elif lk not in cached_data or rk not in cached_data:
-                    step_status = "FAIL"
+                    step_status = "BLOCKED"
                     observation = {"error": f"缓存数据缺失: left={lk in cached_data}, right={rk in cached_data}, 可用={list(cached_data.keys())}"}
                 else:
                     observation = cross_check_datasets(
                         cached_data[lk], cached_data[rk], left_path=str(args.get("left_path") or ""), right_path=str(args.get("right_path") or ""), label=str(args.get("label") or f"{lk} × {rk}")
                     )
-                    if not observation["left_count"] or not observation["right_count"]:
+                    if not observation["complete"]:
                         step_status = "BLOCKED"
                     else:
                         observed.add("按业务模板关联完整目标")
+                        if not original_instruction:
+                            from app.qa_agent.engine.dataset_replay import documented_membership
+                            from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+
+                            legacy_membership |= documented_membership(
+                                original, [dataset_paths.get(k, "") for k in (lk, rk)], observation["keys"],
+                                load_effective_knowledge_rules(
+                                    db, project_id=project_id, pack_slug=pack.slug, pack=pack,
+                                    version_id=version_id, environment=environment, max_rules=None,
+                                ),
+                            )
                     art = recorder.save_json(f"REACT-{turn:02d}", "crosscheck.json", "crosscheck", observation)
                     step_art_ids.append(art["id"])
 
@@ -1106,7 +1045,7 @@ def run_react_qa_session(
                         step_status = "BLOCKED"
                         observation = {"error": str(exc)}
                     except Exception as exc:
-                        step_status = "FAIL"
+                        step_status = "BLOCKED"
                         observation = {"url": target_url, "error": type(exc).__name__}
 
             elif action == "run_declarative_suite":
@@ -1161,6 +1100,8 @@ def run_react_qa_session(
                 step_status = "FAIL"
                 observation = {"error": f"未知工具 action='{action}'"}
 
+            if step_status != "PASS":
+                failed_tools.add(attempt_key)
             dur_ms = int((time.perf_counter() - t0) * 1000)
             args = redact(args, known_secrets=secrets, extra_sensitive_fields=(
                 "accessToken", "token", "Authorization", "Cookie", "password", "headers",
@@ -1178,6 +1119,8 @@ def run_react_qa_session(
                 "artifact_ids": step_art_ids,
                 "observation_summary": obs_preview,
             }
+            if action == "cross_check_datasets" and step_status == "PASS":
+                trace_entry["relationship"] = observation.get("keys")
             react_trace.append(trace_entry)
             cases.append(
                 {
@@ -1272,20 +1215,57 @@ def run_react_qa_session(
         if c.get("outcome") == "PASS" and isinstance(c.get("detail", {}).get("observation"), dict)
     }
     missing = sorted((required - observed) | (set(required_roles or []) - used_roles))
-    if any(c["outcome"] == "FAIL" for c in cases) or verdict == "FAIL":
+    # A model's summary is not evidence. A real failed assertion still wins
+    # even if another required channel could not be observed.
+    def requested_suite(case):
+        detail = case["detail"]
+        if detail["action"] != "run_declarative_suite":
+            return False
+        observation = detail.get("observation") or {}
+        return _requests_suite(original, str(observation.get("suite_id") or ""))
+
+    def page_incident(case):
+        # A failed page assertion can refute a request to check the page for faults.
+        # It cannot establish that an unrelated account, inventory or order check failed.
+        detail = case["detail"]
+        if detail["action"] not in ("inspect_live_page", "browser_execute_flow"):
+            return False
+        if not re.search(r"(?:首页|主页|页面)[^，。；,;]{0,18}(?:异常|报错|故障|白屏|加载失败)", original):
+            return False
+        observation = detail.get("observation") or {}
+        url = str(observation.get("url") or "")
+        if not url or not web_base or normalize_origin(url) != normalize_origin(web_base):
+            return False
+        if re.search(r"首页|主页", original) and urlsplit(url).path.rstrip("/") != urlsplit(web_base).path.rstrip("/"):
+            return False
+        return bool(
+            observation.get("screenshot_artifact_id") or observation.get("text_excerpt")
+        ) and not ({"PC", "Android", "iOS", "H5"} & set(missing))
+
+    transport = transport_question(original)
+    verified_scope = transport or legacy_membership or any(
+        c["outcome"] == "PASS" and requested_suite(c) for c in cases
+    )
+    proven_failure = any(
+        c["outcome"] == "FAIL" and (
+            requested_suite(c) or (
+                (transport or legacy_membership or page_incident(c)) and any(a.get("passed") is False for a in c["assertions"])
+            )
+        )
+        for c in cases
+    )
+    if proven_failure:
         verdict = "FAIL"
+    elif not verified_scope:
+        verdict = "BLOCKED"
     elif (not finished or not executed or not asserted or not cleanup_ok or missing or verdict != "PASS"
           or any(t["status"] != "PASS" for t in react_trace)):
         verdict = "BLOCKED"
-    learned_saved = (append_learned_facts(pack, instruction=instruction, facts=list(final_payload.get("learned_facts") or []))
-                     if verdict == "PASS" else [])
-    if learned_saved:
-        try:
-            from app.services.knowledge.business_kb_service import sync_learned_facts_to_kb
-
-            sync_learned_facts_to_kb(db, project_id, pack_slug=pack.slug, instruction=instruction, facts=learned_saved)
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Learned facts were saved but knowledge sync failed: %s", type(exc).__name__)
+    # Never mutate a shared pack from model output. Candidate review is scoped to the run.
+    learned_suggestions = [
+        str(v).strip()[:500] for v in final_payload.get("learned_facts") or []
+        if isinstance(v, str) and len(v.strip()) >= 6
+    ][:5]
     if verdict == "FAIL":
         if not str(final_payload.get("summary") or "").strip():
             final_payload["summary"] = "核验未通过，存在失败步骤"
@@ -1300,7 +1280,8 @@ def run_react_qa_session(
         else:
             final_payload["answer_markdown"] = trace_md
     elif verdict != "PASS":
-        final_payload["summary"] = "证据不足、执行中断或会话回收未核销，请核对执行记录"
+        final_payload["summary"] = ("缺少可执行的项目业务断言，请在项目知识库确认取数关系和预期。"
+                                    if not verified_scope else "证据不足、执行中断或会话回收未核销，请核对执行记录")
         final_payload["answer_markdown"] = "\n".join(
             f"- {t['turn']} · {t['action']} · {t['status']}" for t in react_trace
         )
@@ -1355,7 +1336,8 @@ def run_react_qa_session(
             "agent_summary": str(final_payload.get("summary") or ""),
             "agent_answer_markdown": str(final_payload.get("answer_markdown") or ""),
             "findings": list(final_payload.get("findings") or []),
-            "learned_facts_saved": learned_saved,
+            "learned_facts_saved": [],
+            "learning_suggestions": learned_suggestions,
             "react_trace": react_trace,
             "latest_screenshot_artifact_id": latest_screenshot_id,
             "auth_cleanup": cleanup,

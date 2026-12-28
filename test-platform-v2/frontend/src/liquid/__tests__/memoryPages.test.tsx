@@ -1,3 +1,4 @@
+import { ProjectAccess } from '../projectAccess'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
@@ -53,6 +54,29 @@ vi.mock('@/api/qaAgent', () => ({
   launchQaRun: vi.fn().mockResolvedValue({ suite_id: 'smoke-core', outcome: 'PASS' }),
   createQaSchedule: vi.fn(),
   toggleQaSchedule: (...args: unknown[]) => mockToggleSchedule(...args),
+}))
+
+vi.mock('../apiRuns', async origin => ({
+  ...await origin<typeof import('../apiRuns')>(),
+  getPackExtensions: vi.fn().mockResolvedValue({
+    pack_slug: 'demo-webapp', extra_systems: {}, custom_probes: [], cross_checks: [],
+  }),
+}))
+
+vi.mock('../apiBusiness', async origin => ({
+  ...await origin<typeof import('../apiBusiness')>(),
+  businessWorkspace: vi.fn().mockResolvedValue({
+    pack_slug: 'demo-webapp', environment: 'test', documents: [], signals: [], roles: [],
+    endpoints: [], revisions: [], impacts: {},
+  }),
+}))
+
+vi.mock('../apiKnowledge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../apiKnowledge')>()),
+  effectiveKnowledge: vi.fn().mockResolvedValue({ items: [
+    { id: 'rule-1', title: '多账号零串号红线', detail: '切号后不得残留草稿', source: 'pack_baseline' },
+    { id: 'kfb-1', title: '持久化反哺规则：配置保存需带 ETag', detail: '评测反哺入库', source: 'feedback_flywheel' },
+  ] }),
 }))
 
 vi.mock('../api', () => ({
@@ -134,7 +158,11 @@ function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{ui}</MemoryRouter>
+      <MemoryRouter>
+        <ProjectAccess.Provider value={{ execute: true, review: true, onboard: true, private_targets: true }}>
+          {ui}
+        </ProjectAccess.Provider>
+      </MemoryRouter>
     </QueryClientProvider>
   )
 }
@@ -151,10 +179,12 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
 
   it('renders KnowledgePage provenance tags and approves self-heal selector proposals', async () => {
     render(wrap(<KnowledgePage />))
-    await waitFor(() => expect(screen.getByText('多账号零串号红线')).toBeTruthy())
+    await screen.findByRole('button', { name: '生效规则 0' })
+    await screen.findByText('多账号零串号红线')
     expect(screen.getAllByText('初始导入').length).toBeGreaterThanOrEqual(1)
     await waitFor(() => expect(screen.getByText('持久化反哺规则：配置保存需带 ETag')).toBeTruthy())
     expect(screen.getAllByText('评测反哺')).toHaveLength(2)
+    expect(screen.queryByText('配置保存需带 ETag')).toBeNull()
 
     fireEvent.click(screen.getByText('批准'))
     await waitFor(() => expect(mockReviewHeal).toHaveBeenCalledWith('heal-1', 'APPROVED', '已人工确认选择器有效'))

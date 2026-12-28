@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, FlaskConical, Lock, Plus, Settings, ShieldAlert } from 'lucide-react'
@@ -33,6 +34,7 @@ export function VersionHeaderBar({
   onOpenSignoff,
 }: Props) {
   const queryClient = useQueryClient()
+  const { execute } = useProjectActions()
   const { activePackSlug, activeEnvName, setActiveEnvName, openSettings, prodWriteModes, setProdWriteMode } =
     useLiquidStore()
   const [newOpen, setNewOpen] = useState(false)
@@ -149,7 +151,7 @@ export function VersionHeaderBar({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {execute && <div className="flex flex-wrap items-center gap-2">
           <GlassButton size="sm" onClick={() => setNewOpen(true)}>
             <Plus className="size-3.5" aria-hidden="true" />
             <span>新建版本</span>
@@ -158,7 +160,7 @@ export function VersionHeaderBar({
             <CheckCircle2 className="size-3.5" aria-hidden="true" />
             <span>签发本版本结论</span>
           </GlassButton>
-        </div>
+        </div>}
       </GlassPanel>
 
       {isProd && (
@@ -187,7 +189,7 @@ export function VersionHeaderBar({
           <div className="flex items-center gap-2">
             <select
               aria-label="生产双档模式切换"
-              value={prodMode}
+              value={prodMode} disabled={!execute}
               onChange={(e) => void handleProdModeChange(e.target.value as ProdWriteMode)}
               className="glass-pill rounded-full px-2.5 py-1 text-xs font-medium"
             >
@@ -202,7 +204,7 @@ export function VersionHeaderBar({
         </GlassPanel>
       )}
 
-      <GlassModal open={newOpen} title="新建待测版本" onClose={() => setNewOpen(false)}>
+      <GlassModal open={execute && newOpen} title="新建待测版本" onClose={() => setNewOpen(false)}>
         <div className="space-y-3">
           <label className="block space-y-1">
             <span className="font-medium">版本号</span>

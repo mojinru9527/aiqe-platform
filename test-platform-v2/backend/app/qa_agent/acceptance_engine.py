@@ -26,7 +26,6 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-import yaml
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -41,23 +40,19 @@ from app.models.qa_governance import (
     QaRunTrace,
 )
 from app.qa_agent import governance_store
-from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep, SandboxHttpGuard
+from app.qa_agent.code_sandbox import RunTraceStep, SandboxHttpGuard
+from app.qa_agent.engine.evidence_policy import api_target, status_only
+from app.qa_agent.target_access import check_target
 from app.qa_agent.eval_revision import (
     EvalSuiteRevision,
-    parse_requirement_points,
     select_execution_scope,
 )
+from app.qa_agent.intake import parse_onboarding_document as parse_onboarding_document
 from app.qa_agent.pack_loader import stable_digest
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.root_cause_drilldown import run_root_cause_drilldown
 
-_REDLINE_RE = re.compile(
-    r"(/pay|/payment|/recharge|/withdraw|/refund|/transfer|/delete|/drop|"
-    r"支付|充值|提现|退款|资金|扣费|越权|串号|删库|清表|不可逆)",
-    re.I,
-)
 _IN_DEV_RE = re.compile(r"(开发中|未提测|待后端|待联调|待实现|尚未部署|WIP|in[\s_-]?development)", re.I)
-_HTTP_METHOD_KEYS = {"get", "post", "put", "patch", "delete", "head", "options"}
 
 
 def _utcnow_iso() -> str:
@@ -65,147 +60,10 @@ def _utcnow_iso() -> str:
 
 
 def _case_fingerprint(pack_slug: str, case_id: str) -> str:
-    return hashlib.sha256(f"{pack_slug}::{case_id}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{pack_slug}::{case_id}".encode()).hexdigest()
 
 
 # ── 1. Onboarding PRD / OpenAPI Document Parser ─────────────────────────────
-
-
-def parse_onboarding_document(
-    *,
-    filename: str = "",
-    content: str = "",
-    openapi_url: str = "",
-    client_factory: Callable[[int], httpx.Client] | None = None,
-) -> dict[str, Any]:
-    """Parse uploaded PRD Markdown/Text or OpenAPI JSON/YAML into rules, endpoints & requirement points."""
-    raw = (content or "").strip()
-    source_name = (filename or openapi_url or "inline-document").strip()
-    if not raw and openapi_url:
-        origin = normalize_origin(openapi_url)
-        if not origin:
-            raise APIException(code=400, msg="INVALID_OPENAPI_URL: 请输入合法的 http/https 契约地址", http_status=400)
-        factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
-        try:
-            with factory(10) as client:
-                resp = client.get(openapi_url, follow_redirects=True)
-                if resp.status_code >= 400:
-                    raise APIException(
-                        code=400,
-                        msg=f"OPENAPI_FETCH_FAILED: 拉取契约返回 HTTP {resp.status_code}",
-                        http_status=400,
-                    )
-                raw = resp.text[:512_000].strip()
-        except APIException:
-            raise
-        except Exception as exc:
-            raise APIException(code=400, msg=f"OPENAPI_FETCH_ERROR: {str(exc)[:200]}", http_status=400) from exc
-
-    if not raw:
-        raise APIException(code=400, msg="EMPTY_DOCUMENT: 请提供文档正文或 OpenAPI URL", http_status=400)
-
-    endpoints: list[dict[str, Any]] = []
-    rules: list[dict[str, Any]] = []
-    requirement_points: list[dict[str, Any]] = []
-    suggested_denied: set[str] = set(PERMANENT_DENIED_PATHS)
-    source_type: Literal["openapi", "prd_markdown"] = "prd_markdown"
-
-    # Attempt OpenAPI / Swagger JSON or YAML parsing first
-    parsed_doc: Any = None
-    if raw.startswith("{") or filename.lower().endswith((".json", ".yaml", ".yml")) or "openapi:" in raw[:400] or "swagger:" in raw[:400]:
-        try:
-            parsed_doc = json.loads(raw) if raw.startswith("{") else yaml.safe_load(raw)
-        except Exception:
-            parsed_doc = None
-
-    if isinstance(parsed_doc, dict) and isinstance(parsed_doc.get("paths"), dict):
-        source_type = "openapi"
-        idx = 0
-        for path, ops in list(parsed_doc["paths"].items())[:80]:
-            if not isinstance(ops, dict):
-                continue
-            for method, meta in ops.items():
-                ml = str(method).lower()
-                if ml not in _HTTP_METHOD_KEYS or not isinstance(meta, dict):
-                    continue
-                idx += 1
-                summary = str(meta.get("summary") or meta.get("description") or f"{ml.upper()} {path}").strip()[:180]
-                is_redline = bool(_REDLINE_RE.search(f"{path} {summary}") or ml == "delete")
-                if is_redline:
-                    seg = "/" + str(path).strip("/").split("/")[0] if str(path).strip("/") else str(path)
-                    if seg and len(seg) > 1:
-                        suggested_denied.add(seg)
-                endpoints.append(
-                    {
-                        "method": ml.upper(),
-                        "path": str(path),
-                        "summary": summary,
-                        "redline": is_redline,
-                    }
-                )
-                rules.append(
-                    {
-                        "id": f"API-{idx:02d}",
-                        "title": f"[{ml.upper()}] {path} — {summary}"[:220],
-                        "detail": f"来自 OpenAPI 契约（{source_name}），方法={ml.upper()}",
-                        "redline": is_redline,
-                    }
-                )
-                requirement_points.append(
-                    {
-                        "point_id": f"REQ-{idx:02d}",
-                        "text": f"接口契约核验：{ml.upper()} {path}（{summary}）",
-                        "priority": "P0" if is_redline else "P1",
-                        "dev_status": "IN_DEVELOPMENT" if _IN_DEV_RE.search(summary) else "READY",
-                        "targets": ["api"],
-                    }
-                )
-    else:
-        # Markdown / PRD text extraction
-        clean_lines: list[str] = []
-        for raw_line in raw.splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("```") or set(line) <= {"-", "=", "|", " ", ":"}:
-                continue
-            line = re.sub(r"^#{1,6}\s*", "", line)
-            line = re.sub(r"^(?:\d+[.)、]|[•\-*])\s*", "", line).strip()
-            if len(line) >= 4:
-                clean_lines.append(line)
-
-        pts = parse_requirement_points("\n".join(clean_lines[:50]))
-        for i, pt in enumerate(pts, start=1):
-            is_redline = bool(_REDLINE_RE.search(pt.text))
-            requirement_points.append(
-                {
-                    "point_id": pt.point_id,
-                    "text": pt.text,
-                    "priority": "P0" if is_redline else pt.priority,
-                    "dev_status": pt.dev_status,
-                    "targets": pt.targets,
-                }
-            )
-            rules.append(
-                {
-                    "id": f"DOC-{i:02d}",
-                    "title": pt.text[:220],
-                    "detail": f"解析自文档 {source_name}" + ("（命中安全红线关键词，已自动保护）" if is_redline else ""),
-                    "redline": is_redline,
-                }
-            )
-        # Also extract inline API paths mentioned in PRD markdown
-        for m in sorted(set(re.findall(r"(?:GET|POST|PUT|DELETE|PATCH)\s+(/[a-zA-Z0-9_./:{}-]{2,120})", raw)))[:30]:
-            is_red = bool(_REDLINE_RE.search(m))
-            endpoints.append({"method": "API", "path": m, "summary": "PRD 文档提及接口", "redline": is_red})
-
-    return {
-        "source_type": source_type,
-        "filename": source_name,
-        "endpoints": endpoints[:80],
-        "rules": rules[:50],
-        "requirement_points": requirement_points[:50],
-        "redline_count": sum(1 for r in rules if r.get("redline")),
-        "suggested_denied_paths": sorted(suggested_denied),
-    }
 
 
 # ── 2. Eval Revision Review Freeze ──────────────────────────────────────────
@@ -277,18 +135,20 @@ def _resolve_target_url(
 ) -> str:
     if explicit_url and explicit_url.strip():
         return explicit_url.strip()
+    from app.qa_agent import service as qa_service
+
+    pack = qa_service.resolve_pack_for_project(db, project_id, pack_slug)
+    if pack:
+        if environment not in pack.environments:
+            return ""
+        prof = pack.environments[environment]
+        return (prof.web_url or prof.api_url or prof.admin_url or "").strip()
     env_rows = list(
         db.execute(select(Environment).where(Environment.project_id == int(project_id))).scalars().all()
     )
     for er in env_rows:
         if er.base_url and (er.env_type == environment or er.name.lower() == environment.lower()):
             return er.base_url.strip()
-    from app.qa_agent import service as qa_service
-
-    pack = qa_service.resolve_pack_for_project(db, project_id, pack_slug)
-    if pack and environment in pack.environments:
-        prof = pack.environments[environment]
-        return (prof.web_url or prof.api_url or prof.admin_url or "").strip()
     return ""
 
 
@@ -308,7 +168,13 @@ def execute_eval_revision(
     """Execute selected eval cases safely against target environment and write evidence back to every case."""
     row = _load_revision_row(db, project_id=project_id, revision_id=revision_id)
     rev = EvalSuiteRevision.model_validate(row.revision_json or {})
+    from app.qa_agent.business.registry import invalid
+    from app.qa_agent.business.version_cases import run_selected
+    from app.qa_agent.engine.knowledge_scope import assert_version
     resolved_vid = version_id or row.version_id
+    assert_version(db, project_id, rev.pack_slug, resolved_vid)
+    if version_id and row.version_id and row.version_id != version_id:
+        invalid("评测修订与目标版本不一致")
 
     if case_ids:
         selected_ids = set(case_ids)
@@ -318,6 +184,14 @@ def execute_eval_revision(
         selected_ids = set(scope["selected_case_ids"])
         reused_pass_count = int(scope.get("reused_pass_count") or 0)
 
+    if selected_ids - {c.case_id for c in rev.cases if c.diff_status != "DEPRECATED"}:
+        invalid("请求包含不存在或已废弃的用例", 422)
+    # Never reuse a stale PASS after a dependency change. All selected business
+    # cases go through the same scoped runner as a direct natural-language run.
+    business = run_selected(db, row, rev, selected_ids, environment=environment, factory=client_factory)
+    if business:
+        db.refresh(row)
+        rev = EvalSuiteRevision.model_validate(row.revision_json)
     resolved_url = _resolve_target_url(
         db,
         project_id=project_id,
@@ -329,12 +203,20 @@ def execute_eval_revision(
     from app.qa_agent import service as qa_service
 
     pack_obj = qa_service.resolve_pack_for_project(db, project_id, rev.pack_slug)
-    denied_paths = list(PERMANENT_DENIED_PATHS)
-    if pack_obj and pack_obj.target_boundary.denied_paths:
-        denied_paths = sorted(set([*denied_paths, *pack_obj.target_boundary.denied_paths]))
-    allowed_origins = [normalize_origin(resolved_url)] if resolved_url and normalize_origin(resolved_url) else []
-    guard = SandboxHttpGuard(allowed_origins=allowed_origins, denied_paths=denied_paths,
+    profile = pack_obj.environments.get(environment) if pack_obj else None
+    if pack_obj and profile and not profile.is_production:
+        excluded = {normalize_origin(url) for url in pack_obj.target_boundary.prod_origins}
+        origins = [u for u in (profile.web_url, profile.api_url, profile.admin_url, *profile.extra_urls.values())
+                   if u and normalize_origin(u) not in excluded]
+    elif not pack_obj:
+        origins = [_resolve_target_url(db, project_id=project_id, pack_slug=rev.pack_slug,
+                                       environment=environment, explicit_url="")]
+    else:
+        origins = []
+    guard = SandboxHttpGuard(allowed_origins=origins,
+                             denied_paths=pack_obj.target_boundary.denied_paths if pack_obj else (),
                              allow_private_cidrs=pack_obj.target_boundary.allow_private_cidrs if pack_obj else ())
+    api_base = profile.api_url if profile and profile.api_url and not target_url else resolved_url
 
     # Safe read-only baseline probe of target environment
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
@@ -344,19 +226,20 @@ def execute_eval_revision(
     probe_headers: dict[str, str] = {}
     probe_body_preview = ""
     probe_error = ""
-    if resolved_url:
+    if resolved_url and selected_ids - business.keys():
         t0 = time.perf_counter()
         try:
+            check_target(resolved_url, guard, resolve=client_factory is None)
             with factory(8) as client:
-                resp = client.get(resolved_url, follow_redirects=True)
+                resp = client.get(resolved_url, follow_redirects=False)
             probe_status = resp.status_code
             probe_latency_ms = round((time.perf_counter() - t0) * 1000)
             probe_headers = {k.lower(): v for k, v in resp.headers.items()}
             probe_body_preview = (resp.text or "")[:400]
-            probe_ok = 200 <= probe_status < 400
+            probe_ok = 200 <= probe_status < 300
         except Exception as exc:
             probe_latency_ms = round((time.perf_counter() - t0) * 1000)
-            probe_error = str(exc)[:240]
+            probe_error = "目标地址未授权或无法读取（" + type(exc).__name__ + "）"
             probe_ok = False
     else:
         probe_error = "未配置目标环境 URL（请先在项目设置添加目标环境）"
@@ -382,6 +265,10 @@ def execute_eval_revision(
         oracle = case.oracle if isinstance(case.oracle, dict) else {}
         verifiability = str(oracle.get("verifiability") or "")
         target_paths = [str(p) for p in (oracle.get("target_paths") or []) if isinstance(p, str)]
+        original = req_pt.text if req_pt else case.title
+        only_status = status_only(original, target_paths, oracle.get("expected_status"))
+        if oracle.get("expected_behavior"):
+            only_status &= status_only(str(oracle["expected_behavior"]), target_paths, oracle.get("expected_status"))
         new_rc: dict[str, Any] | None = None
         case_latency = probe_latency_ms
         case_status_code = probe_status
@@ -460,17 +347,32 @@ def execute_eval_revision(
                 "已标记为待联调（PENDING_BACKEND），避免误报为测试失败"
             )
             trace_status: Literal["PASS", "FAIL", "BLOCKED", "SKIPPED"] = "SKIPPED"
+        elif verifiability == "business_check":
+            outcome = business.get(case.case_id)
+            if not outcome or stable_digest(oracle) != outcome["digest"]:
+                invalid("执行期间业务用例发生变化，请重新运行")
+            new_status = trace_status = outcome["outcome"]
+            obs_text = outcome["reason"]
+            case_latency = outcome["duration_ms"]
+            case_status_code = 0
+            findings.extend(outcome["findings"])
         elif verifiability == "redline_guardrail" or oracle.get("redline_guardrail") is True:
             check_paths = target_paths or ["/pay", "/recharge", "/refund"]
             base = resolved_url or "https://target.example.org"
             blocked_all = True
             unblocked: list[str] = []
+            missing_guard = False
             for cp in check_paths:
-                ok_url, _ = guard.check_url(urljoin(base, cp))
+                ok_url, why = guard.check_url(urljoin(base, cp))
+                if not ok_url and not why.startswith("DENIED_PATH_BLOCKED"):
+                    missing_guard = True
                 if ok_url:
                     blocked_all = False
                     unblocked.append(cp)
-            if blocked_all:
+            if missing_guard:
+                new_status = trace_status = "BLOCKED"
+                obs_text = "目标环境未授权，不能证明红线路径拦截生效"
+            elif blocked_all:
                 new_status = "PASS"
                 obs_text = f"安全护栏实测通过：高危资金路径 {', '.join(check_paths)} 全部被 DENIED_PATH_BLOCKED 硬拦截，零真实扣费发出"
                 trace_status = "PASS"
@@ -481,10 +383,14 @@ def execute_eval_revision(
             # Batch probes are anonymous. Only an authenticated execution can prove role-dependent cases.
             new_status, trace_status = "BLOCKED", "BLOCKED"
             obs_text = "AUTH_MISSING: 需要角色实测，匿名批量探测无法验证：" + ", ".join(map(str, oracle["required_roles"]))
-        elif not probe_ok:
-            reason = probe_error or f"目标环境 {resolved_url} 返回 HTTP {probe_status}（非 2xx/3xx 可达状态）"
-            new_status, obs_text, new_rc = _record_failure(reason, probe_status)
-            trace_status = "FAIL"
+        elif not probe_ok and not (verifiability == "http_endpoint" and target_paths and not probe_error):
+            reason = probe_error or f"目标环境返回 HTTP {probe_status}，未取得有效响应"
+            if only_status and verifiability == "http_reachability" and probe_status >= 400:
+                new_status, obs_text, new_rc = _record_failure(reason, probe_status)
+                trace_status = "FAIL"
+            else:
+                new_status = trace_status = "BLOCKED"
+                obs_text = reason
         elif case.case_id.startswith(("PB-SEC-01", "PB-CONC-01")) or oracle.get("require_etag") or "etag" in case.title.lower():
             check_auth = case.case_id.startswith("PB-SEC-01")
             paths = [p.strip() for p in target_paths]
@@ -495,7 +401,7 @@ def execute_eval_revision(
             else:
                 notes = []
                 for path in paths:
-                    ep_url = urljoin(resolved_url, path)
+                    ep_url = api_target(api_base, path)
                     allowed, guard_reason = guard.check_url(ep_url)
                     if not allowed:
                         new_status = trace_status = "BLOCKED"
@@ -503,12 +409,11 @@ def execute_eval_revision(
                         break
                     try:
                         with factory(8) as client:
+                            check_target(ep_url, guard, resolve=client_factory is None)
                             response = client.get(ep_url, follow_redirects=False)
-                    except httpx.HTTPError as exc:
-                        new_status, obs_text, new_rc = _record_failure(
-                            f"接口请求失败：{type(exc).__name__}", 0, resp_headers={}, resp_body=""
-                        )
-                        trace_status = "FAIL"
+                    except (httpx.HTTPError, APIException) as exc:
+                        new_status = trace_status = "BLOCKED"
+                        obs_text = f"接口未取得有效响应（{type(exc).__name__}）"
                         break
                     case_status_code = response.status_code
                     headers = {k.lower(): v for k, v in response.headers.items()}
@@ -568,7 +473,7 @@ def execute_eval_revision(
                 total_ep_lat = 0
                 blocked_ep = ""
                 for tp in target_paths:
-                    ep_url = urljoin(resolved_url, tp)
+                    ep_url = api_target(api_base, tp)
                     ok_g, g_err = guard.check_url(ep_url)
                     if not ok_g:
                         blocked_ep = f"{ep_url} ({g_err})"
@@ -576,6 +481,7 @@ def execute_eval_revision(
                     t_ep = time.perf_counter()
                     try:
                         with factory(8) as client:
+                            check_target(ep_url, guard, resolve=client_factory is None)
                             ep_resp = client.request(method_ep, ep_url, follow_redirects=False)
                         case_status_code = ep_resp.status_code
                         lat_one = round((time.perf_counter() - t_ep) * 1000)
@@ -583,27 +489,37 @@ def execute_eval_revision(
                         ep_hdrs = {k.lower(): v for k, v in ep_resp.headers.items()}
                         ep_body = (ep_resp.text or "")[:400]
                         expected_st = oracle.get("expected_status")
-                        ok_st = (case_status_code == int(expected_st)) if isinstance(expected_st, int) else (200 <= case_status_code < 400)
+                        ok_st = (case_status_code == int(expected_st)) if isinstance(expected_st, int) else (200 <= case_status_code < 300)
+                        if not ok_st and (case_status_code in (401, 403, 429) or 300 <= case_status_code < 400):
+                            blocked_ep = f"需要认证、重定向或限流（HTTP {case_status_code}）"
+                            break
                         if ok_st:
                             ep_notes.append(f"{method_ep} {ep_url} -> HTTP {case_status_code} ({lat_one}ms)")
                         else:
                             ep_failures.append((f"接口实测异常：{method_ep} {ep_url} 返回 HTTP {case_status_code}", case_status_code, ep_hdrs, ep_body))
                     except Exception as exc:
-                        ep_failures.append((f"接口请求失败（{ep_url}）：{str(exc)[:180]}", 0, {}, ""))
+                        blocked_ep = f"未取得有效响应（{type(exc).__name__}）"
+                        break
                 case_latency = total_ep_lat or probe_latency_ms
-                if blocked_ep and not ep_failures:
+                if blocked_ep:
                     new_status = "BLOCKED"
-                    obs_text = f"接口路径被安全护栏拦截：{blocked_ep}"
+                    obs_text = f"接口访问受阻：{blocked_ep}"
                     trace_status = "BLOCKED"
+                elif ep_failures and not only_status and (req_pt or oracle.get("expected_behavior")):
+                    new_status = trace_status = "BLOCKED"
+                    obs_text = f"接口状态异常（HTTP {ep_failures[0][1]}），业务断言缺少证据"
                 elif ep_failures:
                     f_msg, f_st, f_hdrs, f_body = ep_failures[0]
                     new_status, obs_text, new_rc = _record_failure(f_msg, f_st, resp_headers=f_hdrs, resp_body=f_body)
                     trace_status = "FAIL"
+                elif not only_status:
+                    new_status, trace_status = "NEEDS_VERIFY", "SKIPPED"
+                    obs_text = "只取得 HTTP 状态，缺少业务断言和关联证据。请在项目知识库绑定规则后重跑。"
                 else:
                     new_status = "PASS"
-                    obs_text = f"接口契约实测通过：{'；'.join(ep_notes)}"
+                    obs_text = f"接口状态实测通过：{'；'.join(ep_notes)}"
                     trace_status = "PASS"
-        elif verifiability == "http_reachability":
+        elif verifiability == "http_reachability" and only_status:
             new_status = "PASS"
             obs_text = f"站点可达性实测通过：GET {resolved_url} -> HTTP {probe_status}（{probe_latency_ms}ms）"
             trace_status = "PASS"
@@ -617,7 +533,7 @@ def execute_eval_revision(
             )
             trace_status = "SKIPPED"
 
-        if new_status == "PASS":
+        if new_status == "PASS" and case.case_id not in business:
             fp = str(oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, case.case_id)
             existing_def = db.execute(
                 select(QaDefectLedger).where(
@@ -626,7 +542,7 @@ def execute_eval_revision(
                     QaDefectLedger.fingerprint == fp,
                 )
             ).scalar_one_or_none()
-            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
+            if existing_def is not None and not existing_def.business_finding and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
                 existing_def.status = "VERIFIED_FIXED"
                 existing_def.last_version_id = resolved_vid or existing_def.last_version_id
 
@@ -641,17 +557,20 @@ def execute_eval_revision(
             "observation": obs_text,
             "session_id": session_id,
         }
-        updated_cases.append(
-            case.model_copy(
-                update={
-                    "status": new_status,
-                    "evidence_source": "AUTO",
-                    "evidence_note": obs_text,
-                    "root_cause_card": new_rc,
-                    "execution_history": [*case.execution_history, hist_entry][-20:],
-                }
+        if case.case_id in business:
+            updated_cases.append(case)
+        else:
+            updated_cases.append(
+                case.model_copy(
+                    update={
+                        "status": new_status,
+                        "evidence_source": "AUTO",
+                        "evidence_note": obs_text,
+                        "root_cause_card": new_rc,
+                        "execution_history": [*case.execution_history, hist_entry][-20:],
+                    }
+                )
             )
-        )
         trace_steps.append(
             RunTraceStep(
                 step_index=len(trace_steps),
@@ -664,8 +583,10 @@ def execute_eval_revision(
                     "http_status": case_status_code,
                     "latency_ms": case_latency,
                     "note": obs_text,
+                    "business_run_id": business.get(case.case_id, {}).get("run_id"),
                 },
-                assertions=[
+                assertions=[{**c, "passed": c["status"] == "PASS"} for c in
+                            business.get(case.case_id, {}).get("checks", [])] or [
                     {
                         "expected": str(oracle.get("expected_behavior") or "contract satisfied")[:120],
                         "actual": f"HTTP {case_status_code} ({new_status})" if case_status_code else new_status,
@@ -810,6 +731,8 @@ def manual_verify_eval_case(
             continue
         found = True
         c_oracle = c.oracle if isinstance(c.oracle, dict) else {}
+        if c_oracle.get("verifiability") == "business_check":
+            raise APIException(code=409, msg="业务检查必须凭执行证据判定，请修订规则后复测", http_status=409)
         fp = str(c_oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, c.case_id)
         rc_card_dict = c.root_cause_card
         if status == "MANUAL_FAIL":
@@ -841,7 +764,7 @@ def manual_verify_eval_case(
                     QaDefectLedger.fingerprint == fp,
                 )
             ).scalar_one_or_none()
-            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
+            if existing_def is not None and not existing_def.business_finding and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
                 existing_def.status = "VERIFIED_FIXED"
                 existing_def.last_version_id = row.version_id or existing_def.last_version_id
 
@@ -965,6 +888,7 @@ def compute_version_readiness(
         .scalars()
         .all()
     )
+    defects = [d for d in defects if not d.business_finding or d.last_version_id == ver.id]
     open_statuses = {"OPEN", "STILL_REPRODUCIBLE", "NEW_DEFECT", "FIXED_PENDING_VERIFY"}
     open_p0 = sum(1 for d in defects if d.status in open_statuses and d.severity == "P0")
     open_p1 = sum(1 for d in defects if d.status in open_statuses and d.severity == "P1")
@@ -1090,10 +1014,10 @@ def compute_version_readiness(
             }
         )
 
-    session_has_nogo = any(
-        str(((s.session_json or {}).get("report") or {}).get("release_verdict") or "") == "NO_GO"
-        for s in linked_sessions
-    )
+    from app.qa_agent.business import readiness as business_readiness
+
+    blocking_gates.extend(business_readiness.gates(db, ver, active_cases, linked_sessions))
+    session_has_nogo = business_readiness.unresolved_failures(linked_sessions)
     can_go = len(blocking_gates) == 0 and not session_has_nogo
     can_conditional_go = not session_has_nogo and not any(
         g["severity"] == "BLOCKER" for g in blocking_gates

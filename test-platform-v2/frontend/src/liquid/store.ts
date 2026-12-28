@@ -9,20 +9,34 @@ const STORAGE_PACK_KEY = 'aiqe-liquid-pack-slug'
 const STORAGE_PROD_MODE_KEY = 'aiqe-prod-write-modes'
 const STORAGE_ACTIVE_RUN_KEY = 'aiqe-active-run-id'
 
-function readStoredActiveRunId(): string {
-  try {
-    return sessionStorage.getItem(STORAGE_ACTIVE_RUN_KEY) || ''
-  } catch {
-    return ''
-  }
+function selectionKey(key: string, scope: string) {
+  return key + '/' + scope
 }
 
-function readStoredPackSlug(): string {
-  try {
-    return localStorage.getItem(STORAGE_PACK_KEY) || 'demo-webapp'
-  } catch {
-    return 'demo-webapp'
+export function versionKey(scope: string, pack: string) {
+  return 'aiqe-version/' + scope + '/' + pack
+}
+
+export function selectVersion<T extends { id: string }>(items: T[], active: string, key: string) {
+  let previous = ''
+  try { previous = sessionStorage.getItem(key) ?? '' } catch { /* storage unavailable */ }
+  return items.find(v => v.id === active) ?? items.find(v => v.id === previous) ?? items[0]
+}
+
+function readStoredSelection(scope: string) {
+  let activePackSlug = ''
+  let activeRunId = ''
+  if (scope) {
+    try {
+      activePackSlug = localStorage.getItem(selectionKey(STORAGE_PACK_KEY, scope)) || ''
+      if (activePackSlug) {
+        activeRunId = sessionStorage.getItem(selectionKey(STORAGE_ACTIVE_RUN_KEY, scope) + '/' + activePackSlug) || ''
+      }
+    } catch {
+      // Storage may be disabled. Never restore an unscoped workspace from an older build.
+    }
   }
+  return { activeScope: scope, activePackSlug, activeRunId }
 }
 
 function readStoredTheme(): LiquidTheme {
@@ -35,9 +49,9 @@ function readStoredTheme(): LiquidTheme {
   return 'daylight'
 }
 
-function readStoredProdModes(): Record<string, ProdWriteMode> {
+function readStoredProdModes(scope: string): Record<string, ProdWriteMode> {
   try {
-    const raw = localStorage.getItem(STORAGE_PROD_MODE_KEY)
+    const raw = localStorage.getItem(selectionKey(STORAGE_PROD_MODE_KEY, scope))
     if (raw) return JSON.parse(raw) as Record<string, ProdWriteMode>
   } catch {
     /* ignore */
@@ -47,6 +61,8 @@ function readStoredProdModes(): Record<string, ProdWriteMode> {
 
 interface LiquidState {
   theme: LiquidTheme
+  activeScope: string
+  bindScope: (scope: string) => void
   activePackSlug: string
   activeEnvName: string
   activeVersionId: string
@@ -59,7 +75,7 @@ interface LiquidState {
   prodWriteModes: Record<string, ProdWriteMode>
   setTheme: (theme: LiquidTheme) => void
   toggleTheme: () => void
-  setActivePackSlug: (slug: string) => void
+  setActivePackSlug: (slug: string, remember?: boolean) => void
   setActiveEnvName: (env: string) => void
   setActiveVersionId: (versionId: string) => void
   setActiveRunId: (runId: string) => void
@@ -73,18 +89,29 @@ interface LiquidState {
   resetSessionState: () => void
 }
 
-export const useLiquidStore = create<LiquidState>((set) => ({
+export const useLiquidStore = create<LiquidState>((set, get) => ({
   theme: readStoredTheme(),
-  activePackSlug: readStoredPackSlug(),
+  ...readStoredSelection(''),
+  bindScope: (scope) => {
+    if (get().activeScope === scope) return
+    set({
+      ...readStoredSelection(scope),
+      activeEnvName: 'test',
+      activeVersionId: '',
+      onboardingOpen: false,
+      onboardingMode: 'new',
+      settingsOpen: false,
+      prodWriteModes: readStoredProdModes(scope),
+    })
+  },
   activeEnvName: 'test',
   activeVersionId: '',
-  activeRunId: readStoredActiveRunId(),
   sidebarCollapsed: false,
   settingsOpen: false,
   settingsTab: 'envs',
   onboardingOpen: false,
   onboardingMode: 'new',
-  prodWriteModes: readStoredProdModes(),
+  prodWriteModes: {},
   setTheme: (theme) => {
     try {
       localStorage.setItem(STORAGE_THEME_KEY, theme)
@@ -103,20 +130,38 @@ export const useLiquidStore = create<LiquidState>((set) => ({
       }
       return { theme: next }
     }),
-  setActivePackSlug: (slug) => {
+  setActivePackSlug: (slug, remember = true) => {
+    const { activeScope } = get()
     try {
-      localStorage.setItem(STORAGE_PACK_KEY, slug)
+      if (activeScope) {
+        const key = selectionKey(STORAGE_PACK_KEY, activeScope)
+        if (remember && slug) localStorage.setItem(key, slug)
+        else localStorage.removeItem(key)
+      }
     } catch {
       /* noop */
     }
-    set({ activePackSlug: slug })
+    if (get().activePackSlug !== slug) {
+      get().setActiveRunId('')
+      set({ activePackSlug: slug, activeVersionId: '' })
+    }
   },
-  setActiveEnvName: (env) => set({ activeEnvName: env }),
-  setActiveVersionId: (versionId) => set({ activeVersionId: versionId }),
+  setActiveEnvName: (env) => {
+    if (env !== get().activeEnvName) get().setActiveRunId('')
+    set({ activeEnvName: env })
+  },
+  setActiveVersionId: (versionId) => {
+    if (get().activeVersionId && get().activeVersionId !== versionId) get().setActiveRunId('')
+    set({ activeVersionId: versionId })
+  },
   setActiveRunId: (runId) => {
     try {
-      if (runId) sessionStorage.setItem(STORAGE_ACTIVE_RUN_KEY, runId)
-      else sessionStorage.removeItem(STORAGE_ACTIVE_RUN_KEY)
+      const { activeScope, activePackSlug } = get()
+      if (activeScope && activePackSlug) {
+        const key = selectionKey(STORAGE_ACTIVE_RUN_KEY, activeScope) + '/' + activePackSlug
+        if (runId) sessionStorage.setItem(key, runId)
+        else sessionStorage.removeItem(key)
+      }
     } catch {
       /* noop */
     }
@@ -132,19 +177,15 @@ export const useLiquidStore = create<LiquidState>((set) => ({
     set((state) => {
       const next = { ...state.prodWriteModes, [envKey]: mode }
       try {
-        localStorage.setItem(STORAGE_PROD_MODE_KEY, JSON.stringify(next))
+        if (state.activeScope) localStorage.setItem(selectionKey(STORAGE_PROD_MODE_KEY, state.activeScope), JSON.stringify(next))
       } catch {
         /* noop */
       }
       return { prodWriteModes: next }
     }),
   resetSessionState: () => {
-    try {
-      localStorage.removeItem(STORAGE_PACK_KEY)
-      sessionStorage.removeItem(STORAGE_ACTIVE_RUN_KEY)
-    } catch {
-      /* noop */
-    }
-    set({ activePackSlug: '', activeVersionId: '', activeRunId: '', onboardingOpen: false, onboardingMode: 'new' })
+    get().setActiveRunId('')
+    get().setActivePackSlug('')
+    get().bindScope('')
   },
 }))

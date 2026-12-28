@@ -1,3 +1,4 @@
+import { ProjectAccess } from '../projectAccess'
 import { RunCompletionBar } from '../components/RunCompletionBar'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAuthStore } from '@/stores/auth'
@@ -60,7 +61,11 @@ function wrap(ui: React.ReactElement, initialEntry = '/v3/workspace') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[initialEntry]}>{ui}</MemoryRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <ProjectAccess.Provider value={{ execute: true, review: true, onboard: true, private_targets: true }}>
+          {ui}
+        </ProjectAccess.Provider>
+      </MemoryRouter>
     </QueryClientProvider>
   )
 }

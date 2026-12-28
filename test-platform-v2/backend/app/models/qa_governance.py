@@ -104,6 +104,12 @@ class QaDefectLedger(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
 
+    @property
+    def business_finding(self) -> bool:
+        return all((self.repro_pack_json or {}).get(k) for k in (
+            "revision", "rule_key", "check_id", "subject", "evidence_digest", "run_id"
+        ))
+
 
 class QaHealPatchReview(Base):
     """Persistent audit ledger for runtime self-heal selector patch reviews."""

@@ -1,6 +1,8 @@
+import { useProjectActions } from '../projectAccess'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth'
 import {
   createUnifiedRun,
   getUnifiedRun,
@@ -8,31 +10,18 @@ import {
   type UnifiedRunStepRecord,
 } from '../apiRuns'
 import { AgentScreenPane } from '../components/AgentScreenPane'
+import { BusinessReport } from '../components/BusinessReport'
 import { EmptyMissionPrompt } from '../components/EmptyMissionPrompt'
 import { MissionChatPane } from '../components/MissionChatPane'
 import { useLiquidStore } from '../store'
 import { TERMINAL_EVENTS, useRunStream } from '../useRunStream'
-
-const TERMINAL_STATUSES = new Set(['COMPLETED', 'FAILED', 'CANCELLED'])
-const RUNNING_EVENTS = new Set(['step_started', 'step_finished', 'thought', 'run_resumed', 'frame_updated', 'sandbox_output'])
-
-function deriveLiveStatus(snapshotStatus: string, events: Array<{ event_type: string }>): string {
-  if (TERMINAL_STATUSES.has(snapshotStatus)) return snapshotStatus
-  let derived = snapshotStatus
-  for (const ev of events) {
-    if (ev.event_type === 'run_completed') derived = 'COMPLETED'
-    else if (ev.event_type === 'run_failed') derived = 'FAILED'
-    else if (ev.event_type === 'run_cancelled') derived = 'CANCELLED'
-    else if (ev.event_type === 'run_paused') derived = 'PAUSED'
-    else if (ev.event_type === 'confirm_required') derived = 'AWAITING_CONFIRM'
-    else if (ev.event_type === 'clarification_required') derived = 'AWAITING_CLARIFICATION'
-    else if (RUNNING_EVENTS.has(ev.event_type)) derived = 'RUNNING'
-  }
-  return derived
-}
+import { deriveLiveStatus, TERMINAL_STATUSES } from '../runStatus'
 
 export default function AgentWorkspacePage() {
+  const { execute } = useProjectActions()
   const queryClient = useQueryClient()
+  const project = useAuthStore(s => s.currentProjectId)
+  const user = useAuthStore(s => s.user?.id)
   const { activePackSlug, activeEnvName, activeVersionId, activeRunId, setActiveRunId } = useLiquidStore()
   const [submitting, setSubmitting] = useState(false)
   const [selectedStepIdx, setSelectedStepIdx] = useState(0)
@@ -40,7 +29,7 @@ export default function AgentWorkspacePage() {
   const [pollFallback, setPollFallback] = useState(false)
 
   const { data: snapshot, isError: snapshotError } = useQuery({
-    queryKey: ['liquid-unified-run', activeRunId],
+    queryKey: ['liquid-unified-run', activeRunId, project],
     queryFn: () => getUnifiedRun(activeRunId),
     enabled: Boolean(activeRunId),
     refetchInterval: pollFallback ? 3000 : false,
@@ -106,6 +95,7 @@ export default function AgentWorkspacePage() {
     client_targets?: string[]
     attachments?: Array<Record<string, unknown>>
   }): Promise<boolean> => {
+    if (!execute) return false
     if (!activePackSlug) {
       toast.error('请先在左侧选择或导入项目配置包')
       return false
@@ -118,8 +108,15 @@ export default function AgentWorkspacePage() {
         environment: payload.environment || activeEnvName || 'test',
         client_targets: payload.client_targets || ['desktop_chromium'],
         attachments: payload.attachments,
+        parent_run_id: activeRunId || undefined,
         version_id: activeVersionId || undefined,
       })
+      const now = useLiquidStore.getState()
+      const auth = useAuthStore.getState()
+      if (auth.user?.id !== user || auth.currentProjectId !== project || now.activePackSlug !== activePackSlug
+        || now.activeVersionId !== activeVersionId || now.activeEnvName !== activeEnvName || now.activeRunId !== activeRunId) {
+        return false
+      }
       setActiveRunId(created.run_id)
       setSelectedStepIdx(0)
       setScreenVisible(true)
@@ -138,7 +135,7 @@ export default function AgentWorkspacePage() {
     action: 'pause' | 'resume' | 'cancel' | 'confirm' | 'clarify' | 'steer',
     payload?: Record<string, unknown>,
   ) => {
-    if (!activeRunId) return
+    if (!activeRunId || !execute) return
     try {
       await interveneUnifiedRun(activeRunId, { action, payload })
       void queryClient.invalidateQueries({ queryKey: ['liquid-unified-run', activeRunId] })
@@ -177,9 +174,17 @@ export default function AgentWorkspacePage() {
     return p && typeof p === 'object' ? (p as Record<string, unknown>) : null
   }, [snapshot?.session?.planning_provenance, events])
 
+  if (!activeRunId && !execute) {
+    return <section className="mx-auto max-w-xl space-y-3 px-6 py-16">
+      <h1 className="text-lg font-semibold">查看项目测试</h1>
+      <p className="lg-muted text-sm">当前项目没有执行权限。你可以从侧栏选择最近的测试任务查看证据，或打开项目知识库了解检查规则。</p>
+    </section>
+  }
+
   if (!activeRunId) {
     return (
       <EmptyMissionPrompt
+        key={[project, activePackSlug].join('/')}
         submitting={submitting}
         onSubmit={(payload) => handleStartRun(payload)}
       />
@@ -200,7 +205,7 @@ export default function AgentWorkspacePage() {
         findings={findings}
         failureError={failureError}
         canCrystallize={canCrystallize}
-        hasFeedbackCandidates={hasFeedbackCandidates}
+        hasFeedbackCandidates={hasFeedbackCandidates && planProvenance?.mode !== 'BUSINESS_CHECK'}
         provenance={planProvenance}
         selectedStepIdx={selectedStepIdx}
         clarifications={snapshot?.session?.clarifications || []}
@@ -217,9 +222,12 @@ export default function AgentWorkspacePage() {
         onReopenScreen={() => setScreenVisible(true)}
         onIntervene={handleIntervene}
         onStartNewRun={(instruction) => void handleStartRun({ instruction })}
-      />
+      >
+        {snapshot && <BusinessReport key={"report-" + activeRunId} snapshot={snapshot} />}
+      </MissionChatPane>
       {screenVisible && (
         <AgentScreenPane
+          snapshot={snapshot}
           runId={activeRunId}
           status={status}
           steps={mergedSteps}

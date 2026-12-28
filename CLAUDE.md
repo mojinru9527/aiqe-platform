@@ -82,6 +82,7 @@ related: ["test-platform-v2/CLAUDE.md", "docs/adr/README.md", "COMMANDS.md"]
 | v2 接入指南 | [test-platform-v2/docs/onboarding.md](test-platform-v2/docs/onboarding.md) | 新项目接入流程 |
 | v2 改进 Backlog | [test-platform-v2/docs/改进任务backlog.md](test-platform-v2/docs/改进任务backlog.md) | 待领任务清单 |
 | ADR | [docs/adr/](docs/adr/) | 架构决策记录 |
+| 业务知识与验收 | [操作手册](docs/aiqe/business-knowledge.md) · [验收记录](docs/aiqe/business-knowledge-acceptance.md) | 从契约接入、关系审批到证据重算和规则迭代 |
 | 命令速查 | [COMMANDS.md](COMMANDS.md) | 所有服务的命令速查 |
 
 ## AI 协作指引

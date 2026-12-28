@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.pack_loader import stable_digest, validate_pack_security
 from app.qa_agent.resilience import CircuitBreaker, run_with_flaky_discrimination
 from app.qa_agent.schema import ProjectPackConfig, ScenarioActionSpec, ScenarioSpec
@@ -155,7 +156,7 @@ class PackV2ScenarioExecutor:
                 else:
                     row = await _run_step(step)
                 step_results.append(row)
-                ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+                ev = mapping_or_empty(row.get("evidence"))
                 if isinstance(ev.get("self_heal"), dict):
                     self_heal_events.append(
                         {

@@ -72,7 +72,8 @@ def _tokenize(query: str) -> list[str]:
 
 
 def _keyword_search(
-    db: Session, project_id: int, query: str, limit: int, chunk_type: str | None = None
+    db: Session, project_id: int, query: str, limit: int, chunk_type: str | None = None,
+    source_ids: set[int] | None = None,
 ) -> list[int]:
     """LIKE 召回 + Python 计分，返回按相关度降序的 chunk_id 列表。"""
     terms = _tokenize(query)
@@ -85,12 +86,16 @@ def _keyword_search(
     )
     if chunk_type:
         base = base.where(KnowledgeChunk.chunk_type == chunk_type)
+    if source_ids is not None:
+        base = base.where(KnowledgeChunk.source_id.in_(source_ids), KnowledgeChunk.status == "active",
+                          KnowledgeChunk.is_deleted.is_(False))
     conds = []
     for t in terms:
         like = f"%{t}%"
         conds.append(KnowledgeChunk.title.like(like))
         conds.append(KnowledgeChunk.content.like(like))
-    rows = db.execute(base.where(or_(*conds)).limit(500)).all()
+    candidates = base.where(or_(*conds))
+    rows = db.execute(candidates if source_ids is not None else candidates.limit(500)).all()
     if not rows:
         return []
     scored: list[tuple[float, int]] = []
@@ -113,14 +118,24 @@ def _keyword_search(
 
 
 def _vector_search(
-    db: Session, project_id: int, query: str, limit: int, chunk_type: str | None = None
+    db: Session, project_id: int, query: str, limit: int, chunk_type: str | None = None,
+    source_ids: set[int] | None = None,
 ) -> list[int]:
     """向量召回，返回按余弦降序的 chunk_id 列表（模型不可用时返回空，自动降级为纯关键词）。"""
+    if source_ids is not None:
+        from app.models.knowledge import KnowledgeVector
+
+        if not db.scalar(select(KnowledgeVector.chunk_id).join(
+            KnowledgeChunk, KnowledgeChunk.id == KnowledgeVector.chunk_id
+        ).where(KnowledgeChunk.project_id == project_id, KnowledgeChunk.source_id.in_(source_ids),
+                KnowledgeVector.project_id == project_id).limit(1)):
+            return []
     qv = embedding_service.embed_query(query)
     if qv is None:
         return []
     results = get_vector_store().search(
-        db, project_id=project_id, query_vec=qv, top_k=limit, chunk_type=chunk_type
+        db, project_id=project_id, query_vec=qv, top_k=limit, chunk_type=chunk_type,
+        **({"source_ids": source_ids} if source_ids is not None else {}),
     )
     return [r.chunk_id for r in results]
 
@@ -196,10 +211,11 @@ def hybrid_search(
     chunk_type: str | None = None,
     mode: str = "hybrid",
     exclude_superseded: bool = True,
+    source_ids: set[int] | None = None,
 ) -> list[SearchHit]:
     """检索入口。query 先脱敏（避免把敏感串带入检索日志/嵌入）。"""
     query = sanitize((query or "").strip())
-    if not query:
+    if not query or source_ids == set():
         return []
     top_k = max(1, min(top_k, 50))
     cand = top_k * _CANDIDATE_MULT
@@ -207,16 +223,16 @@ def hybrid_search(
     if mode == "keyword":
         ranked = [
             (cid, 1.0 / (_RRF_K + i + 1))
-            for i, cid in enumerate(_keyword_search(db, project_id, query, cand, chunk_type))
+            for i, cid in enumerate(_keyword_search(db, project_id, query, cand, chunk_type, source_ids))
         ]
     elif mode == "vector":
         ranked = [
             (cid, 1.0 / (_RRF_K + i + 1))
-            for i, cid in enumerate(_vector_search(db, project_id, query, cand, chunk_type))
+            for i, cid in enumerate(_vector_search(db, project_id, query, cand, chunk_type, source_ids))
         ]
     else:  # hybrid
-        kw = _keyword_search(db, project_id, query, cand, chunk_type)
-        vec = _vector_search(db, project_id, query, cand, chunk_type)
+        kw = _keyword_search(db, project_id, query, cand, chunk_type, source_ids)
+        vec = _vector_search(db, project_id, query, cand, chunk_type, source_ids)
         ranked = _rrf_fuse([kw, vec])
 
     return _hydrate(db, ranked[:top_k * 2 if exclude_superseded else top_k], query, exclude_superseded=exclude_superseded)[:top_k]

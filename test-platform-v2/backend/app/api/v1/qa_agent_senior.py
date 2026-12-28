@@ -30,7 +30,6 @@ from app.qa_agent.dual_attribution import (
     run_live_dual_attribution_probe,
 )
 from app.qa_agent.eval_revision import (
-    EvalSuiteRevision,
     diff_eval_revisions,
     generate_eval_suite,
     parse_requirement_points,
@@ -40,7 +39,8 @@ from app.qa_agent.engine.llm_brain import (
     diagnose_root_cause_with_llm,
     generate_eval_cases_with_llm,
 )
-from app.qa_agent.pack_loader import discover_packs, load_pack_business_rules
+from app.qa_agent.business import version_cases
+from app.qa_agent.engine.knowledge_scope import KnowledgeScope, assert_version
 from app.schemas.common import R
 
 router = APIRouter(prefix="/qa-agent", tags=["Senior QA Brain 资深测试思维引擎"])
@@ -157,15 +157,19 @@ def generate_eval_revision(
     pack_obj = service.resolve_pack_for_project(db, project_id, body.pack_slug)
     from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 
+    assert_version(db, project_id, body.pack_slug, body.version_id)
     pack_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=body.pack_slug, pack=pack_obj, max_rules=40
-    ) or load_pack_business_rules(body.pack_slug)
+        db, project_id=project_id, pack_slug=body.pack_slug, pack=pack_obj, max_rules=None, version_id=body.version_id
+    )
     points = parse_requirement_points(body.requirements)
-    llm_result = generate_eval_cases_with_llm(
+    scope = KnowledgeScope(project_id, body.pack_slug, body.version_id)
+    matches = version_cases.bindings(db, scope, pack_obj, points)
+    llm_result = {} if matches and len(matches) == len(points) else generate_eval_cases_with_llm(
         db,
         project_id,
         pack=pack_obj,
         version_code=body.version_code,
+        version_id=body.version_id,
         points=points,
         changed_files=body.changed_files,
         pack_business_rules=pack_rules,
@@ -187,6 +191,7 @@ def generate_eval_revision(
         model_used=llm_result.get("model_used", ""),
         degraded_reason=llm_result.get("degraded_reason", ""),
     )
+    rev = version_cases.bind_revision(rev, matches, explicit_playbooks=body.selected_playbooks)
     persisted = governance_store.save_eval_revision(
         db,
         project_id=current.project_id or 0,
@@ -205,13 +210,14 @@ def diff_eval_revision(
     current: CurrentUser = Depends(_execute),
 ):
     project_id = current.project_id or 0
-    prev = EvalSuiteRevision.model_validate(body.previous_revision)
+    prev = version_cases.server_revision(db, project_id, body.previous_revision)
     pack_obj = service.resolve_pack_for_project(db, project_id, prev.pack_slug)
     from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 
+    assert_version(db, project_id, prev.pack_slug, body.version_id)
     eff_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=prev.pack_slug, pack=pack_obj, max_rules=40
-    ) or load_pack_business_rules(prev.pack_slug)
+        db, project_id=project_id, pack_slug=prev.pack_slug, pack=pack_obj, max_rules=None, version_id=body.version_id
+    )
     nxt = diff_eval_revisions(
         prev,
         body.new_requirements,
@@ -220,6 +226,10 @@ def diff_eval_revision(
         pack_business_rules=eff_rules,
         source_doc_summary=body.source_doc_summary or None,
     )
+    matches = version_cases.bindings(
+        db, KnowledgeScope(project_id, prev.pack_slug, body.version_id), pack_obj, nxt.requirement_points
+    )
+    nxt = version_cases.bind_revision(nxt, matches, previous=prev, explicit_playbooks=body.selected_playbooks)
     persisted = governance_store.save_eval_revision(
         db,
         project_id=current.project_id or 0,
@@ -414,7 +424,7 @@ def run_live_dual_attribution(
 ):
     guard = None
     if body.pack_slug:
-        pack = discover_packs().get(body.pack_slug) or service.resolve_pack_for_project(
+        pack = service.resolve_pack_for_project(
             db, current.project_id or 0, body.pack_slug
         )
         if pack is None:

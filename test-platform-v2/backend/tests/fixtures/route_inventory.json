@@ -1,5 +1,5 @@
 {
-  "count": 537,
+  "count": 552,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1038,6 +1038,50 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/business/access",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/correct",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/findings/{fingerprint}/accept-change",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/preview",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/proposals",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/revisions/{revision_id}/inherit",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/revisions/{revision_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/revisions/{revision_id}/simulate",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/signals/{signal_id}/dismiss",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/suggest",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/workspace",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/canary/validate",
       "method": "POST"
     },
@@ -1142,6 +1186,14 @@
       "method": "GET"
     },
     {
+      "path": "/api/v1/qa-agent/knowledge/effective",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/revoke",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/knowledge/rules",
       "method": "POST"
     },
@@ -1155,6 +1207,10 @@
     },
     {
       "path": "/api/v1/qa-agent/nl-dispatch",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/onboarding/complete",
       "method": "POST"
     },
     {
@@ -1431,6 +1487,10 @@
     },
     {
       "path": "/api/v1/qa-agent/v2/runs/{run_id}/intervene",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/recompute",
       "method": "POST"
     },
     {

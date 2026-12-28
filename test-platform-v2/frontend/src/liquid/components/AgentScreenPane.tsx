@@ -1,12 +1,16 @@
+import { assertionCounts, assertionLabel } from '../assertionResult'
+import { AssertionCounts, AssertionStatus } from './AssertionStatus'
 import { useState } from 'react'
+import { BusinessFrames } from './BusinessFrames'
 import { ArtifactImage } from './ArtifactImage'
 import { ChevronLeft, ChevronRight, ShieldAlert, X } from 'lucide-react'
-import { buildArtifactUrl, type UnifiedRunEvent, type UnifiedRunStepRecord } from '../apiRuns'
+import { buildArtifactUrl, type UnifiedRunEvent, type UnifiedRunSnapshot, type UnifiedRunStepRecord } from '../apiRuns'
 import { AgentLogsDrawer } from './AgentLogsDrawer'
 import { CrossSystemDiffView } from './CrossSystemDiffView'
 
 interface Props {
   runId: string
+  snapshot?: UnifiedRunSnapshot | null
   status: string
   steps: UnifiedRunStepRecord[]
   selectedStepIdx: number
@@ -18,6 +22,7 @@ interface Props {
 
 export function AgentScreenPane({
   runId,
+  snapshot,
   status,
   steps,
   selectedStepIdx,
@@ -45,17 +50,16 @@ export function AgentScreenPane({
   const engineStr = String(frameEvent?.payload?.engine || '').toLowerCase()
   const isMobileFrame = Boolean(frameEvent?.payload?.is_mobile) || /android|ios|mobile/.test(engineStr)
   const stepAssertions = step?.assertions || []
-  const failedAssertCnt = stepAssertions.filter((a) => a.passed === false).length
   const assertionsBlock = stepAssertions.length > 0 ? (
     <div className="glass-sub mx-auto mt-3 w-full max-w-2xl space-y-1.5 rounded-2xl p-4">
       <div className="flex items-center justify-between text-xs font-medium">
         <span className="lg-muted">结构化断言检查项（共 {stepAssertions.length} 项）</span>
-        {failedAssertCnt > 0 && <span className="font-mono" style={{ color: 'var(--lg-danger)' }}>未通过 {failedAssertCnt} 项</span>}
+        <AssertionCounts counts={assertionCounts(stepAssertions)} />
       </div>
       {stepAssertions.map((a, i) => (
         <div key={i} className="flex items-start justify-between gap-2 text-xs">
-          <span className="min-w-0 flex-1 break-words">{String(a.label || a.expected || `检查项 #${i + 1}`)}{a.actual !== undefined ? ` — ${String(a.actual)}` : ''}</span>
-          <span className="shrink-0 font-mono font-semibold" style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>{a.passed ? 'PASS' : 'FAIL'}</span>
+          <span className="min-w-0 flex-1 break-words">{assertionLabel(a, i)}{a.actual !== undefined ? ` — ${String(a.actual)}` : ''}</span>
+          <AssertionStatus item={a} />
         </div>
       ))}
     </div>
@@ -105,6 +109,8 @@ export function AgentScreenPane({
             reason={String(frameEvent?.payload?.reason || step?.observation?.reason || '')}
             rows={Array.isArray(frameEvent?.payload?.rows) ? (frameEvent.payload.rows as Array<Record<string, unknown>>) : []}
           />
+        ) : snapshot?.run_id === runId && step?.action?.mode === 'business_check' && snapshot.artifacts?.some(a => a.kind === 'screenshot' && a.mime_type === 'image/png') ? (
+          <BusinessFrames snapshot={snapshot} step={step} />
         ) : screenshotUrl ? (
           <div className="mx-auto flex max-w-3xl flex-col items-center gap-3">
             {isMobileFrame ? (
@@ -199,7 +205,7 @@ export function AgentScreenPane({
                 onClick={() => onSelectStep(idx)}
                 className="flex size-6 items-center justify-center rounded-md font-mono text-xs"
                 style={{
-                  background: idx === selectedStepIdx ? 'var(--lg-accent)' : 'transparent',
+                  backgroundColor: idx === selectedStepIdx ? 'var(--lg-accent)' : 'transparent',
                   color: idx === selectedStepIdx ? 'var(--lg-on-accent)' : 'var(--lg-muted)',
                 }}
               >

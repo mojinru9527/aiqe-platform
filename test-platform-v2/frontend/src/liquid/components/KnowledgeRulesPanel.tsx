@@ -1,7 +1,9 @@
+import { useProjectActions } from '../projectAccess'
 import { useMemo, useState } from 'react'
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { createKnowledgeRule, deleteKnowledgeRule } from '../apiKnowledge'
+import { createKnowledgeRule, revokeKnowledge } from '../apiKnowledge'
+import { useLiquidStore } from '../store'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 
 export interface KnowledgeRuleItem {
@@ -32,8 +34,10 @@ export function KnowledgeRulesPanel({
   loading: boolean
   onMutated: () => void
 }) {
+  const { activeVersionId, activeEnvName } = useLiquidStore()
   const [keyword, setKeyword] = useState('')
   const [sourceFilter, setSourceFilter] = useState<'全部' | '评测反哺' | '人工新增' | '认知校对' | '初始导入'>('全部')
+  const { execute, review } = useProjectActions()
   const [adding, setAdding] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newDetail, setNewDetail] = useState('')
@@ -53,8 +57,10 @@ export function KnowledgeRulesPanel({
     if (!newTitle.trim() || !packSlug) return
     setBusy(true)
     try {
-      await createKnowledgeRule({
+      const saved = await createKnowledgeRule({
+        environment: activeEnvName || 'test',
         pack_slug: packSlug,
+        version_id: activeVersionId || undefined,
         title: newTitle.trim(),
         detail: newDetail.trim() || newTitle.trim(),
         redline: newRedline,
@@ -64,7 +70,9 @@ export function KnowledgeRulesPanel({
       setNewRedline(false)
       setAdding(false)
       onMutated()
-      toast.success('已新增业务规则并自动纳入 LLM 规划检索')
+      toast.success(saved?.duplicate ? '相同资料已存在，无需重复保存'
+        : saved?.learning?.some(c => c.status === 'pending') ? '已生成待审修订，通过评审后用于业务核对'
+          : '已添加检索资料。业务判定需单独发布检查规则')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '新增规则失败')
     } finally {
@@ -75,9 +83,10 @@ export function KnowledgeRulesPanel({
   const handleDelete = async (id: string) => {
     setBusy(true)
     try {
-      await deleteKnowledgeRule(id)
+      await revokeKnowledge({ rule_id: id, pack_slug: packSlug, environment: activeEnvName || 'test',
+        version_id: activeVersionId || undefined })
       onMutated()
-      toast.success('已删除规则')
+      toast.success('已从当前范围撤销规则，历史记录保留')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除规则失败')
     } finally {
@@ -91,14 +100,14 @@ export function KnowledgeRulesPanel({
         <span className="whitespace-nowrap text-sm font-bold">业务规则与评测反哺</span>
         <div className="flex shrink-0 items-center gap-1.5">
           <GlassBadge tone="accent" className="shrink-0 whitespace-nowrap">{loading && rules.length === 0 ? '加载中' : `${filtered.length}/${rules.length} 条`}</GlassBadge>
-          <GlassButton size="sm" className="shrink-0 whitespace-nowrap" onClick={() => setAdding((v) => !v)} title="新增规则">
+          {execute && <GlassButton size="sm" className="shrink-0 whitespace-nowrap" onClick={() => setAdding((v) => !v)} title="新增规则">
             <Plus className="size-3" aria-hidden="true" />
             <span>{adding ? '收起' : '新增'}</span>
-          </GlassButton>
+          </GlassButton>}
         </div>
       </div>
 
-      {adding && (
+      {execute && adding && (
         <div className="glass-sub space-y-2 rounded-2xl p-3">
           <input
             aria-label="新规则标题"
@@ -175,7 +184,7 @@ export function KnowledgeRulesPanel({
                 <span className="min-w-0 break-words">{r.title}</span>
                 <div className="flex shrink-0 items-center gap-1">
                   <GlassBadge tone={r.tone} className="whitespace-nowrap">{r.sourceLabel}</GlassBadge>
-                  {r.deletable && (
+                  {review && r.deletable && (
                     <button
                       type="button"
                       aria-label={`删除规则-${r.title}`}

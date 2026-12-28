@@ -106,7 +106,7 @@ _EVAL_SYSTEM_PROMPT = """你是一名资深测试架构师（Senior QA Architect
 
 要求：
 - 每个需求条目至少有 1 条对应 `requirement_ref` 的核心用例；总用例数控制在 8~16 条高价值原子用例以内，步骤简明扼要，避免冗余长篇叙述导致输出截断。
-- 若输入包含匹配的真实接口路径（`matched_api_endpoints`），优先将只读可验证接口写入 `oracle.target_paths` 并将 `verifiability` 设为 `http_endpoint`；需登录角色写入 `oracle.roles`。
+- 仅当原始需求只问接口是否可达时，才将匹配的真实接口路径写入 `oracle.target_paths` 并设为 `http_endpoint`。业务字段、角色和关联关系必须逐项取证。缺少业务规则时标为待核验。
 - 涉及状态机、权限越权、多角色/跨系统一致性、资金红线、缓存 TTL、移动端 RTL 或并发乐观锁时，主动拆分原子可判定用例。
 - 禁止编造未经提供的内部域名或凭据。"""
 
@@ -128,8 +128,8 @@ _MISSION_PLAN_SYSTEM_PROMPT = """你是资深 AI 测试架构师。请结合用�
   "sub_goals": [
     {
       "title": "简明中文子目标标题",
-      "mode": "react_subgoal|code_act_sandbox|pack_v2_scenario|declarative_suite",
-      "target_ref": "如果选现有场景/套件则填真实ID；如果选 react_subgoal 则填 react:focused_probe；如果选 code_act_sandbox 则填 sandbox:focused_check",
+      "mode": "react_subgoal|pack_v2_scenario|declarative_suite",
+      "target_ref": "如果选现有场景/套件则填真实ID；如果选 react_subgoal 则填 react:focused_probe",
       "instruction_excerpt": "给执行引擎的具体核验要点（引用命中的规则和接口）"
     }
   ]
@@ -230,6 +230,7 @@ def generate_eval_cases_with_llm(
     *,
     pack: ProjectPackConfig | None,
     version_code: str,
+    version_id: str | None = None,
     points: Sequence[RequirementPoint],
     changed_files: Sequence[str] = (),
     pack_business_rules: Sequence[dict[str, Any]] = (),
@@ -256,10 +257,10 @@ def generate_eval_cases_with_llm(
     )
 
     effective_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=30
+        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=None, version_id=version_id
     )
     selector_overrides = load_approved_selector_overrides(
-        db, project_id=project_id, pack_slug=pack_slug
+        db, project_id=project_id, pack_slug=pack_slug, version_id=version_id
     )
     flywheel_rules = [
         r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal", "manual_rule", "onboarding_review")
@@ -276,7 +277,9 @@ def generate_eval_cases_with_llm(
     from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
     from app.services import ai_errors
 
-    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=8)
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=8, version_id=version_id)
+    priorities = {hit["id"]: idx for idx, hit in enumerate(retrieval["items"])}
+    merged_rules.sort(key=lambda r: priorities.get(r.get("id"), 999))
     retrieved_knowledge = [
         {"title": it["title"], "source": it["source"], "snippet": str(it["snippet"])[:240]}
         for it in (retrieval.get("items") or [])[:6]
@@ -493,6 +496,8 @@ def plan_mission_with_knowledge(
     environment: str = "test",
     client_targets: list[str] | None = None,
     session_id: str | None = None,
+    version_id: str | None = None,
+    request_context: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Retrieve unified knowledge, then plan via LLM while preserving all safety gates."""
     from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
@@ -505,7 +510,8 @@ def plan_mission_with_knowledge(
         client_targets=client_targets,
         session_id=session_id,
     )
-    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=8)
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=8,
+                                        version_id=version_id, environment=environment)
     hits_brief = [
         {"id": it["id"], "title": it["title"], "source": it["source"], "score": it["score"]}
         for it in (retrieval.get("items") or [])[:6]
@@ -516,6 +522,8 @@ def plan_mission_with_knowledge(
         "degraded_reason": "",
         "rationale": "",
         "knowledge_hits": hits_brief,
+        "scope": {"project_id": project_id, "pack_slug": pack.slug, "environment": environment, "version_id": version_id},
+        "knowledge_snapshot": retrieval["items"], "relations": retrieval.get("relations", []),
         "matched_endpoints_count": len(retrieval.get("matched_endpoints") or ()),
         "stats": dict(retrieval.get("stats") or {}),
     }
@@ -525,6 +533,17 @@ def plan_mission_with_knowledge(
         base_prov["degraded_reason"] = "触发生产只读保护门禁，未交由 LLM 改写计划"
         return baseline, base_prov
 
+    if db is not None and not any(q.blocking and not q.resolved and q.question_id in (
+            "confirm_prod_canary", "confirm_stateful_scope") for q in baseline.clarifications):
+        from app.qa_agent.business.planning import apply_decision, decide
+        from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+        decision = decide(db, pack, KnowledgeScope(project_id, pack.slug, version_id, environment),
+                          instruction, targets=client_targets, context=request_context)
+        if decision:
+            apply_decision(baseline, decision, base_prov)
+            return baseline, base_prov
+
     ai_cfg = _safe_resolve_ai_config(db, project_id)
     if ai_cfg is None:
         base_prov["degraded_reason"] = "未配置可用 LLM 模型，已降级为知识召回 + 确定性规划"
@@ -532,6 +551,8 @@ def plan_mission_with_knowledge(
 
     plan_payload = {
         "instruction": instruction,
+        "approved_relations": retrieval.get("relations", [])[:5],
+        "follow_up_subject": (request_context or {}).get("subject"),
         "environment": environment,
         "available_scenarios": [
             {"id": sid, "name": sc.name, "risk_level": sc.risk_level}
@@ -583,11 +604,11 @@ def plan_mission_with_knowledge(
             risk_level = pack.scenarios[target_ref].risk_level  # type: ignore[assignment]
         elif mode == "declarative_suite" and target_ref in pack.suites:
             risk_level = pack.suites[target_ref].risk_level  # type: ignore[assignment]
-        elif mode not in ("react_subgoal", "code_act_sandbox"):
+        elif mode != "react_subgoal":
             mode = "react_subgoal"
             target_ref = "react:focused_probe"
         else:
-            target_ref = target_ref if target_ref.startswith(("react:", "sandbox:")) else "react:focused_probe"
+            target_ref = target_ref if target_ref.startswith("react:") else "react:focused_probe"
         # Respect existing safety posture: never silently escalate to L1/L2 if baseline was L0
         if baseline.risk_level == "L0" and risk_level != "L0":
             continue
@@ -602,6 +623,7 @@ def plan_mission_with_knowledge(
                 client_targets=targets,
                 step_budget=6,
                 instruction_excerpt=str(rg.get("instruction_excerpt") or instruction)[:360],
+                original_instruction=instruction,
             )
         )
 
@@ -623,6 +645,7 @@ def plan_mission_with_knowledge(
     baseline.plan_digest = _compute_plan_digest(baseline)
 
     prov = {
+        **base_prov,
         "mode": "LLM_KNOWLEDGE_PLAN",
         "model_used": model_used,
         "degraded_reason": "",

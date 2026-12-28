@@ -31,7 +31,8 @@ class UnifiedRunCreateIn(BaseModel):
     case_ids: list[str] | None = None
     environment: str = Field(default="test", max_length=32)
     client_targets: list[str] | None = None
-    attachments: list[dict[str, Any]] | None = None
+    attachments: list[dict[str, Any]] | None = Field(default=None, max_length=5)
+    parent_run_id: str | None = Field(default=None, max_length=80)
     sync_mode: bool = False
 
 
@@ -71,9 +72,13 @@ class KnowledgeSearchIn(BaseModel):
     pack_slug: str = Field(default="", max_length=80)
     query: str = Field(min_length=1, max_length=1000)
     top_k: int = Field(default=8, ge=1, le=20)
+    version_id: str | None = Field(default=None, max_length=36)
+    environment: str = Field(default="test", max_length=32)
 
 
 class KnowledgeRuleCreateIn(BaseModel):
+    environment: str = Field(default="test", min_length=1, max_length=32)
+    version_id: str | None = Field(default=None, max_length=36)
     pack_slug: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=240)
     detail: str = Field(default="", max_length=1000)
@@ -163,6 +168,7 @@ def create_unified_run(
             environment=body.environment,
             client_targets=body.client_targets,
             attachments=body.attachments,
+            parent_run_id=body.parent_run_id,
             sync_mode=body.sync_mode,
         )
     )
@@ -288,7 +294,7 @@ def search_knowledge_hub(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_read),
 ):
-    return R.ok(agent_runtime.search_knowledge(db, project_id=current.project_id or 0, pack_slug=body.pack_slug, query=body.query, top_k=body.top_k))
+    return R.ok(agent_runtime.search_knowledge(db, project_id=current.project_id or 0, **body.model_dump()))
 
 
 @router.post("/knowledge/rules", response_model=R[dict], status_code=201)
@@ -306,6 +312,8 @@ def create_knowledge_rule_endpoint(
             title=body.title,
             detail=body.detail,
             redline=body.redline,
+            environment=body.environment,
+            version_id=body.version_id,
             applied_by=actor,
         )
     )

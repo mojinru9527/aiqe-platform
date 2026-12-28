@@ -131,11 +131,7 @@ def review_orchestration_heal_proposal(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    reviewer = (
-        getattr(current, "username", "")
-        or getattr(current, "email", "")
-        or f"user:{getattr(current, 'user_id', 0)}"
-    )
+    reviewer = current.user.username or f"user:{current.user.id}"
     res = orchestrator_service.review_heal_proposal(
         project_id=current.project_id or 0,
         proposal_id=proposal_id,
@@ -221,11 +217,7 @@ def submit_orchestration_feedback(
     db: Session = Depends(get_db),
     current: CurrentUser = Depends(_execute),
 ):
-    actor = (
-        getattr(current, "username", "")
-        or getattr(current, "email", "")
-        or f"user:{getattr(current, 'user_id', 0)}"
-    )
+    actor = current.user.username or f"user:{current.user.id}"
     res = orchestrator_service.apply_session_feedback(
         project_id=current.project_id or 0,
         session_id=session_id,

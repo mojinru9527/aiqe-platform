@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app.qa_agent.evidence_values import observed_count
+
 
 def audit_visible_media(
     images: list[dict[str, Any]] | None,
@@ -80,13 +82,9 @@ def audit_notification_channel(
 ) -> dict[str, Any]:
     """Strictly separate OS/browser Notification clicks from in-page DOM toast clicks."""
     data = delivery if isinstance(delivery, dict) else {}
-    matched = data.get("matched") if type(data.get("matched")) is int and data.get("matched") >= 0 else 0
-    shown = data.get("shown") if type(data.get("shown")) is int and data.get("shown") >= 0 else 0
-    trusted = (
-        data.get("trusted_click")
-        if type(data.get("trusted_click")) is int and data.get("trusted_click") >= 0
-        else 0
-    )
+    matched = observed_count(data.get("matched"))
+    shown = observed_count(data.get("shown"))
+    trusted = observed_count(data.get("trusted_click"))
     verified = shown > 0 and trusted > 0
     return {
         "channel": "system_notification"

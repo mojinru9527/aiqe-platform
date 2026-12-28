@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
+from app.core.target_env import default_pack_slug
 from app.schemas.common import R
 from app.services.knowledge import business_kb_service
 from app.services.knowledge.vectorize import embed_pending_chunks_in_new_session
@@ -26,9 +27,6 @@ class BusinessCardIn(BaseModel):
     module_name: str = Field(default="", max_length=120)
     tags: list[str] | None = None
     metadata: dict[str, Any] | None = None
-
-
-from app.core.target_env import default_pack_slug
 
 
 class SyncPackIn(BaseModel):

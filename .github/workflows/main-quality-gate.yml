@@ -97,8 +97,54 @@ jobs:
             tests/test_m4_flywheel_and_convergence.py \
             tests/test_k1_knowledge_hub_and_planning.py \
             tests/test_v50_trust.py \
+            tests/test_business_checks.py \
+            tests/test_business_evidence.py \
+            tests/test_business_scope.py \
+            tests/test_business_intake.py \
+            tests/test_business_learning.py \
+            tests/test_business_paths.py \
             tests/test_route_layer_orm_ban.py \
             tests/test_route_inventory.py -q
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: test-platform-v2/frontend/package-lock.json
+
+      - name: 新项目接入、关联核对与知识纠错浏览器实测
+        working-directory: test-platform-v2/frontend
+        run: |
+          set -euo pipefail
+          npm ci
+          npx playwright install chromium
+          export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          export TESTER_PASSWORD="$(openssl rand -hex 24)"
+          export QA_FIXTURE_READ="$(openssl rand -hex 24)"
+          export SECRET_KEY="$(openssl rand -hex 48)"
+          for value in "$ADMIN_PASSWORD" "$TESTER_PASSWORD" "$QA_FIXTURE_READ" "$SECRET_KEY"; do echo "::add-mask::$value"; done
+          export LIBRARY_FILE="$RUNNER_TEMP/lending.sqlite"
+          export LIBRARY_URL=http://127.0.0.1:8542
+          export VITE_PROXY_TARGET=http://127.0.0.1:8536
+          export BASE_URL=http://127.0.0.1:5226
+          export ALLOWED_ORIGINS="$BASE_URL"
+          export DATABASE_URL="sqlite:///$RUNNER_TEMP/qa-live.sqlite"
+          export QA_AGENT_ARTIFACTS_DIR="$RUNNER_TEMP/evidence"
+          (
+            cd ../backend
+            python -m alembic upgrade head
+            exec python -m uvicorn app.main:app --host 127.0.0.1 --port 8536
+          ) &
+          api=$!
+          python ../backend/tests/fixtures/business_library.py &
+          library=$!
+          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5226 --strictPort &
+          web=$!
+          trap 'kill "$web" "$library" "$api" 2>/dev/null || true' EXIT
+          for url in "$VITE_PROXY_TARGET/health" "$LIBRARY_URL/v2" "$BASE_URL/"; do
+            curl -fsS --retry 120 --retry-delay 1 --retry-all-errors "$url" -o /dev/null
+          done
+          npx playwright test e2e/business-knowledge.spec.ts --project=chromium --retries=0 --reporter=list
 
   frontend-clean-checkout:
     name: 前端全新检出与全量回归
@@ -137,12 +183,8 @@ jobs:
 
       - name: Liquid Glass v3 Playwright E2E 回归
         working-directory: test-platform-v2/frontend
-        run: |
-          npx vite preview --host 127.0.0.1 --port 4173 --strictPort &
-          PREVIEW_PID=$!
-          trap "kill $PREVIEW_PID 2>/dev/null || true" EXIT
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:4173/ >/dev/null; then break; fi
-            sleep 1
-          done
-          BASE_URL=http://127.0.0.1:4173 npx playwright test e2e/liquid-v3-workspace.spec.ts --project=chromium
+        run: npx playwright test e2e/liquid-v3-workspace.spec.ts --config=playwright.a11y.config.ts --project=chromium --retries=0 --reporter=list
+
+      - name: 验证三种屏宽的键盘导航、业务计划预览和 WCAG A/AA
+        working-directory: test-platform-v2/frontend
+        run: npm run test:a11y:ci -- --retries=0 --reporter=list

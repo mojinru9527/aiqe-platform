@@ -23,6 +23,7 @@ from app.core.db import Base, get_db
 from app.core.deps import CurrentUser, get_current_user, require_project
 from app.models.environment import Environment
 from app.models.qa_agent import QaAgentPack
+from app.models.business_revision import QaBusinessRevision
 from app.models.qa_governance import (
     QaDefectLedger,
     QaEvalRevision,
@@ -184,6 +185,7 @@ def _make_memory_db():
         QaHealPatchReview.__table__,
         QaKnowledgeFeedbackLog.__table__,
         QaEvalRevision.__table__,
+        QaBusinessRevision.__table__,
     ):
         tbl.create(bind=engine, checkfirst=True)
     return sessionmaker(bind=engine, autocommit=False, autoflush=False)
@@ -230,12 +232,14 @@ def test_alembic_vnext17_single_head_and_roundtrip(tmp_path: Path, monkeypatch: 
 
     script = ScriptDirectory.from_config(cfg)
     assert len(script.get_heads()) == 1
-    assert script.get_heads()[0] == "20261228_v50_defect_scope"
+    assert script.get_heads()[0] == "20261228_business_revision"
+    assert script.get_revision(script.get_heads()[0]).down_revision == "20261228_v50_defect_scope"
 
     command.upgrade(cfg, "head")
     eng = create_engine(db_url)
     insp = inspect(eng)
     assert "qa_eval_revisions" in insp.get_table_names()
+    assert "qa_business_revision" in insp.get_table_names()
     if "environment" in insp.get_table_names():
         env_cols = {c["name"] for c in insp.get_columns("environment")}
         assert "prod_write_mode" in env_cols
@@ -243,10 +247,12 @@ def test_alembic_vnext17_single_head_and_roundtrip(tmp_path: Path, monkeypatch: 
     command.downgrade(cfg, "20261223_vnext15_qa_governance")
     insp2 = inspect(eng)
     assert "qa_eval_revisions" not in insp2.get_table_names()
+    assert "qa_business_revision" not in insp2.get_table_names()
 
     command.upgrade(cfg, "head")
     insp3 = inspect(eng)
     assert "qa_eval_revisions" in insp3.get_table_names()
+    assert "qa_business_revision" in insp3.get_table_names()
     eng.dispose()
 
 
@@ -446,7 +452,7 @@ def test_vnext17_full_api_persistence_roundtrips(monkeypatch: pytest.MonkeyPatch
     pack = _build_pack(prod_write_mode="CONTROLLED_CANARY", canary_owned=True, with_teardown=True)
     monkeypatch.setattr(orchestrator_service, "discover_packs", lambda: {pack.slug: pack})
     monkeypatch.setattr(qa_agent_governance, "discover_packs", lambda: {pack.slug: pack})
-    monkeypatch.setattr(qa_agent_senior, "discover_packs", lambda: {pack.slug: pack})
+    monkeypatch.setattr(qa_agent_senior.service, "discover_packs", lambda *args: {pack.slug: pack})
 
     app = FastAPI()
     app.include_router(qa_agent_governance.router, prefix="/api/v1")

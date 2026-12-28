@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import UTC, datetime
 from threading import Lock
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from pydantic import BaseModel, Field
 
@@ -83,6 +84,7 @@ class RunEventBroker:
         max_tracked_runs: int = MAX_TRACKED_RUNS,
     ) -> None:
         self._lock = Lock()
+        self._writers: WeakValueDictionary[str, Lock] = WeakValueDictionary()
         self._max_events_per_run = max(50, int(max_events_per_run))
         self._max_tracked_runs = max(16, int(max_tracked_runs))
         self._history: dict[str, list[dict[str, Any]]] = {}
@@ -97,8 +99,23 @@ class RunEventBroker:
         *,
         step_index: int | None = None,
         secrets: Iterable[str] = (),
+        persist: Callable[[dict[str, Any]], None] | None = None,
     ) -> AgentEvent:
-        """Redact, record, and fan-out one event with a monotonic per-run sequence number."""
+        """Serialize publishers per run, without blocking other runs or readers during a commit."""
+        with self._lock:
+            writer = self._writers.setdefault(run_id, Lock())
+        with writer:
+            return self._publish(run_id, event_type, payload, step_index, secrets, persist)
+
+    def _publish(
+        self,
+        run_id: str,
+        event_type: AgentEventType,
+        payload: dict[str, Any] | None,
+        step_index: int | None,
+        secrets: Iterable[str],
+        persist: Callable[[dict[str, Any]], None] | None,
+    ) -> AgentEvent:
         clean_payload = redact(
             dict(payload or {}),
             known_secrets=list(secrets),
@@ -107,11 +124,10 @@ class RunEventBroker:
         with self._lock:
             if run_id not in self._history and len(self._history) >= self._max_tracked_runs:
                 oldest = next(iter(self._history))
-                if not self._subscribers.get(oldest):
+                if not self._subscribers.get(oldest) and oldest not in self._writers:
                     self._history.pop(oldest, None)
                     self._next_seq.pop(oldest, None)
             seq = self._next_seq.get(run_id, 0) + 1
-            self._next_seq[run_id] = seq
             event = AgentEvent(
                 seq=seq,
                 run_id=run_id,
@@ -120,6 +136,11 @@ class RunEventBroker:
                 payload=clean_payload if isinstance(clean_payload, dict) else {"value": clean_payload},
             )
             serialized = event.model_dump(mode="json")
+        if persist:
+            # No reader or subscriber may observe a verdict its owner could not save.
+            persist(serialized)
+        with self._lock:
+            self._next_seq[run_id] = seq
             buf = self._history.setdefault(run_id, [])
             buf.append(serialized)
             if len(buf) > self._max_events_per_run:

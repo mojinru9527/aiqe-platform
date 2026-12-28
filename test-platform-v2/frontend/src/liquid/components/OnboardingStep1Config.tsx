@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { GlassButton } from '../primitives'
 
@@ -10,7 +11,7 @@ export type Step1Field =
   | 'apiUrl'
   | 'adminUrl'
   | 'prodUrl'
-  | 'accountSlots'
+  | 'bearerToken'
 
 interface Props {
   projectName: string
@@ -21,8 +22,10 @@ interface Props {
   apiUrl: string
   adminUrl: string
   prodUrl: string
-  accountSlots: string
+  bearerToken: string
   isPrefilled: boolean
+  allowPrivate: boolean
+  onPrivate: (value: boolean) => void
   onChange: (field: Step1Field, value: string) => void
   onResetBlank: () => void
   onNext: () => void
@@ -37,12 +40,13 @@ export function OnboardingStep1Config({
   apiUrl,
   adminUrl,
   prodUrl,
-  accountSlots,
-  isPrefilled,
+  bearerToken,
+  isPrefilled, allowPrivate, onPrivate,
   onChange,
   onResetBlank,
   onNext,
 }: Props) {
+  const { private_targets: canAllowPrivate } = useProjectActions()
   const [error, setError] = useState('')
 
   const handleNext = () => {
@@ -50,9 +54,17 @@ export function OnboardingStep1Config({
       setError('请填写项目名称')
       return
     }
-    const cleanPc = pcUrl.trim()
-    if (!cleanPc || !/^https?:\/\/.+/i.test(cleanPc)) {
-      setError('请填写有效的 Web PC 测试地址（须以 http:// 或 https:// 开头）')
+    const targets = [pcUrl, h5Url, apiUrl, adminUrl].map((u) => u.trim()).filter(Boolean)
+    if (!targets.length || [...targets, prodUrl.trim()].some((u) => u && !/^https?:\/\/[^/?#\s]+(?:\/[^?#\s]*)?$/i.test(u))) {
+      setError('至少填写一个有效的测试入口。仅支持 http 或 https，无需填写查询参数。')
+      return
+    }
+    if (packSlugInput.trim() && !/^[a-z0-9][a-z0-9_-]{0,79}$/.test(packSlugInput.trim())) {
+      setError('标识请使用小写字母、数字、短横线或下划线，以小写字母或数字开头')
+      return
+    }
+    if (bearerToken && !apiUrl.trim()) {
+      setError('请先填写与令牌绑定的 API 入口')
       return
     }
     setError('')
@@ -68,14 +80,14 @@ export function OnboardingStep1Config({
         </label>
         <label className="block space-y-1">
           <span className="font-medium">配置包标识（英文 Slug，可选）</span>
-          <input aria-label="配置包标识" placeholder="如：member-portal（留空自动生成）" value={packSlugInput} onChange={(e) => onChange('packSlugInput', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
+          <input aria-label="配置包标识" readOnly={isPrefilled} placeholder="如：member-portal（留空自动生成）" value={packSlugInput} onChange={(e) => onChange('packSlugInput', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
         <label className="block space-y-1">
           <span className="font-medium">首个待测版本</span>
           <input aria-label="首个待测版本" placeholder="如：v17.0.0" value={versionCode} onChange={(e) => onChange('versionCode', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2" />
         </label>
         <label className="block space-y-1">
-          <span className="font-medium">Web PC 测试地址 <span style={{ color: 'var(--lg-danger)' }}>*</span></span>
+          <span className="font-medium">Web PC 测试地址（可选）</span>
           <input aria-label="Web PC 测试地址" placeholder="https://staging.example.org" value={pcUrl} onChange={(e) => { onChange('pcUrl', e.target.value); setError('') }} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
         <label className="block space-y-1">
@@ -95,10 +107,15 @@ export function OnboardingStep1Config({
           <input aria-label="生产地址" placeholder="https://www.example.org" value={prodUrl} onChange={(e) => onChange('prodUrl', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
         <label className="block space-y-1 sm:col-span-2">
-          <span className="font-medium">测试账号凭证槽位（环境变量句柄）</span>
-          <input aria-label="测试账号凭证槽位" value={accountSlots} onChange={(e) => onChange('accountSlots', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
+          <span className="font-medium">只读 API 令牌（Bearer，可选，留空保留已有凭证）</span>
+          <input type="password" autoComplete="off" aria-label="只读 API 令牌" value={bearerToken} onChange={(e) => onChange('bearerToken', e.target.value)} className="glass-sub w-full rounded-xl px-3 py-2 font-mono" />
         </label>
       </div>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" disabled={!canAllowPrivate} checked={allowPrivate} onChange={(e) => onPrivate(e.target.checked)} />
+        <span>{canAllowPrivate ? '我有测试授权，允许访问本次填写的内网或回环 IP。仅限所填地址与端口，令牌仅用于测试 API 的业务检查。'
+          : '内网或回环 IP 的授权需要执行管理权限，请联系项目负责人。'}</span>
+      </label>
       {error && (
         <div role="alert" className="rounded-xl px-3 py-2 text-xs font-medium" style={{ background: 'var(--lg-danger-soft)', color: 'var(--lg-danger)' }}>
           {error}

@@ -16,6 +16,8 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
+from app.qa_agent.evidence_values import mapping_or_empty
+
 FlakyClassification = Literal[
     "STABLE_PASS",
     "DETERMINISTIC_FAIL",
@@ -204,7 +206,7 @@ async def _invoke_step_fn(
 
 
 def _extract_status_code(res: dict[str, Any]) -> int | None:
-    for container in (res, res.get("evidence") if isinstance(res.get("evidence"), dict) else {}):
+    for container in (res, mapping_or_empty(res.get("evidence"))):
         raw = container.get("status_code")
         if isinstance(raw, int):
             return raw

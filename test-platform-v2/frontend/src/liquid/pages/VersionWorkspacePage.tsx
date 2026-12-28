@@ -22,13 +22,19 @@ import { SignoffModal } from '../components/SignoffModal'
 import { VersionHeaderBar } from '../components/VersionHeaderBar'
 import { VersionProgressBar } from '../components/VersionProgressBar'
 import { WhiteboxTracePanel } from '../components/WhiteboxTracePanel'
-import { useLiquidStore } from '../store'
+import { selectVersion, useLiquidStore, versionKey } from '../store'
 
 export default function VersionWorkspacePage() {
+  const { activeScope, activePackSlug, activeVersionId, activeEnvName } = useLiquidStore()
+  const key = [activeScope, activePackSlug, activeVersionId, activeEnvName].join('/')
+  return <VersionWorkspace key={key} />
+}
+
+function VersionWorkspace() {
   const queryClient = useQueryClient()
   const currentProjectId = useAuthStore((s) => s.currentProjectId)
-  const { activePackSlug, activeVersionId, setActiveVersionId } = useLiquidStore()
-  const [activeSessionId, setActiveSessionId] = useState('')
+  const { activeScope, activePackSlug, activeVersionId, activeEnvName, setActiveVersionId } = useLiquidStore()
+  const [selectedSession, setSelectedSession] = useState('')
   const [selectedStep, setSelectedStep] = useState<RunTraceStepItem | null>(null)
   const [revision, setRevision] = useState<EvalSuiteRevisionData | null>(null)
   const [signoffOpen, setSignoffOpen] = useState(false)
@@ -43,14 +49,15 @@ export default function VersionWorkspacePage() {
   })
   const versions = useMemo(() => versionsData?.items || [], [versionsData])
 
-  useEffect(() => {
-    if (!versionsFetching && versions.length > 0 && !versions.some((v) => v.id === activeVersionId)) {
-      setActiveVersionId(versions[0].id)
-    }
-  }, [versions, versionsFetching, activeVersionId, setActiveVersionId])
+  const preferred = selectVersion(versions, activeVersionId, versionKey(activeScope, activePackSlug))
+  // While creation refreshes the list, never use a cached sibling as the active version.
+  const activeVersion: ReleaseVersionItem | null = preferred?.id === activeVersionId ? preferred : null
 
-  const activeVersion: ReleaseVersionItem | null =
-    versions.find((v) => v.id === activeVersionId) || versions[0] || null
+  useEffect(() => {
+    if (!versionsFetching && preferred && preferred.id !== activeVersionId) {
+      setActiveVersionId(preferred.id)
+    }
+  }, [preferred, versionsFetching, activeVersionId, setActiveVersionId])
 
   const { data: persistedRevision = null, isFetched: revFetched } = useQuery({
     queryKey: ['liquid-eval-revision', currentProjectId ?? 0, activePackSlug, activeVersion?.version_code || ''],
@@ -79,7 +86,8 @@ export default function VersionWorkspacePage() {
   })
 
   const { data: sessionsData } = useQuery({
-    queryKey: ['liquid-sessions', activePackSlug, activeVersion?.id || ''],
+    queryKey: ['liquid-sessions', currentProjectId, activePackSlug, activeVersion?.id || ''],
+    enabled: Boolean(currentProjectId && activePackSlug && versionsData && (activeVersion || !versions.length)),
     queryFn: () =>
       listOrchestrateSessions({
         pack_slug: activePackSlug,
@@ -87,13 +95,12 @@ export default function VersionWorkspacePage() {
       }),
     retry: false,
   })
-  const sessions = useMemo(() => sessionsData?.items || [], [sessionsData])
-
-  useEffect(() => {
-    if (sessions.length > 0 && !sessions.some((s) => String(s.session_id || '') === activeSessionId)) {
-      setActiveSessionId(String(sessions[0].session_id || ''))
-    }
-  }, [sessions, activeSessionId])
+  const sessions = useMemo(() => (sessionsData?.items || []).filter(s =>
+    (!s.environment || s.environment === activeEnvName) && (!s.pack_slug || s.pack_slug === activePackSlug)
+    && (!('version_id' in s) || (s.version_id ?? '') === (activeVersion?.id ?? '')),
+  ), [sessionsData, activeEnvName, activePackSlug, activeVersion?.id])
+  const session = sessions.find(s => s.session_id === selectedSession) ?? sessions[0]
+  const activeSessionId = String(session?.session_id || '')
 
   const { data: traceData } = useQuery({
     queryKey: ['liquid-trace', activeSessionId],
@@ -128,7 +135,8 @@ export default function VersionWorkspacePage() {
   }
 
   const handleSessionUpdated = (sid: string) => {
-    setActiveSessionId(sid)
+    setSelectedSession(sid)
+    void queryClient.invalidateQueries({ queryKey: ['liquid-unified-runs'] })
     void queryClient.invalidateQueries({ queryKey: ['liquid-sessions'] })
     void queryClient.invalidateQueries({ queryKey: ['liquid-trace', sid] })
     void queryClient.invalidateQueries({ queryKey: ['liquid-repro', sid] })
@@ -136,14 +144,22 @@ export default function VersionWorkspacePage() {
     refreshProofState()
   }
 
+  if (preferred && !activeVersion) return <p role="status">正在切换测试版本…</p>
+
   return (
     <div className="space-y-4">
+      <h1 className="sr-only">版本验收工作台</h1>
       <VersionHeaderBar
         versions={versions}
         activeVersion={activeVersion}
         environments={environments}
         onSelectVersion={setActiveVersionId}
         onVersionCreated={(v) => {
+          const key = ['liquid-versions', currentProjectId ?? 0, activePackSlug]
+          queryClient.setQueryData<Awaited<ReturnType<typeof listReleaseVersions>>>(key, data => {
+            const items = [v, ...(data?.items ?? []).filter(item => item.id !== v.id)]
+            return { total: items.length, items }
+          })
           setActiveVersionId(v.id)
           refreshProofState()
         }}
@@ -178,13 +194,14 @@ export default function VersionWorkspacePage() {
             livePolling={livePolling}
             onToggleLivePolling={() => setLivePolling((v) => !v)}
             onSelectSession={(sid) => {
-              setActiveSessionId(sid)
+              setSelectedSession(sid)
               setSelectedStep(null)
             }}
             onSelectStep={setSelectedStep}
             onSessionUpdated={handleSessionUpdated}
           />
           <KnowledgeFlywheelCard
+            key={activeSessionId}
             sessionId={activeSessionId}
             versionId={activeVersion?.id || ''}
             onApplied={() => refreshProofState()}
@@ -193,7 +210,7 @@ export default function VersionWorkspacePage() {
 
         <div className="min-w-0 lg:col-span-4">
           <EvidenceRootCauseInspector
-            selectedStep={selectedStep}
+            selectedStep={selectedStep && traces.includes(selectedStep) ? selectedStep : null}
             reproPack={reproPack}
             releaseDecision={releaseDecision}
             readiness={readiness}

@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from app.aiqe.services.evidence_redactor import redact, redact_result, redact_text
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.pack_loader import stable_digest
 
 _UUID_RE = re.compile(
@@ -249,7 +250,7 @@ def _extract_report_steps(session_report: dict[str, Any]) -> list[dict[str, Any]
     for goal_row in session_report.get("sub_goal_results") or []:
         if not isinstance(goal_row, dict):
             continue
-        ev = goal_row.get("evidence") if isinstance(goal_row.get("evidence"), dict) else {}
+        ev = mapping_or_empty(goal_row.get("evidence"))
         clients = ev.get("clients") if isinstance(ev.get("clients"), dict) else None
         containers = list(clients.values()) if clients else [ev]
         for container in containers:
@@ -258,8 +259,8 @@ def _extract_report_steps(session_report: dict[str, Any]) -> list[dict[str, Any]
             for st in container.get("steps") or []:
                 if not isinstance(st, dict):
                     continue
-                st_ev = st.get("evidence") if isinstance(st.get("evidence"), dict) else {}
-                heal = st_ev.get("self_heal") if isinstance(st_ev.get("self_heal"), dict) else {}
+                st_ev = mapping_or_empty(st.get("evidence"))
+                heal = mapping_or_empty(st_ev.get("self_heal"))
                 collected.append(
                     {
                         "step_id": st.get("step_id", ""),
@@ -289,7 +290,7 @@ def build_fullstack_repro_pack(
 ) -> dict[str, Any]:
     """Assemble a redacted, sealed full-stack evidence repro pack with deduplicated defects."""
     pack_slug = str(session_report.get("pack_slug") or "")
-    resilience = session_report.get("resilience") if isinstance(session_report.get("resilience"), dict) else {}
+    resilience = mapping_or_empty(session_report.get("resilience"))
 
     eff_self_heal = list(
         self_heal_events if self_heal_events is not None else (resilience.get("self_heal_events") or [])

@@ -1,12 +1,11 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { Activity, Pause, Play, Square, Terminal } from 'lucide-react'
 import { toast } from 'sonner'
-import {
-  cancelOrchestrateSession,
-  createOrchestratePlan,
-  executeOrchestrateSession,
-  type RunTraceStepItem,
-} from '../api'
+import { cancelOrchestrateSession, type RunTraceStepItem } from '../api'
+import { createUnifiedRun, interveneUnifiedRun } from '../apiRuns'
+import { useOpenCreatedRun } from '../useOpenCreatedRun'
+import { BusinessPreview } from './BusinessReport'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { SandboxProbeModal } from './SandboxProbeModal'
 import { ScreenshotFilmstrip } from './ScreenshotFilmstrip'
@@ -44,12 +43,15 @@ export function WhiteboxTracePanel({
   onSelectStep,
   onSessionUpdated,
 }: Props) {
+  const { execute } = useProjectActions()
+  const openCreatedRun = useOpenCreatedRun()
   const { activePackSlug, activeEnvName } = useLiquidStore()
   const [instruction, setInstruction] = useState('只读验证本版本核心主链路、安全响应头与首屏图片加载')
   const [clients, setClients] = useState<string[]>(['desktop_chromium'])
   const [running, setRunning] = useState(false)
   const selected = sessions.find((s) => s.session_id === activeSessionId)
-  const canCancel = running || ['EXECUTE', 'RUNNING', 'QUEUED', 'PAUSED'].includes(String(selected?.state))
+  const canCancel = !running && ['EXECUTE', 'RUNNING', 'QUEUED', 'PAUSED', 'AWAITING_CONFIRM',
+    'AWAITING_CLARIFICATION'].includes(String(selected?.state))
   const [cancelling, setCancelling] = useState(false)
   const [probeOpen, setProbeOpen] = useState(false)
 
@@ -58,46 +60,35 @@ export function WhiteboxTracePanel({
   }
 
   const handleCancel = async () => {
-    if (!activeSessionId) {
-      setRunning(false)
-      return
-    }
+    if (!activeSessionId || !canCancel) return
     setCancelling(true)
     try {
-      await cancelOrchestrateSession(activeSessionId, '用户在白盒控制台手动终止执行')
+      if (selected?.mode === 'unified_run') await interveneUnifiedRun(activeSessionId, { action: 'cancel' })
+      else await cancelOrchestrateSession(activeSessionId, '用户在白盒控制台手动终止执行')
       toast.success(`会话 ${activeSessionId} 已标记终止`)
       onSessionUpdated(activeSessionId)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '终止会话失败')
     } finally {
       setCancelling(false)
-      setRunning(false)
     }
   }
 
+  const request = {
+    pack_slug: activePackSlug,
+    instruction: instruction.trim(),
+    environment: activeEnvName || 'test',
+    client_targets: clients.length ? clients : ['desktop_chromium'],
+    version_id: versionId || undefined,
+  }
+
   const handlePlanAndRun = async () => {
-    if (!instruction.trim()) {
-      toast.error('请输入自然语言测试指令')
-      return
-    }
+    if (!request.instruction || !request.pack_slug || running || !execute) return
     setRunning(true)
     try {
-      const planned = await createOrchestratePlan({
-        pack_slug: activePackSlug,
-        instruction: instruction.trim(),
-        environment: activeEnvName || 'test',
-        client_targets: clients.length ? clients : ['desktop_chromium'],
-        version_id: versionId || undefined,
-      })
-      const sid = String(planned.session_id || '')
-      const digest = String(planned.plan_digest || '')
-      if (sid && digest && planned.state === 'PLAN_FROZEN') {
-        await executeOrchestrateSession(sid, { plan_digest: digest, human_confirmed: true })
-        toast.success(`会话 ${sid} 执行完毕，白盒轨迹已持久化入库`)
-      } else {
-        toast.success(`会话 ${sid} 已生成规划（状态：${String(planned.state || 'CLARIFY')}）`)
-      }
-      if (sid) onSessionUpdated(sid)
+      const run = await createUnifiedRun(request)
+      onSessionUpdated(run.run_id)
+      openCreatedRun(run.run_id)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '执行测试会话失败')
     } finally {
@@ -135,7 +126,7 @@ export function WhiteboxTracePanel({
         </select>
       </div>
 
-      <div className="space-y-2">
+      {execute && <div className="space-y-2">
         <div className="flex flex-wrap items-center gap-2 lg-muted">
           <span>测试终端：</span>
           {[
@@ -156,6 +147,7 @@ export function WhiteboxTracePanel({
           onChange={(e) => setInstruction(e.target.value)}
           className="glass-sub w-full rounded-2xl px-3.5 py-2.5 text-sm focus:outline-none"
         />
+        <BusinessPreview body={request} />
         <div className="flex flex-wrap items-center justify-end gap-2">
           {onToggleLivePolling && (
             <GlassButton size="sm" onClick={onToggleLivePolling}>
@@ -167,18 +159,18 @@ export function WhiteboxTracePanel({
             <Terminal className="size-3.5" aria-hidden="true" />
             <span>Code-Act 沙盒探针</span>
           </GlassButton>
-          {(running || activeSessionId) && (
+          {activeSessionId && (
             <GlassButton variant="danger" size="sm" disabled={cancelling || !canCancel} title={!canCancel ? '当前无正在执行的会话' : '终止执行'} onClick={() => void handleCancel()}>
               <Square className="size-3" aria-hidden="true" />
               <span>{cancelling ? '终止中…' : '终止执行'}</span>
             </GlassButton>
           )}
-          <GlassButton variant="primary" size="sm" disabled={running} onClick={() => void handlePlanAndRun()}>
+          <GlassButton variant="primary" size="sm" disabled={running || !request.instruction || !request.pack_slug} onClick={() => void handlePlanAndRun()}>
             <Play className="size-3.5" aria-hidden="true" />
-            <span>{running ? '编排执行中…' : '规划并执行真实探测'}</span>
+            <span>{running ? '创建中…' : '在工作台执行测试'}</span>
           </GlassButton>
         </div>
-      </div>
+      </div>}
 
       <ScreenshotFilmstrip sessionId={activeSessionId} steps={screenshotSteps} onSelectStep={onSelectStep} />
 
@@ -215,7 +207,7 @@ export function WhiteboxTracePanel({
         )}
       </div>
       <SandboxProbeModal
-        open={probeOpen}
+        open={execute && probeOpen}
         sessionId={activeSessionId}
         versionId={versionId}
         onClose={() => setProbeOpen(false)}

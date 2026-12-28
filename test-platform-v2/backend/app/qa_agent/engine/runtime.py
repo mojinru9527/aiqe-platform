@@ -24,7 +24,7 @@ from threading import Event, Lock
 from typing import Any, Literal
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
@@ -41,6 +41,7 @@ from app.qa_agent.engine.llm_brain import diagnose_root_cause_with_llm
 from app.qa_agent.eval_revision import EvalCaseItem, EvalSuiteRevision
 from app.qa_agent.orchestrator import (
     OrchestrationSession,
+    SubGoalMode,
     SubGoalSpec,
     apply_clarifications,
 )
@@ -67,11 +68,22 @@ class _RunControl:
     pause_event: Event = field(default_factory=Event)
     cancel_event: Event = field(default_factory=Event)
     steering_queue: list[str] = field(default_factory=list)
+    live_artifacts: dict[str, dict[str, Any]] = field(default_factory=dict)
     lock: Lock = field(default_factory=Lock)
     status: str = "QUEUED"
 
     def __post_init__(self) -> None:
         self.pause_event.set()
+
+
+def _public_evidence(value: Any) -> Any:
+    """Keep private storage locations out of run payloads, including nested reports and events."""
+    if isinstance(value, dict):
+        manifest = "path" in value and "id" in value and ("sha256" in value or "mime_type" in value)
+        return {k: _public_evidence(v) for k, v in value.items() if not (manifest and k == "path")}
+    if isinstance(value, (list, tuple)):
+        return [_public_evidence(v) for v in value]
+    return value
 
 
 class AgentRuntime:
@@ -189,13 +201,27 @@ class AgentRuntime:
         for idx, case in enumerate(selected, start=1):
             oracle = case.oracle if isinstance(case.oracle, dict) else {}
             hint = str(oracle.get("execution_hint") or oracle.get("verifiability") or "")
-            if hint == "code_act":
-                mode: Literal["pack_v2_scenario", "declarative_suite", "react_subgoal", "code_act_sandbox"] = "code_act_sandbox"
+            mode: SubGoalMode
+            planned = oracle.get("business_plan")
+            reason = ""
+            if hint == "business_check":
+                mode = "business_check"
+                target_ref = f"case:{case.case_id}"
+                reason = oracle.get("block_reason") or ""
+                if planned and not reason:
+                    from app.qa_agent.business.contracts import FrozenPlan
+                    from app.qa_agent.business.planning import _channels
+
+                    frozen = FrozenPlan.model_validate(planned)
+                    missing = _channels(oracle.get("instruction", ""), frozen.definition, client_targets)
+                    reason = "、".join(missing)
+            elif hint == "code_act":
+                mode = "code_act_sandbox"
                 target_ref = f"sandbox:{case.case_id}"
             else:
                 mode = "react_subgoal"
                 target_ref = f"case:{case.case_id}"
-            steps_txt = "；".join(case.steps[:4])
+            steps_txt = "；".join(case.steps)
             excerpt = f"[{case.case_id}] {case.title}。步骤：{steps_txt}。预期：{oracle.get('expected_behavior', '')}"
             goals.append(
                 SubGoalSpec(
@@ -207,7 +233,9 @@ class AgentRuntime:
                     client_targets=list(client_targets or ["desktop_chromium"]),
                     step_budget=6,
                     required_roles=list(oracle.get("required_roles") or []),
-                    instruction_excerpt=excerpt[:240],
+                    instruction_excerpt=excerpt,
+                    business_plan=planned if mode == 'business_check' else None,
+                    block_reason=reason,
                 )
             )
         return goals, rev.pack_slug, f"定向实测用例：{', '.join(c.case_id for c in selected[:5])}"
@@ -220,7 +248,7 @@ class AgentRuntime:
         *,
         step_index: int | None = None,
     ) -> dict[str, Any]:
-        ev = self._broker.publish(run_id, event_type, payload, step_index=step_index)
+        ev = self._broker.publish(run_id, event_type, _public_evidence(payload), step_index=step_index)
         return ev.model_dump(mode="json")
 
     def _persist_session(
@@ -262,6 +290,52 @@ class AgentRuntime:
         if row is not None:
             row.state = status
         db.flush()
+
+    @staticmethod
+    def _claim_active(db: Session, project_id: int, run_id: str, expected: str | None = None) -> bool:
+        """Serialize short writes for this run, including cancellation across workers.
+
+        The first write opens the outer transaction even on SQLite's legacy driver.
+        A read inside an outermost SAVEPOINT could otherwise fail to upgrade its
+        WAL snapshot, or commit a learning signal independently of the report.
+        """
+        record = QaOrchestrationSessionRecord
+        stmt = update(record).where(
+            record.project_id == project_id,
+            record.session_id == run_id,
+            record.state.not_in(_TERMINAL_STATUSES),
+        )
+        if expected is not None:
+            stmt = stmt.where(record.state == expected)
+        result = db.execute(stmt.values(state=record.state).execution_options(synchronize_session=False))
+        return getattr(result, "rowcount", 0) == 1
+
+    def _commit_terminal(
+        self,
+        db: Session,
+        project_id: int,
+        version_id: str | None,
+        session: OrchestrationSession,
+        ctrl: _RunControl,
+        status: Literal["COMPLETED", "FAILED"],
+        payload: dict[str, Any],
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        run_id = session.session_id
+
+        def persist(event: dict[str, Any]) -> None:
+            events = [*self._broker.list_events(run_id)[-119:], event]
+            self._persist_session(
+                db, project_id=project_id, session=session, status=status, version_id=version_id,
+                extra={**(extra or {}), "events": events},
+            )
+            db.commit()
+
+        self._broker.publish(
+            run_id, "run_completed" if status == "COMPLETED" else "run_failed",
+            _public_evidence(payload), persist=persist,
+        )
+        ctrl.status = status
 
     def _write_back_case_result(
         self,
@@ -349,12 +423,18 @@ class AgentRuntime:
             session=session,
             status="RUNNING",
             version_id=version_id,
-            extra={"revision_id": revision_id, "attachments": list(attachments or ())},
+            extra={"revision_id": revision_id or session.revision_id, "attachments": attachments or session.attachments},
         )
+        # Never hold a SQLite writer lock while waiting for a browser, model or user.
+        db.commit()
 
         active_step_idx: list[int | None] = [None]
 
         def _on_exec_event(ev_type: str, ev_payload: dict[str, Any]) -> None:
+            manifest = ev_payload.pop("_artifact", None)
+            if isinstance(manifest, dict) and manifest.get("id"):
+                with ctrl.lock:
+                    ctrl.live_artifacts[str(manifest["id"])] = manifest
             self._emit_and_buffer(run_id, ev_type, ev_payload, step_index=active_step_idx[0])
 
         executors = build_default_executors(
@@ -374,24 +454,21 @@ class AgentRuntime:
         artifacts: list[dict[str, Any]] = []
         trace_steps: list[RunTraceStep] = []
 
+        def cancelled() -> dict[str, Any]:
+            # The intervening request owns the durable cancellation and its
+            # event. Do not overwrite that history with the worker's stale copy.
+            db.rollback()
+            ctrl.status = "CANCELLED"
+            session.state = "CANCELLED"
+            return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
+
         for idx, goal in enumerate(session.sub_goals):
             active_step_idx[0] = idx
-            # Cooperative cancel check
             if ctrl.cancel_event.is_set():
-                ctrl.status = "CANCELLED"
-                session.state = "CANCELLED"
-                self._emit_and_buffer(run_id, "run_cancelled", {"reason": "用户手动终止执行", "completed_steps": len(sub_results)})
-                self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
-                return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
-
-            # Cooperative pause wait
+                return cancelled()
             while not ctrl.pause_event.is_set():
                 if ctrl.cancel_event.is_set():
-                    ctrl.status = "CANCELLED"
-                    session.state = "CANCELLED"
-                    self._emit_and_buffer(run_id, "run_cancelled", {"reason": "暂停期间被用户终止"})
-                    self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
-                    return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
+                    return cancelled()
                 time.sleep(0.05)
 
             # Drain mid-run steering instructions
@@ -418,7 +495,19 @@ class AgentRuntime:
 
             t0 = time.perf_counter()
             try:
-                if goal.mode == "pack_v2_scenario":
+                if goal.mode == "business_check":
+                    from app.qa_agent.business.execution import blocked, run_business
+                    from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+                    scope = KnowledgeScope(project_id, pack.slug, version_id, session.environment)
+                    res = blocked(goal.block_reason) if goal.block_reason else run_business(
+                        db, pack, scope, run_id, goal.business_plan or {}, http_client_factory=http_client_factory,
+                        cancelled=ctrl.cancel_event.is_set,
+                        progress=lambda event, index=idx: self._emit_and_buffer(
+                            run_id, "thought", {"thought": f"读取 {event['source']} · {event['path']}"}, step_index=index
+                        ),
+                    )
+                elif goal.mode == "pack_v2_scenario":
                     targets_to_run = list(goal.client_targets) if goal.client_targets else ["desktop_chromium"]
                     per_client_res: list[dict[str, Any]] = []
                     for tc in targets_to_run:
@@ -481,20 +570,20 @@ class AgentRuntime:
                                for key in ("react_trace", "artifacts", "evidence_refs")},
                         }
             except Exception as exc:
-                res = {"outcome": "FAIL", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}:{str(exc)[:160]}", "teardown_verified": False}
+                res = {"outcome": "BLOCKED", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}", "teardown_verified": False}
 
-            # Re-check cooperative cancellation right after a long-running sub-goal finishes
-            # so a user cancel mid-step is NEVER overwritten with case write-back or COMPLETED.
-            if ctrl.cancel_event.is_set() or db.scalar(select(QaOrchestrationSessionRecord.state).where(
+            # An API request may cancel during remote IO. Serialize business
+            # findings and trace writes only after the collector has returned.
+            if ctrl.cancel_event.is_set():
+                return cancelled()
+            if goal.mode == "business_check":
+                if not self._claim_active(db, project_id, run_id):
+                    return cancelled()
+            elif db.scalar(select(QaOrchestrationSessionRecord.state).where(
                 QaOrchestrationSessionRecord.session_id == run_id,
                 QaOrchestrationSessionRecord.project_id == project_id,
             )) == "CANCELLED":
-                ctrl.status = "CANCELLED"
-                session.state = "CANCELLED"
-                self._emit_and_buffer(run_id, "run_cancelled", {"reason": "任务在步骤执行期间被用户终止", "completed_steps": len(sub_results)})
-                self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
-                db.commit()
-                return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
+                return cancelled()
 
             duration_ms = int(res.get("duration_ms") or (time.perf_counter() - t0) * 1000)
             outcome = str(res.get("outcome") or "BLOCKED")
@@ -511,6 +600,8 @@ class AgentRuntime:
                 ev = st_row["evidence"] if isinstance(st_row, dict) and isinstance(st_row.get("evidence"), dict) else {}
                 step_arts.extend(list(ev.get("artifacts") or []))
             artifacts.extend(step_arts)
+            with ctrl.lock:
+                ctrl.live_artifacts.update({str(a["id"]): a for a in step_arts if a.get("id")})
             screenshot_ref = str(res.get("screenshot_path") or "")
             if not screenshot_ref:
                 first_img = next((a for a in step_arts if str(a.get("mime_type") or "").startswith("image/")), None)
@@ -518,7 +609,12 @@ class AgentRuntime:
                     screenshot_ref = str(first_img.get("id") or "")
 
             rc_card_dict: dict[str, Any] | None = None
-            if outcome == "FAIL":
+            if goal.mode == "business_check" and res.get("business_result"):
+                from app.qa_agent.business.findings import reconcile
+                for finding in reconcile(db, scope, run_id, goal, res["business_result"]):
+                    findings.append(finding)
+                    self._emit_and_buffer(run_id, "defect_created", finding, step_index=idx)
+            if outcome == "FAIL" and goal.mode != "business_check":
                 from app.qa_agent.engine.knowledge_hub import classify_env_blocker
 
                 http_st = int(res.get("http_status") or 0)
@@ -595,7 +691,7 @@ class AgentRuntime:
                 "evidence": {
                     k: v
                     for k, v in res.items()
-                    if k in ("summary", "stdout", "stderr", "react_trace", "evidence_refs", "screenshot_path")
+                    if k in ("summary", "stdout", "stderr", "react_trace", "evidence_refs", "screenshot_path", "business_result")
                 },
             }
             sub_results.append(row_result)
@@ -686,30 +782,26 @@ class AgentRuntime:
             "sub_goal_results": sub_results,
             "artifacts": artifacts,
         }
+        from app.qa_agent.business.learning import observe
+
+        if not self._claim_active(db, project_id, run_id):
+            db.rollback()
+            row = self._load_session_row(db, project_id, run_id)
+            ctrl.status = row.state
+            if row.state == "CANCELLED":
+                session.state = "CANCELLED"
+            return self._build_run_response(session, row.state, artifacts, sub_results, findings)
+        report["learning"] = observe(db, project_id, version_id, session, report)
         report["report_proof"] = stable_digest(report)
         session.report = report
         session.state = "REPORT"
         final_status = "COMPLETED"
-        ctrl.status = final_status
-        self._emit_and_buffer(
-            run_id,
-            "run_completed",
-            {
-                "status": final_status,
-                "release_verdict": verdict,
-                "summary": report["summary"],
-                "findings_count": len(findings),
-            },
+        self._commit_terminal(
+            db, project_id, version_id, session, ctrl, "COMPLETED",
+            {"status": final_status, "release_verdict": verdict,
+             "summary": report["summary"], "findings_count": len(findings)},
+            {"revision_id": revision_id, "artifacts": artifacts},
         )
-        self._persist_session(
-            db,
-            project_id=project_id,
-            session=session,
-            status=final_status,
-            version_id=version_id,
-            extra={"revision_id": revision_id, "artifacts": artifacts},
-        )
-        db.commit()
         return self._build_run_response(session, final_status, artifacts, sub_results, findings)
 
     @staticmethod
@@ -720,7 +812,7 @@ class AgentRuntime:
         sub_results: list[dict[str, Any]],
         findings: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        return {
+        return _public_evidence({
             "run_id": session.session_id,
             "session_id": session.session_id,
             "pack_slug": session.pack_slug,
@@ -736,7 +828,7 @@ class AgentRuntime:
             "findings": findings,
             "artifacts": artifacts,
             "report": session.report,
-        }
+        })
 
     def start_run(
         self,
@@ -752,11 +844,21 @@ class AgentRuntime:
         environment: str = "test",
         client_targets: list[str] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        parent_run_id: str | None = None,
         sync_mode: bool = False,
         http_client_factory: Callable[[int], httpx.Client] | None = None,
         browser_visitor: Callable[..., dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_scope import assert_version
+        from app.qa_agent.engine.request_context import bind_request, prepare_attachments
+
         pack = self._resolve_pack(db, project_id, pack_slug)
+        assert_version(db, project_id, pack_slug, version_id)
+        attachments = prepare_attachments(attachments)
+        instruction, context = bind_request(
+            db, project_id=project_id, user_id=user_id, pack_slug=pack_slug, environment=environment,
+            version_id=version_id, instruction=instruction, attachments=attachments, parent_run_id=parent_run_id,
+        )
         run_id = f"run-{uuid.uuid4().hex[:12]}"
         ctrl = self._get_or_create_control(run_id)
         targets = list(client_targets or ["desktop_chromium"])
@@ -770,8 +872,12 @@ class AgentRuntime:
                 case_ids=case_ids,
                 client_targets=targets,
             )
-            if rev_slug and rev_slug != pack.slug:
-                pack = self._resolve_pack(db, project_id, rev_slug)
+            rev_row = db.get(QaEvalRevision, revision_id)
+            if (rev_slug and rev_slug != pack.slug) or not rev_row or rev_row.pack_slug != pack.slug or (
+                    rev_row.version_id and rev_row.version_id != version_id):
+                raise APIException(code=409, msg="评测修订与配置包或目标版本不一致", http_status=409)
+            for goal in sub_goals:
+                goal.original_instruction = "\n".join(v for v in (instruction, goal.instruction_excerpt) if v)
             eff_inst = (instruction or derived_inst).strip()
             session = OrchestrationSession(
                 session_id=run_id,
@@ -785,6 +891,13 @@ class AgentRuntime:
                 plan_digest=stable_digest([run_id, pack.slug, [g.sub_goal_id for g in sub_goals]]),
             )
             planning_provenance = {"mode": "CASE_TARGETED", "model_used": "", "degraded_reason": "", "rationale": "定向执行评测集用例", "knowledge_hits": [], "matched_endpoints_count": 0, "stats": {}}
+            if len(sub_goals) == 1 and sub_goals[0].mode == "business_check":
+                oracle = next(c["oracle"] for c in rev_row.revision_json["cases"] if c["case_id"] in case_ids)
+                planning_provenance["business_binding"] = oracle.get("business_binding") or {}
+                planning_provenance["mode"] = "BUSINESS_CHECK"
+            for goal in sub_goals:
+                if goal.mode == "business_check" and instruction.strip():
+                    goal.block_reason = "定向业务检查不能附加未冻结指令，请将新要求提交为独立任务"
         else:
             clean_inst = (instruction or "").strip()
             if len(clean_inst) < 2:
@@ -800,15 +913,30 @@ class AgentRuntime:
                     environment=environment,
                     client_targets=targets,
                     session_id=run_id,
+                    version_id=version_id,
+                    request_context=context,
                 )
             except ValueError as exc:
                 raise APIException(code=400, msg=str(exc), http_status=400) from exc
 
         from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 
+        from app.qa_agent.orchestrator import _compute_plan_digest
+
+        session.planning_provenance = planning_provenance or {}
+        session.request_context = context
+        session.attachments = attachments
+        session.revision_id = revision_id
+        session.case_ids = list(case_ids or [])
+        for goal in session.sub_goals:
+            goal.version_id = version_id
+            goal.original_instruction = goal.original_instruction or session.instruction
+        session.plan_digest = _compute_plan_digest(session)
+
         flywheel_rules = [
             r
-            for r in load_effective_knowledge_rules(db, project_id=project_id, pack_slug=pack.slug, pack=pack, max_rules=40)
+            for r in load_effective_knowledge_rules(db, project_id=project_id, pack_slug=pack.slug, pack=pack,
+                                                   max_rules=None, version_id=version_id, environment=environment)
             if r.get("source") in ("feedback_flywheel", "approved_heal")
         ]
         self._emit_and_buffer(
@@ -930,6 +1058,9 @@ class AgentRuntime:
 
             wdb = SessionLocal()
             try:
+                if not self._claim_active(wdb, project_id, run_id):
+                    wdb.rollback()
+                    return
                 self._run_sub_goals_and_finalize(
                     wdb,
                     project_id=project_id,
@@ -945,19 +1076,22 @@ class AgentRuntime:
                     browser_visitor=browser_visitor,
                 )
             except Exception as exc:
-                ctrl.status = "FAILED"
-                self._emit_and_buffer(
-                    run_id,
-                    "run_failed",
-                    {"error": f"{type(exc).__name__}: {str(exc)[:240]}"},
-                )
+                wdb.rollback()
+                # A failed transaction may contain SQL and bound values. Never
+                # expose it or the uncommitted verdict in events or history.
+                failure = {"error": f"任务未能正常结束，请复核步骤并重试（{type(exc).__name__}）"}
+                session.report = None
+                session.state = "TRIAGE"
                 try:
+                    if self._claim_active(wdb, project_id, run_id):
+                        self._commit_terminal(wdb, project_id, version_id, session, ctrl, "FAILED", failure)
+                except Exception as terminal_error:
                     wdb.rollback()
-                    self._persist_session(wdb, project_id=project_id, session=session, status="FAILED", version_id=version_id)
-                    wdb.commit()
-                except Exception as exc:
-                    wdb.rollback()
-                    logging.getLogger(__name__).warning("Failed to persist terminal run state: %s", type(exc).__name__)
+                    ctrl.status = "FAILED"
+                    self._emit_and_buffer(run_id, "run_failed", failure)
+                    logging.getLogger(__name__).warning(
+                        "Failed to persist terminal run state: %s", type(terminal_error).__name__
+                    )
             finally:
                 wdb.close()
 
@@ -995,6 +1129,12 @@ class AgentRuntime:
         if row.state in _TERMINAL_STATUSES:
             raise APIException(code=409, msg="RUN_TERMINAL: 任务已结束", http_status=409)
 
+        if action in ("confirm", "clarify") and row.state not in ("AWAITING_CLARIFICATION", "AWAITING_CONFIRM"):
+            raise APIException(code=409, msg="任务当前不需要补充或确认", http_status=409)
+        if not self._claim_active(db, project_id, run_id, row.state):
+            db.rollback()
+            raise APIException(code=409, msg="RUN_CHANGED: 任务状态已变化，请刷新后重试", http_status=409)
+
         if action == "pause":
             ctrl.pause_event.clear()
             ctrl.status = "PAUSED"
@@ -1016,15 +1156,19 @@ class AgentRuntime:
             return {"run_id": run_id, "status": "RUNNING", "action": action}
 
         if action == "cancel":
+            def persist_cancel(event: dict[str, Any]) -> None:
+                row.state = "CANCELLED"
+                data.update(state="CANCELLED", runtime_status="CANCELLED",
+                            events=[*self._broker.list_events(run_id)[-119:], event])
+                row.session_json = data
+                db.commit()
+
+            self._broker.publish(
+                run_id, "run_cancelled", {"reason": str(body.get("reason") or "用户手动终止")}, persist=persist_cancel,
+            )
             ctrl.cancel_event.set()
             ctrl.pause_event.set()
             ctrl.status = "CANCELLED"
-            row.state = "CANCELLED"
-            data["runtime_status"] = "CANCELLED"
-            data["state"] = "CANCELLED"
-            row.session_json = data
-            self._emit_and_buffer(run_id, "run_cancelled", {"reason": str(body.get("reason") or "用户手动终止")})
-            db.commit()
             return {"run_id": run_id, "status": "CANCELLED", "action": action}
 
         if action == "steer":
@@ -1049,7 +1193,26 @@ class AgentRuntime:
                     if q.blocking and not q.resolved:
                         answers[q.question_id] = q.options[0] if q.options else True
             pack = self._resolve_pack(db, project_id, session.pack_slug)
-            updated = apply_clarifications(pack, session, answers)
+            if any(q.question_id.startswith("business_") for q in session.clarifications):
+                from app.qa_agent.business.planning import apply_decision, decide
+                from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+                if session.request_context.get("user_id") != user_id:
+                    raise APIException(code=403, msg="请由发起用户补充对象或规则", http_status=403)
+                for question in session.clarifications:
+                    key = question.question_id
+                    if action != "clarify" or not isinstance(answers.get(key), str) or not answers[key].strip():
+                        raise APIException(code=422, msg="请明确选择适用规则或提供业务编号", http_status=422)
+                    name = "chosen_rule" if key == "business_rule" else "chosen_subject"
+                    session.request_context[name] = answers[key].strip()
+                decision = decide(db, pack, KnowledgeScope(project_id, pack.slug, row.version_id, session.environment),
+                                  session.instruction, targets=session.client_targets, context=session.request_context)
+                if not decision:
+                    raise APIException(code=409, msg="原规则已变化，请重新发起任务", http_status=409)
+                apply_decision(session, decision, session.planning_provenance)
+                updated = session
+            else:
+                updated = apply_clarifications(pack, session, answers)
             if updated.state == "CLARIFY":
                 ctrl.status = "AWAITING_CLARIFICATION"
                 self._persist_session(
@@ -1155,7 +1318,7 @@ class AgentRuntime:
                 can_crystallize = True
             except APIException:
                 can_crystallize = False
-        return {
+        return _public_evidence({
             "run_id": run_id,
             "pack_slug": row.pack_slug,
             "environment": row.environment,
@@ -1168,13 +1331,23 @@ class AgentRuntime:
             "can_crystallize": can_crystallize,
             "report": js.get("report"),
             "stream_url": f"/api/v1/qa-agent/v2/runs/{run_id}/events",
-        }
+        })
 
     def get_run_artifact_file(self, db: Session, *, project_id: int, run_id: str, artifact_id: str) -> tuple[Path, str]:
         row = self._load_session_row(db, project_id, run_id)
         js = row.session_json if isinstance(row.session_json, dict) else {}
         artifacts = list(js.get("artifacts") or ())
-        target_art = next((a for a in artifacts if str(a.get("id")) == artifact_id), None)
+        matches = [a for a in artifacts if str(a.get("id")) == artifact_id]
+        if len(matches) > 1:
+            raise APIException(code=409, msg="ARTIFACT_AMBIGUOUS: 历史证据编号重复，需重新采集", http_status=409)
+        target_art = matches[0] if matches else None
+        if target_art is None and row.state not in _TERMINAL_STATUSES:
+            # The project-scoped DB lookup above must succeed before consulting the live index.
+            with self._lock:
+                ctrl = self._controls.get(run_id)
+            if ctrl is not None:
+                with ctrl.lock:
+                    target_art = ctrl.live_artifacts.get(artifact_id)
         if target_art is None:
             raise APIException(code=404, msg=f"ARTIFACT_NOT_FOUND: 未找到证据 {artifact_id}", http_status=404)
         raw_path = str(target_art.get("path") or "")
@@ -1188,6 +1361,10 @@ class AgentRuntime:
             raise APIException(code=403, msg="ARTIFACT_PATH_FORBIDDEN", http_status=403) from exc
         if not candidate.is_file():
             raise APIException(code=404, msg="ARTIFACT_FILE_MISSING", http_status=404)
+        if target_art.get("sha256"):
+            with candidate.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != target_art["sha256"]:
+                    raise APIException(code=409, msg="ARTIFACT_INTEGRITY: 证据摘要不一致", http_status=409)
         mime = str(target_art.get("mime_type") or mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
         return candidate, mime
 
@@ -1206,6 +1383,15 @@ class AgentRuntime:
                 msg="CRYSTALLIZE_NOT_PASSED: 当前任务存在失败步骤或无任何真实通过步骤，拒绝固化为回归套件",
                 http_status=422,
             )
+        if any(goal.get("business_plan") for goal in (js.get("sub_goals") or [])):
+            from sqlalchemy.orm import object_session
+            from app.qa_agent.business.regression import compile_suite, validate_suite
+            from app.qa_agent.pack_loader import dump_suite_yaml
+
+            business_suite = compile_suite(js, clean_sid, eff_name, eff_desc)
+            validate_suite(object_session(row), row.project_id, pack, business_suite, row.environment)
+            return business_suite, dump_suite_yaml(business_suite)
+
         react_trace: list[dict[str, Any]] = []
         for sr in passing_results:
             ev = sr["evidence"] if isinstance(sr.get("evidence"), dict) else {}
@@ -1588,10 +1774,10 @@ class AgentRuntime:
         report["report_proof"] = stable_digest(report)
         session.report = report
         session.state = "REPORT"
-        ctrl.status = "COMPLETED"
-        self._emit_and_buffer(run_id, "run_completed", {"status": "COMPLETED", "release_verdict": verdict, "summary": report["summary"]})
-        self._persist_session(db, project_id=project_id, session=session, status="COMPLETED", version_id=version_id)
-        db.commit()
+        self._commit_terminal(
+            db, project_id, version_id, session, ctrl, "COMPLETED",
+            {"status": "COMPLETED", "release_verdict": verdict, "summary": report["summary"]},
+        )
         return self._build_run_response(session, "COMPLETED", [], report["sub_goal_results"], findings)
 
     def search_knowledge(
@@ -1602,11 +1788,14 @@ class AgentRuntime:
         pack_slug: str,
         query: str,
         top_k: int = 8,
+        version_id: str | None = None,
+        environment: str = "test",
     ) -> dict[str, Any]:
         from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
         pack = self._resolve_pack(db, project_id, pack_slug) if pack_slug else None
-        return retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k)
+        return retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k,
+                                       version_id=version_id, environment=environment)
 
     def create_knowledge_rule(
         self,
@@ -1617,6 +1806,8 @@ class AgentRuntime:
         title: str,
         detail: str = "",
         redline: bool = False,
+        version_id: str | None = None,
+        environment: str = "test",
         applied_by: str = "qa-engineer",
     ) -> dict[str, Any]:
         from app.qa_agent.engine.knowledge_hub import create_custom_knowledge_rule
@@ -1628,6 +1819,8 @@ class AgentRuntime:
             title=title,
             detail=detail,
             redline=redline,
+            version_id=version_id,
+            environment=environment,
             applied_by=applied_by,
         )
 

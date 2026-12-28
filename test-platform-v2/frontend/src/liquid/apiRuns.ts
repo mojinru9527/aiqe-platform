@@ -47,13 +47,15 @@ export interface UnifiedRunStepRecord {
   thought?: string
   action?: Record<string, unknown>
   observation?: Record<string, unknown>
-  assertions?: Array<{ label?: string; expected?: unknown; actual?: unknown; passed?: boolean }>
+  assertions?: Array<{ label?: string; expected?: unknown; actual?: unknown; passed?: boolean; status?: string; source?: string }>
   screenshot_path?: string
   duration_ms?: number
 }
 
 export interface UnifiedRunArtifact {
   id: string
+  step_id?: string
+  sha256?: string
   name?: string
   kind?: string
   mime_type?: string
@@ -94,11 +96,13 @@ export interface UnifiedRunSnapshot {
     summary?: { total_sub_goals?: number; passed?: number; failed?: number; blocked?: number }
     findings?: Array<Record<string, unknown>>
     sub_goal_results?: Array<Record<string, unknown>>
+    learning?: { id?: string; title: string; kind: string }[]
   } | null
   stream_url: string
 }
 
 export interface UnifiedRunCreatePayload {
+  parent_run_id?: string
   pack_slug: string
   instruction?: string
   version_id?: string

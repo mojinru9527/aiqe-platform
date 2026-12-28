@@ -205,8 +205,8 @@ def _build_lifecycle_expansion_cases(
             f"【状态机·续费与重激活】{entity}生效中续费顺延、过期后重新开通即时恢复",
             f"准备生效中与已过期两类{entity}测试账号（受控测试环境，严禁生产真实扣费，pack={pack_slug}）",
             [
-                f"核验生效中账号续费后到期时间在原截止时间基础上正确顺延累加",
-                f"核验已过期账号重新激活后状态立即由 EXPIRED 转为 ACTIVE，前端与接口同步恢复特权",
+                "核验生效中账号续费后到期时间在原截止时间基础上正确顺延累加",
+                "核验已过期账号重新激活后状态立即由 EXPIRED 转为 ACTIVE，前端与接口同步恢复特权",
                 "验证接口异常/超时场景下不重复扣费且状态最终一致",
             ],
             {
@@ -290,7 +290,9 @@ def _build_business_case_spec(pt: RequirementPoint, pack_slug: str) -> tuple[str
     is_redline = bool(_REDLINE_PATH_RE.search(text))
     needs_etag = bool(_ETAG_HINT_RE.search(text))
     is_interactive = bool(_INTERACTIVE_HINT_RE.search(text))
-    is_homepage_only = bool(_HOMEPAGE_ONLY_RE.search(text)) and not is_interactive
+    from app.qa_agent.engine.evidence_policy import status_only
+
+    is_homepage_only = bool(_HOMEPAGE_ONLY_RE.search(text)) and not is_interactive and status_only(text)
 
     has_custom_oracle = bool(pt.expected_oracle) and set(pt.expected_oracle.keys()) != {"expected_behavior"}
     base_oracle = dict(pt.expected_oracle or {"expected_behavior": text})
@@ -327,14 +329,13 @@ def _build_business_case_spec(pt: RequirementPoint, pack_slug: str) -> tuple[str
         ]
         return pre, steps, base_oracle
 
-    if paths and not is_interactive:
+    if paths and not is_interactive and status_only(text, paths, base_oracle.get("expected_status")):
         if not has_custom_oracle:
             base_oracle["verifiability"] = "http_endpoint"
         pre = f"目标环境已通过 Preflight 体检（pack={pack_slug}，探测路径={', '.join(paths)}）"
         steps = [
             f"向目标接口/页面路径发起只读探测：{', '.join(paths)}",
-            "校验 HTTP 状态码、响应体契约与业务字段完整性",
-            "核验目标业务语义：" + text[:100],
+            "逐一核验只读路径的 HTTP 状态码，不推断业务字段、权限或页面内容",
         ]
         return pre, steps, base_oracle
 
@@ -344,7 +345,7 @@ def _build_business_case_spec(pt: RequirementPoint, pack_slug: str) -> tuple[str
         pre = f"目标环境已通过 Preflight 体检（pack={pack_slug}）"
         steps = [
             "访问目标站点首页并采集 HTTP 状态码与首包耗时",
-            "校验页面非空且无 5xx 服务端异常",
+            "确认目标地址直接返回 HTTP 2xx 状态",
         ]
         return pre, steps, base_oracle
 
@@ -511,7 +512,7 @@ def generate_eval_suite(
         )
     else:
         # 1. Functional cases mapped 1:1 to every requirement point (business-aware!)
-        for idx, pt in enumerate(points, start=1):
+        for pt in points:
             pre, steps, oracle = _build_business_case_spec(pt, pack_slug)
             cases.append(
                 EvalCaseItem(
@@ -644,9 +645,7 @@ def diff_eval_revisions(
             and (prev_pts_by_id.get(pt.point_id) is None or prev_pts_by_id[pt.point_id].text.strip() == pt.text.strip())
         ):
             # UNCHANGED: inherit previous PASS / MANUAL_PASS & evidence cleanly!
-            inherited_status: CaseExecStatus = (
-                prev_case.status if prev_case.status in ("PASS", "MANUAL_PASS") else prev_case.status
-            )
+            inherited_status: CaseExecStatus = prev_case.status
             merged_cases.append(
                 prev_case.model_copy(
                     update={

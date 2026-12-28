@@ -5,6 +5,11 @@ import { importOnboardingDoc, type ImportedDocResult, type OnboardingDiscoverRes
 import { GlassBadge, GlassButton } from '../primitives'
 
 interface Props {
+  allowPrivate: boolean
+  hasWeb: boolean
+  importedDoc: ImportedDocResult | null
+  uploadedName: string
+  onUploadName: (name: string) => void
   useBrowser: boolean
   discovering: boolean
   discoverRes: OnboardingDiscoverResult | null
@@ -20,6 +25,7 @@ interface Props {
 }
 
 export function OnboardingStep2Discovery({
+  hasWeb, allowPrivate, importedDoc, uploadedName, onUploadName,
   useBrowser,
   discovering,
   discoverRes,
@@ -34,53 +40,42 @@ export function OnboardingStep2Discovery({
   onNext,
 }: Props) {
   const [parsing, setParsing] = useState(false)
-  const [importedDoc, setImportedDoc] = useState<ImportedDocResult | null>(null)
-  const [uploadedName, setUploadedName] = useState('')
-
-  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const text = await file.text()
-    setUploadedName(file.name)
-    onPrdTextChange(text.slice(0, 60000))
-    setParsing(true)
-    try {
-      const res = await importOnboardingDoc({ filename: file.name, content: text })
-      setImportedDoc(res)
-      onDocImported(res)
-      toast.success(`已解析 ${file.name}：提取 ${res.rules.length} 条规则（红线 ${res.redline_count} 条）、${res.endpoints.length} 个接口`)
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '解析文档失败')
-    } finally {
-      setParsing(false)
+  const parse = async (content: string, filename: string, advance = false) => {
+    if (!content.trim() && !openApiUrl.trim()) {
+      if (advance) onNext()
+      return
     }
-  }
-
-  const handleParseInline = async () => {
-    if (!prdText.trim() && !openApiUrl.trim()) {
-      toast.error('请先填写 OpenAPI 地址或粘贴 PRD 需求正文')
+    if (content.length > 500000) {
+      toast.error('正文超过 50 万字符，请拆分后再导入')
       return
     }
     setParsing(true)
     try {
-      const res = await importOnboardingDoc({
-        filename: uploadedName || 'inline-prd.md',
-        content: prdText,
-        openapi_url: openApiUrl.trim() || undefined,
+      const doc = await importOnboardingDoc({
+        content, filename: filename || 'inline-prd.md',
+        openapi_url: openApiUrl.trim() || undefined, allow_private: allowPrivate,
       })
-      setImportedDoc(res)
-      onDocImported(res)
-      toast.success(`文档解析完成：提取 ${res.rules.length} 条业务规则（含 ${res.redline_count} 条安全红线）`)
+      onDocImported(doc)
+      if (advance) onNext()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '解析文档/契约失败')
-    } finally {
-      setParsing(false)
-    }
+      toast.error(err instanceof Error ? err.message : '解析失败，请检查资料后重试')
+    } finally { setParsing(false) }
+  }
+
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    e.target.value = ''
+    if (file.size > 2000000) { toast.error('文件过大，请按 50 万字符以内拆分后导入'); return }
+    const text = await file.text()
+    onUploadName(file.name)
+    onPrdTextChange(text)
+    await parse(text, file.name)
   }
 
   return (
     <div className="space-y-4">
-      <div
+      {hasWeb ? <div
         className="glass-sub flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
         style={{ borderColor: 'var(--lg-accent)' }}
       >
@@ -99,7 +94,7 @@ export function OnboardingStep2Discovery({
           <Compass className="size-3.5" aria-hidden="true" />
           <span>{discovering ? '勘探中…' : '一键自动勘探环境'}</span>
         </GlassButton>
-      </div>
+      </div> : <p className="lg-muted">未填写 Web 入口，已跳过页面勘探。可以直接导入接口契约和需求。</p>}
 
       {discoverRes && (
         <div className="glass-sub space-y-2 rounded-2xl p-3">
@@ -132,13 +127,13 @@ export function OnboardingStep2Discovery({
               <span>上传 .md / .yaml / .json</span>
               <input
                 aria-label="上传需求或接口文档"
-                type="file"
+                type="file" disabled={parsing}
                 accept=".md,.txt,.yaml,.yml,.json"
                 onChange={(e) => void handleFileUpload(e)}
                 className="hidden"
               />
             </label>
-            <GlassButton size="sm" disabled={parsing || (!prdText.trim() && !openApiUrl.trim())} onClick={() => void handleParseInline()}>
+            <GlassButton size="sm" disabled={parsing || (!prdText.trim() && !openApiUrl.trim())} onClick={() => void parse(prdText, uploadedName)}>
               <span>{parsing ? '解析中…' : '解析文档 / OpenAPI'}</span>
             </GlassButton>
           </div>
@@ -149,7 +144,7 @@ export function OnboardingStep2Discovery({
           <input
             aria-label="OpenAPI 文档地址"
             placeholder="https://api-staging.example.org/openapi.json"
-            value={openApiUrl}
+            value={openApiUrl} disabled={parsing}
             onChange={(e) => onOpenApiUrlChange(e.target.value)}
             className="glass-pill w-full rounded-xl px-3 py-1.5 font-mono text-xs focus:outline-none"
           />
@@ -161,7 +156,7 @@ export function OnboardingStep2Discovery({
             rows={4}
             placeholder="例如：1. 支付订阅接口 /pay/subscribe 禁止自动化真实扣费；2. 会员高清线路（开发中）"
             value={prdText}
-            onChange={(e) => onPrdTextChange(e.target.value)}
+            disabled={parsing} onChange={(e) => { onUploadName(''); onPrdTextChange(e.target.value) }}
             className="glass-pill w-full rounded-xl px-3 py-2 text-xs focus:outline-none"
           />
         </label>
@@ -180,7 +175,7 @@ export function OnboardingStep2Discovery({
 
       <div className="flex items-center justify-between">
         <GlassButton onClick={onPrev}>上一步</GlassButton>
-        <GlassButton variant="primary" onClick={onNext}>下一步：AI 认知校对与一键体检</GlassButton>
+        <GlassButton variant="primary" disabled={parsing || discovering} onClick={() => importedDoc ? onNext() : void parse(prdText, uploadedName, true)}>下一步：AI 认知校对与一键体检</GlassButton>
       </div>
     </div>
   )

@@ -42,7 +42,8 @@ class VectorStore(ABC):
 
     @abstractmethod
     def search(
-        self, db: Session, *, project_id: int, query_vec, top_k: int = 8, chunk_type: str | None = None
+        self, db: Session, *, project_id: int, query_vec, top_k: int = 8, chunk_type: str | None = None,
+        source_ids: set[int] | None = None,
     ) -> list[VectorSearchResult]:
         """向量检索：项目内全部 chunk（不按 status 过滤，与 keyword 召回一致），按余弦降序返回 top_k。"""
 
@@ -76,7 +77,8 @@ class SqliteVectorStore(VectorStore):
         return res.rowcount or 0
 
     def search(
-        self, db: Session, *, project_id: int, query_vec, top_k: int = 8, chunk_type: str | None = None
+        self, db: Session, *, project_id: int, query_vec, top_k: int = 8, chunk_type: str | None = None,
+        source_ids: set[int] | None = None,
     ) -> list[VectorSearchResult]:
         import numpy as np
 
@@ -89,6 +91,9 @@ class SqliteVectorStore(VectorStore):
         )
         if chunk_type:
             q = q.where(KnowledgeChunk.chunk_type == chunk_type)
+        if source_ids is not None:
+            q = q.where(KnowledgeChunk.project_id == project_id, KnowledgeChunk.status == "active",
+                        KnowledgeChunk.is_deleted.is_(False), KnowledgeChunk.source_id.in_(source_ids))
         rows = db.execute(q).all()
         if not rows:
             return []

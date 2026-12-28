@@ -12,12 +12,13 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
 from app.models.qa_governance import QaHealPatchReview, QaKnowledgeFeedbackLog
 from app.qa_agent import governance_store
+from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 from app.qa_agent.pack_loader import load_pack_business_rules
 from app.qa_agent.schema import ProjectPackConfig
 
@@ -32,19 +33,24 @@ def load_effective_knowledge_rules(
     project_id: int,
     pack_slug: str,
     pack: ProjectPackConfig | None = None,
-    max_rules: int = 40,
+    max_rules: int | None = 40,
+    version_id: str | None = None,
+    environment: str = "test",
+    include_superseded_references: bool = False,
 ) -> list[dict[str, Any]]:
     """Return deduplicated knowledge rules ordered: flywheel feedback -> approved heals -> pack baseline."""
     slug = (pack_slug or (pack.slug if pack is not None else "")).strip()
+    scope = KnowledgeScope(project_id, slug, version_id, environment)
     ordered: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
+    revoked: set[str] = set()
 
     def _append(rule: dict[str, Any]) -> None:
         title = str(rule.get("title") or "").strip()
         if not title:
             return
         key = _norm_title(title)
-        if key in seen_titles:
+        if key in revoked or (key in seen_titles and not include_superseded_references):
             return
         seen_titles.add(key)
         ordered.append(rule)
@@ -56,14 +62,19 @@ def load_effective_knowledge_rules(
                 .where(
                     QaKnowledgeFeedbackLog.project_id == int(project_id),
                     QaKnowledgeFeedbackLog.item_type == "rule",
+                    QaKnowledgeFeedbackLog.payload_json["pack_slug"].as_string() == slug,
+                    or_(QaKnowledgeFeedbackLog.version_id.is_(None), QaKnowledgeFeedbackLog.version_id == version_id),
                 )
-                .order_by(QaKnowledgeFeedbackLog.applied_at.desc())
-                .limit(max(1, max_rules * 2))
+                .order_by(QaKnowledgeFeedbackLog.version_id.is_(None), QaKnowledgeFeedbackLog.applied_at.desc(),
+                          QaKnowledgeFeedbackLog.id.desc())
             )
             for row in db.execute(stmt).scalars().all():
                 payload = row.payload_json if isinstance(row.payload_json, dict) else {}
-                row_pack = str(payload.get("pack_slug") or "").strip()
-                if slug and row_pack and row_pack != slug:
+                if payload.get("review_status") == "revoked":
+                    if scope.allows({**payload, "review_status": "approved"}):
+                        revoked.add(_norm_title(row.title))
+                    continue
+                if not scope.allows(payload) or payload.get("source") == "sub_goal_result":
                     continue
                 detail = str(
                     payload.get("detail")
@@ -78,7 +89,11 @@ def load_effective_knowledge_rules(
                     {
                         "id": str(row.id),
                         "title": row.title,
-                        "detail": detail[:500],
+                        "detail": detail,
+                        "version_id": row.version_id,
+                        "redline": bool(payload.get("redline")),
+                        "aliases": payload.get("aliases") or [],
+                        "authority": "lead" if rule_src == "feedback_flywheel" else "reference",
                         "source": rule_src,
                         "applied_by": str(row.applied_by or ""),
                     }
@@ -94,12 +109,13 @@ def load_effective_knowledge_rules(
                     QaHealPatchReview.status == "APPROVED",
                 )
                 .order_by(QaHealPatchReview.updated_at.desc())
-                .limit(max(1, max_rules))
             )
             if slug:
                 heal_stmt = heal_stmt.where(QaHealPatchReview.pack_slug == slug)
             for hrow in db.execute(heal_stmt).scalars().all():
                 hp = hrow.payload_json if isinstance(hrow.payload_json, dict) else {}
+                if not scope.allows(hp, bound=True):
+                    continue
                 page_ref = str(hp.get("page_ref") or "").strip()
                 control_ref = str(hp.get("control_ref") or "").strip()
                 new_sel = str(hp.get("new_selector") or hp.get("after_selector") or "").strip()
@@ -123,26 +139,31 @@ def load_effective_knowledge_rules(
         sources = getattr(pack, "sources", None)
         if sources is not None and isinstance(getattr(sources, "business_rules", None), list):
             baseline_rules = [r for r in sources.business_rules if isinstance(r, dict)]
-    if not baseline_rules and slug:
+    if not baseline_rules and slug and pack is None:
         try:
             baseline_rules = load_pack_business_rules(slug)
         except Exception:
             baseline_rules = []
 
     for idx, br in enumerate(baseline_rules, start=1):
+        if not scope.allows(br, bound=True):
+            continue
         title = str(br.get("title") or br.get("name") or br.get("id") or f"Rule-{idx}").strip()
         detail = str(br.get("detail") or br.get("description") or br.get("rule") or title).strip()
         _append(
             {
                 "id": str(br.get("id") or f"pack-rule-{idx}"),
                 "title": title[:240],
-                "detail": detail[:500],
+                "detail": detail,
+                "aliases": br.get("aliases") or [],
+                "source_digest": br.get("source_digest"),
+                "authority": "reference",
                 "source": "pack_baseline",
                 "applied_by": "pack",
             }
         )
 
-    return ordered[: max(1, int(max_rules))]
+    return ordered if max_rules is None else ordered[: max(1, int(max_rules))]
 
 
 def load_approved_selector_overrides(
@@ -150,12 +171,15 @@ def load_approved_selector_overrides(
     *,
     project_id: int,
     pack_slug: str,
+    version_id: str | None = None,
+    environment: str = "test",
 ) -> dict[str, str]:
     """Return mapping `{"<page_ref>.<control_ref>": "<new_selector>"}` from approved heal reviews."""
     if db is None:
         return {}
     slug = (pack_slug or "").strip()
     overrides: dict[str, str] = {}
+    scope = KnowledgeScope(project_id, slug, version_id, environment)
     try:
         stmt = (
             select(QaHealPatchReview)
@@ -164,12 +188,13 @@ def load_approved_selector_overrides(
                 QaHealPatchReview.status == "APPROVED",
             )
             .order_by(QaHealPatchReview.updated_at.desc())
-            .limit(100)
         )
         if slug:
             stmt = stmt.where(QaHealPatchReview.pack_slug == slug)
         for row in db.execute(stmt).scalars().all():
             payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+            if not scope.allows(payload, bound=True):
+                continue
             new_sel = str(payload.get("new_selector") or payload.get("after_selector") or "").strip()
             if not new_sel:
                 continue
@@ -234,15 +259,18 @@ def derive_run_feedback_candidates(
             if not isinstance(sr, dict):
                 continue
             outcome = str(sr.get("outcome") or "").upper()
-            if outcome not in ("PASS", "FAIL"):
+            # Runtime feedback is an observation, never an oracle learned from a 200.
+            summary = ((sr.get("evidence") or {}).get("summary") or {})
+            if outcome not in ("PASS", "FAIL") or not summary.get("verified_checks"):
                 continue
             st_title = str(sr.get("title") or sr.get("sub_goal_id") or "").strip()
             reason = str(sr.get("reason") or f"实测结论：{outcome}").strip()
-            prefix = "回归防线" if outcome == "FAIL" else "已验证基线"
+            prefix = "待复核反例" if outcome == "FAIL" else "待复核运行观察"
             _add(
                 f"{prefix}：{st_title}" if st_title else reason[:120],
                 {
                     "source": "sub_goal_result",
+                    "review_status": "pending",
                     "outcome": outcome,
                     "detail": reason[:400],
                     "target_ref": str(sr.get("target_ref") or ""),
@@ -271,6 +299,8 @@ def record_run_flywheel_feedback(
                 continue
             payload = dict(raw.get("payload") or {}) if isinstance(raw.get("payload"), dict) else {}
             payload.setdefault("pack_slug", pack_slug)
+            payload["source"] = "runtime_feedback"
+            payload["review_status"] = "pending"
             resolved_items.append(
                 {
                     "item_type": str(raw.get("item_type") or "rule"),

@@ -14,6 +14,7 @@ export interface QaTargetBoundary {
   prod_origins: string[]
   denied_paths: string[]
   allowed_read_post_paths: string[]
+  allow_private_cidrs?: string[]
   admin_read_menu_paths?: string[]
   max_response_bytes: number
   default_headers: Record<string, string>
@@ -46,7 +47,7 @@ export interface QaPackSummary {
   display_name: string
   description: string
   platforms: string[]
-  environments: Record<string, { name: string; is_production: boolean; web_url: string; api_url: string; admin_url: string; swagger_url?: string }>
+  environments: Record<string, { name: string; is_production: boolean; web_url: string; api_url: string; admin_url: string; swagger_url?: string; extra_urls?: Record<string, string> }>
   risk_policy: QaRiskPolicy
   target_boundary: QaTargetBoundary
   suite_count: number

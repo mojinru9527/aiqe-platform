@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.change_impact import ChangeImpactReport
 from app.qa_agent.pack_loader import stable_digest
 from app.qa_agent.repro_pack import compute_defect_fingerprint
@@ -109,7 +110,7 @@ def extract_patch_records_from_report(session_report: dict[str, Any]) -> list[Pa
     """Extract normalized `PENDING_REVIEW` patch records from a completed session report."""
     pack_slug = str(session_report.get("pack_slug") or "")
     session_id = str(session_report.get("session_id") or "")
-    resilience = session_report.get("resilience") if isinstance(session_report.get("resilience"), dict) else {}
+    resilience = mapping_or_empty(session_report.get("resilience"))
     events = resilience.get("self_heal_events") or []
 
     records: list[PatchReviewRecord] = []
@@ -280,10 +281,10 @@ def _extract_report_fingerprints(report: dict[str, Any]) -> set[str]:
 
 
 def _report_pass_and_flaky_rates(report: dict[str, Any]) -> tuple[float, float]:
-    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    summary = mapping_or_empty(report.get("summary"))
     total = int(summary.get("total_sub_goals") or 0)
     passed = int(summary.get("passed") or 0)
-    resilience = report.get("resilience") if isinstance(report.get("resilience"), dict) else {}
+    resilience = mapping_or_empty(report.get("resilience"))
     flaky_events = resilience.get("flaky_events") or []
 
     # Count total executed steps if available for flaky denominator; fallback to total sub-goals
@@ -291,7 +292,7 @@ def _report_pass_and_flaky_rates(report: dict[str, Any]) -> tuple[float, float]:
     for goal in report.get("sub_goal_results") or []:
         if not isinstance(goal, dict):
             continue
-        ev = goal.get("evidence") if isinstance(goal.get("evidence"), dict) else {}
+        ev = mapping_or_empty(goal.get("evidence"))
         clients = ev.get("clients") if isinstance(ev.get("clients"), dict) else None
         containers = list(clients.values()) if clients else [ev]
         for c in containers:
@@ -318,7 +319,7 @@ def evaluate_release_readiness(
     pack_slug = str(session_report.get("pack_slug") or "")
     environment = str(session_report.get("environment") or "test")
 
-    summary = session_report.get("summary") if isinstance(session_report.get("summary"), dict) else {}
+    summary = mapping_or_empty(session_report.get("summary"))
     total = int(summary.get("total_sub_goals") or 0)
     passed = int(summary.get("passed") or 0)
     failed = int(summary.get("failed") or 0)
@@ -329,7 +330,7 @@ def evaluate_release_readiness(
         1 for r in sub_results if isinstance(r, dict) and r.get("teardown_verified") is False
     )
 
-    resilience = session_report.get("resilience") if isinstance(session_report.get("resilience"), dict) else {}
+    resilience = mapping_or_empty(session_report.get("resilience"))
     cb = resilience.get("circuit_breaker") if isinstance(resilience.get("circuit_breaker"), dict) else None
     cb_tripped = bool(cb and cb.get("state") == "OPEN")
 

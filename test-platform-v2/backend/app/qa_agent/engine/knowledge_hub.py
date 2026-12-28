@@ -25,7 +25,9 @@ from app.qa_agent.engine.flywheel import (
     load_approved_selector_overrides,
     load_effective_knowledge_rules,
 )
+from app.qa_agent.engine.knowledge_scope import KnowledgeScope, assert_version, metadata, project_evidence
 from app.qa_agent.schema import ProjectPackConfig
+from app.qa_agent.verification.retrieval import contains, relevant_excerpt
 
 _ENV_BLOCKER_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"connecterror|connectionrefused|connectionreset|getaddrinfo\s+failed|nameresolutionerror", re.I),
@@ -163,6 +165,8 @@ def chunk_pack_knowledge_docs(pack: ProjectPackConfig, *, max_chunks: int = 80, 
     chunks: list[dict[str, Any]] = []
     seen_files: set[Path] = set()
     for rel in docs:
+        if Path(rel).name == "learned_memory.md":
+            continue
         if len(chunks) >= max_chunks:
             break
         try:
@@ -204,10 +208,14 @@ def chunk_pack_knowledge_docs(pack: ProjectPackConfig, *, max_chunks: int = 80, 
                 if buf_len >= chunk_chars // 2:
                     _flush(section_title)
                 continue
-            buf.append(stripped)
-            buf_len += len(stripped) + 1
-            if buf_len >= chunk_chars:
-                _flush(section_title)
+            for offset in range(0, len(stripped), chunk_chars):
+                part = stripped[offset:offset + chunk_chars]
+                if buf and buf_len + len(part) > chunk_chars:
+                    _flush(section_title)
+                buf.append(part)
+                buf_len += len(part) + 1
+                if buf_len >= chunk_chars:
+                    _flush(section_title)
         if buf:
             _flush(section_title)
     return chunks
@@ -225,6 +233,31 @@ def _safe_api_matches(pack: ProjectPackConfig | None, query: str, limit: int = 6
         return []
 
 
+def _merge_endpoints(related: list[dict], catalog: list[dict]) -> list[dict]:
+    """Count each endpoint once without losing evidence or conflating distinct services."""
+    by_route: dict[tuple[str, str], dict[str, dict]] = {}
+    for entry in related + catalog:
+        route = (str(entry["method"]).upper(), entry["path"])
+        by_route.setdefault(route, {})
+    for entry in catalog:
+        route = (str(entry["method"]).upper(), entry["path"])
+        by_route[route].setdefault(entry.get("service") or "", dict(entry))
+    for link in related:
+        route = (link["method"], link["path"])
+        services = by_route[route]
+        if len(services) > 1:
+            # The relationship has no service identity. Keep it in the graph only.
+            continue
+        if not services:
+            services[""] = {"method": route[0], "path": route[1]}
+        endpoint = next(iter(services.values()))
+        endpoint.setdefault("relation_id", link["relation_id"])
+        ids = endpoint.setdefault("relation_ids", [])
+        if link["relation_id"] not in ids:
+            ids.append(link["relation_id"])
+    return [ep for services in by_route.values() for ep in services.values()]
+
+
 def retrieve_test_knowledge(
     db: Session | None,
     *,
@@ -232,9 +265,16 @@ def retrieve_test_knowledge(
     pack: ProjectPackConfig | None,
     query: str,
     top_k: int = 8,
+    version_id: str | None = None,
+    environment: str = "test",
+    tool_limit: int | None = None,
 ) -> dict[str, Any]:
     """Unified ranked retrieval across Pack rules/docs, RAG, Wiki, Flywheel, and Defect guards."""
     pack_slug = pack.slug if pack is not None else ""
+    scope = KnowledgeScope(project_id, pack_slug, version_id, environment)
+    if db is not None:
+        assert_version(db, project_id, pack_slug, version_id)
+    unavailable: list[str] = []
     terms = _tokenize_query(query)
     items: list[dict[str, Any]] = []
     stats = {
@@ -249,11 +289,16 @@ def retrieve_test_knowledge(
 
     # 1. Effective rules (Flywheel + Approved Heals + Pack baseline)
     effective_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=50
+        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=None,
+        version_id=version_id, environment=environment
     )
     for r in effective_rules:
         src = str(r.get("source") or "pack_baseline")
         base_score = _score_text(terms, str(r.get("title") or ""), str(r.get("detail") or ""))
+        aliases = [r.get("id"), r.get("title"), *(r.get("aliases") or [])]
+        exact = any(isinstance(k, str) and len(k) >= 2 and contains(query, k) for k in aliases)
+        if exact:
+            base_score += 100
         if not terms:
             base_score = 1.0
         if base_score <= 0:
@@ -267,7 +312,9 @@ def retrieve_test_knowledge(
             {
                 "id": str(r.get("id") or ""),
                 "title": str(r.get("title") or "")[:180],
-                "snippet": str(r.get("detail") or "")[:360],
+                "snippet": relevant_excerpt(r.get("detail", ""), terms, 360) or str(r.get("detail") or "")[:360],
+                "authority": r.get("authority", "reference"), "exact": exact,
+                "source_digest": r.get("source_digest"),
                 "source": src,
                 "score": round(base_score * boost, 3),
                 "ref": pack_slug,
@@ -276,7 +323,7 @@ def retrieve_test_knowledge(
 
     # 2. Pack Markdown doc semantic chunks
     if pack is not None:
-        for ch in chunk_pack_knowledge_docs(pack, max_chunks=80):
+        for ch in chunk_pack_knowledge_docs(pack, max_chunks=2**31):
             sc = _score_text(terms, ch["title"], ch["content"])
             if sc <= 0:
                 continue
@@ -292,26 +339,49 @@ def retrieve_test_knowledge(
                 }
             )
 
-    # 3. Platform Hybrid RAG (`services/knowledge`)
+    paths: list[dict[str, Any]] = []
+    source_ids: set[int] = set()
+    # 3. Approved graph, scoped hybrid retrieval and project documents
     if db is not None and query.strip():
         try:
             from app.services.knowledge import search_service
 
-            hits = search_service.hybrid_search(db, project_id=project_id, query=query, top_k=top_k)
-            for h in hits:
+            source_ids = scope.sources(db)
+            for edge in scope.graph(db, source_ids):
+                title = f"{edge['from']} → {edge['to']}"
+                sc = _score_text(terms, title, f"{edge['description']} {edge['relation']}")
+                if sc > 0:
+                    paths.append({**edge, "score": sc})
+                    items.append({"id": f"relation:{edge['id']}", "title": title, "source": "approved_relation",
+                                  "snippet": f"{edge['relation']} · {edge['description']}", "score": sc + 12,
+                                  "ref": edge["source_id"], "edge_id": edge["id"]})
+            remaining = max(0, tool_limit - sum(bool(i.get("exact")) for i in items)) if tool_limit else top_k
+            hits = search_service.hybrid_search(db, project_id=project_id, query=query, top_k=remaining,
+                                                source_ids=source_ids) if remaining else []
+            for h in hits[:remaining]:
+                if h.source_id not in source_ids:
+                    continue
                 stats["rag_chunks"] += 1
                 items.append(
                     {
-                        "id": f"rag:{h.chunk_id}",
+                        "id": f"rag:{h.chunk_id}", "chunk_id": h.chunk_id, "source_id": h.source_id,
                         "title": str(h.title or h.source_name)[:180],
                         "snippet": str(h.snippet or "")[:360],
                         "source": "rag_chunk",
-                        "score": round(max(1.5, float(h.score or 0.0) * 80.0), 3),
+                        "score": round(max(1.5, min(10.0, float(h.score or 0.0) * 80.0)), 3),
                         "ref": str(h.source_name or f"source:{h.source_id}"),
                     }
                 )
         except Exception as exc:
             logging.getLogger(__name__).debug("Knowledge source unavailable: %s", type(exc).__name__)
+
+    if db is not None and terms and pack is not None:
+        try:
+            for hit in project_evidence(db, scope, terms, pack.sources.lanhu_project):
+                items.append({**hit, "score": _score_text(terms, hit["title"], hit["snippet"])})
+        except Exception as exc:
+            unavailable.append("requirements")
+            logging.getLogger(__name__).debug("Requirements unavailable: %s", type(exc).__name__)
 
     # 4. Platform LLM-Wiki pages (optional table)
     if db is not None and terms:
@@ -321,11 +391,12 @@ def retrieve_test_knowledge(
             rows = list(
                 db.execute(
                     select(WikiPage)
-                    .where(WikiPage.project_id == int(project_id))
-                    .limit(40)
+                    .where(WikiPage.project_id == int(project_id), WikiPage.review_status == "approved")
                 ).scalars().all()
             )
             for wp in rows:
+                if not scope.allows(metadata(wp.frontmatter_json)):
+                    continue
                 wtitle = str(getattr(wp, "title", "") or getattr(wp, "slug", "") or "")
                 wbody = str(getattr(wp, "content_md", "") or getattr(wp, "content", "") or getattr(wp, "summary", "") or "")
                 sc = _score_text(terms, wtitle, wbody)
@@ -354,7 +425,9 @@ def retrieve_test_knowledge(
             )
             if pack_slug:
                 d_stmt = d_stmt.where(QaDefectLedger.pack_slug == pack_slug)
-            for drow in db.execute(d_stmt.limit(40)).scalars().all():
+            for drow in db.scalars(d_stmt):
+                if drow.last_version_id and drow.last_version_id != version_id:
+                    continue
                 sc = _score_text(terms, str(drow.title or ""), str(drow.root_cause or ""))
                 if sc <= 0:
                     continue
@@ -364,7 +437,7 @@ def retrieve_test_knowledge(
                         "id": f"defect:{drow.fingerprint[:12]}",
                         "title": f"[历史缺陷·{drow.severity}] {drow.title}"[:180],
                         "snippet": str(drow.root_cause or drow.fix_suggestion or "")[:320],
-                        "source": "defect_guard",
+                        "source": "defect_guard", "authority": "lead",
                         "score": round(sc * 1.15, 3),
                         "ref": drow.fingerprint,
                     }
@@ -376,7 +449,7 @@ def retrieve_test_knowledge(
     deduped: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
     for it in items:
-        key = " ".join(str(it["title"]).lower().split())
+        key = it["id"] if it["source"] == "rag_chunk" else " ".join(str(it["title"]).lower().split())
         if key in seen_titles:
             continue
         seen_titles.add(key)
@@ -385,12 +458,25 @@ def retrieve_test_knowledge(
             break
 
     matched_endpoints = _safe_api_matches(pack, query, limit=6)
+    paths.sort(key=lambda edge: (-edge["score"], edge["id"]))
+    related = []
+    for edge in paths[:top_k]:
+        for side in ("from", "to"):
+            if edge[f"{side}_type"] == "api" and (m := re.fullmatch(r"(GET|HEAD) (/[^\s]*)", edge[side])):
+                related.append({"method": m.group(1), "path": m.group(2), "relation_id": edge["id"]})
+    matched_endpoints = _merge_endpoints(related, matched_endpoints)
+    stats["relations"] = len(paths)
     stats["endpoints"] = len(matched_endpoints)
-    approved_selectors = load_approved_selector_overrides(db, project_id=project_id, pack_slug=pack_slug)
+    approved_selectors = load_approved_selector_overrides(db, project_id=project_id, pack_slug=pack_slug,
+                                                          version_id=version_id, environment=environment)
     return {
         "query": query,
         "pack_slug": pack_slug,
         "items": deduped,
+        "version_id": version_id, "environment": environment,
+        "relations": paths[:top_k], "unavailable_sources": unavailable,
+        "groups": {source: [i for i in items if i["source"] == source][:top_k]
+                   for source in ("requirement", "lanhu", "doc_chunk", "rag_chunk")},
         "matched_endpoints": matched_endpoints,
         "approved_selectors": approved_selectors,
         "stats": stats,
@@ -406,32 +492,60 @@ def create_custom_knowledge_rule(
     detail: str = "",
     redline: bool = False,
     applied_by: str = "qa-engineer",
+    version_id: str | None = None,
+    environment: str = "test",
 ) -> dict[str, Any]:
     """Create a user-managed rule persisted in `QaKnowledgeFeedbackLog` (never mutates tracked packs)."""
     slug = (pack_slug or "").strip()
-    clean_title = (title or "").strip()[:240]
+    from app.aiqe.services.evidence_redactor import redact_text
+    from app.qa_agent.business.learning import learn_from_documents
+
+    clean_title = redact_text(title or "").strip()[:240]
     if not slug or not clean_title:
         raise APIException(code=400, msg="RULE_FIELDS_REQUIRED: pack_slug 与 title 不能为空", http_status=400)
-    clean_detail = (detail or clean_title).strip()[:1000]
+    assert_version(db, project_id, slug, version_id)
+    clean_detail = redact_text(detail or clean_title).strip()[:1000]
+    scope = KnowledgeScope(project_id, slug, version_id, environment)
+    previous = db.scalars(
+        select(QaKnowledgeFeedbackLog).filter_by(
+            project_id=project_id, version_id=version_id, item_type="rule", title=clean_title
+        ).where(QaKnowledgeFeedbackLog.payload_json["pack_slug"].as_string() == slug)
+        .order_by(QaKnowledgeFeedbackLog.applied_at.desc(), QaKnowledgeFeedbackLog.id.desc())
+    )
+    for pre in previous:
+        raw = pre.payload_json or {}
+        if raw.get("environment", "test") != environment:
+            continue
+        if (raw.get("source") == "manual_rule" and scope.allows(raw)
+                and raw.get("detail") == clean_detail and bool(raw.get("redline")) == redline):
+            return {"id": pre.id, "pack_slug": slug, "item_type": pre.item_type, "title": pre.title,
+                    "detail": clean_detail, "redline": redline, "source": "manual_rule", "duplicate": True,
+                    "applied_by": pre.applied_by, "applied_at": pre.applied_at.isoformat(), "learning": []}
+        break
     row = QaKnowledgeFeedbackLog(
         project_id=int(project_id),
-        version_id=None,
-        session_id=f"manual:{slug}",
+        version_id=version_id,
+        session_id=f"manual:{slug}"[:80],
         item_type="rule",
         title=clean_title,
         payload_json={
             "pack_slug": slug,
             "source": "manual_rule",
+            "environment": environment,
             "detail": clean_detail,
             "redline": bool(redline),
         },
         applied_by=(applied_by or "qa-engineer")[:120],
     )
     db.add(row)
+    db.flush()
+    changes = learn_from_documents(db, scope, [{"id": row.id, "title": row.title,
+                                   "detail": clean_detail}], actor=row.applied_by)
     db.commit()
     db.refresh(row)
     return {
         "id": str(row.id),
+        "learning": changes,
         "pack_slug": slug,
         "item_type": row.item_type,
         "title": row.title,
@@ -456,7 +570,9 @@ def delete_custom_knowledge_rule(db: Session, *, project_id: int, rule_id: str) 
     ).scalar_one_or_none()
     if row is None:
         raise APIException(code=404, msg=f"RULE_NOT_FOUND: 未找到规则 {rule_id}", http_status=404)
-    db.delete(row)
+    if row.item_type != "rule":
+        raise APIException(code=409, msg="条目类型不匹配", http_status=409)
+    row.payload_json = {**(row.payload_json or {}), "review_status": "revoked"}
     db.commit()
     return {"deleted": True, "id": clean_id}
 
@@ -500,6 +616,8 @@ def update_defect_ledger_status(
     row = matches[0] if matches else None
     if row is None:
         raise APIException(code=404, msg=f"DEFECT_NOT_FOUND: 未找到缺陷 {fp}", http_status=404)
+    if row.business_finding and norm_status not in {"OPEN", "FIXED_PENDING_VERIFY"}:
+        raise APIException(code=409, msg="BUSINESS_EVIDENCE_REQUIRED: 业务反例需同条件复测或评审变更依据", http_status=409)
     row.status = norm_status
     if note.strip():
         row.fix_suggestion = f"{row.fix_suggestion} | 人工备注：{note.strip()[:240]}".strip(" |")
@@ -572,3 +690,30 @@ def inherit_default_ai_provider(db: Session, *, project_id: int) -> dict[str, An
         "inherited": True,
         "connectivity": conn,
     }
+
+
+def effective_catalog(db: Session, project_id: int, pack_slug: str, version_id: str | None, environment: str) -> list[dict]:
+    from app.qa_agent.service import resolve_pack_for_project
+
+    pack = resolve_pack_for_project(db, project_id, pack_slug)
+    if not pack:
+        raise APIException(code=404, msg="配置包不存在", http_status=404)
+    assert_version(db, project_id, pack_slug, version_id)
+    return load_effective_knowledge_rules(db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=None,
+                                          version_id=version_id, environment=environment)
+
+
+def revoke_reference(db: Session, *, project_id: int, pack_slug: str, version_id: str | None, environment: str,
+                     rule_id: str, actor: str) -> dict:
+    rules = effective_catalog(db, project_id, pack_slug, version_id, environment)
+    rule = next((r for r in rules if r["id"] == rule_id), None)
+    if not rule or rule.get("source") == "approved_heal":
+        raise APIException(code=404, msg="未找到可撤销的资料", http_status=404)
+    db.add(QaKnowledgeFeedbackLog(
+        project_id=project_id, version_id=version_id, session_id=f"revoke:{pack_slug}"[:80],
+        item_type="rule", title=rule["title"], applied_by=actor,
+        payload_json={"pack_slug": pack_slug, "review_status": "revoked", "previous_id": rule_id,
+                      "source": "manual_rule", "environment": environment},
+    ))
+    db.flush()
+    return {"deleted": True, "id": rule_id}

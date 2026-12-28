@@ -1,8 +1,11 @@
+import { useProjectActions } from '../projectAccess'
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { ArrowUp, Paperclip, X } from 'lucide-react'
 import { fetchQaPacks } from '@/api/qaAgent'
 import { useAuthStore } from '@/stores/auth'
+import { BusinessPreview } from './BusinessReport'
 import { listQaDevices } from '../apiRuns'
 import { useLiquidStore } from '../store'
 
@@ -28,7 +31,9 @@ interface Props {
 }
 
 export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
-  const { activePackSlug, activeEnvName, setActiveEnvName } = useLiquidStore()
+  const { onboard } = useProjectActions()
+  const openOnboarding = useLiquidStore(s => s.openOnboarding)
+  const { activeScope, activePackSlug, activeEnvName, activeVersionId, setActiveEnvName } = useLiquidStore()
   const currentProjectId = useAuthStore((s) => s.currentProjectId)
   const [prompt, setPrompt] = useState('')
   const [targets, setTargets] = useState<string[]>(['desktop_chromium'])
@@ -36,7 +41,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   const { data: packs = [] } = useQuery({
-    queryKey: ['liquid-qa-packs', currentProjectId ?? 0],
+    queryKey: ['liquid-qa-packs', activeScope],
     queryFn: ({ signal }) => fetchQaPacks(signal),
     enabled: Boolean(currentProjectId),
     retry: false,
@@ -61,7 +66,15 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const text = (await file.text()).slice(0, 2000)
+    const text = file.size > 48000 ? '' : await file.text()
+    if (attachments.length >= 5 || text.length + attachments.reduce((n, a) => n + a.excerpt.length, 0) > 12000 || file.size > 48000) {
+      toast.error('最多 5 份附件，合计不超过 12,000 字符，请拆分任务')
+      return
+    }
+    if (!text.trim() || /[\uFFFD]/u.test(text) || text.includes(String.fromCharCode(0))) {
+      toast.error('仅支持非空的 UTF-8 文本附件')
+      return
+    }
     setAttachments((prev) => [...prev, { filename: file.name, excerpt: text }])
   }
 
@@ -88,16 +101,24 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
   }
 
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center px-6">
-      <div className="w-full max-w-2xl space-y-6">
+    <div className="flex h-full w-full flex-col items-center overflow-y-auto px-6 py-8">
+      <div className="my-auto w-full max-w-2xl space-y-6">
         <div className="space-y-1.5 text-center">
           <h1 className="text-2xl font-semibold tracking-tight" style={{ color: 'var(--lg-text)' }}>
             今天要测试什么？
           </h1>
           <p className="lg-muted text-sm">
-            输入自然语言目标或挂载 PRD / OpenAPI 文档，Agent 将自动实测并实时展示过程画面。
+            写明测试对象、业务要求或预期值。可附上需求文本，先预览检查再执行。
           </p>
         </div>
+
+        {(!activePackSlug || (activePack?.slug === 'demo-webapp' && activePack.db_bound === false)) &&
+          <div className="glass-sub space-y-1 rounded-xl p-3 text-sm">
+            <p>{activePackSlug ? '当前使用演示配置包，结果仅适用于演示环境。' : '此项目还没有可用配置包。'}</p>
+            {onboard
+              ? <button type="button" className="underline" onClick={() => openOnboarding('new')}>接入自己的测试环境和需求</button>
+              : <p>请联系项目负责人接入业务环境，或切换到已配置的项目。</p>}
+          </div>}
 
         <div className="glass-panel rounded-2xl p-3">
           {attachments.length > 0 && (
@@ -172,6 +193,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
                   <button
                     key={t.id}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => toggleTarget(t.id)}
                     className="rounded-full px-2.5 py-1 text-xs transition-colors"
                     style={{
@@ -198,6 +220,8 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
           </div>
         </div>
 
+        <BusinessPreview body={{ instruction: prompt, environment: activeEnvName || 'test', pack_slug: activePackSlug,
+          version_id: activeVersionId || undefined, client_targets: targets, attachments }} />
         <div className="flex flex-wrap justify-center gap-2 text-xs">
           {STARTER_PROMPTS.map((chip) => (
             <button

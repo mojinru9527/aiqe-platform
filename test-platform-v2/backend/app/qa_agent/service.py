@@ -119,6 +119,10 @@ def _merge_pack_with_db(pack: ProjectPackConfig, row: QaAgentPack | None) -> Pro
         for k, inc in incoming_map.items():
             merged_auth[k] = {**existing_map.get(k, {}), **inc}
         data["auth_profiles"] = merged_auth
+    if override.get("sources"):
+        from app.qa_agent.intake import merge_sources
+
+        data["sources"] = merge_sources(data["sources"], override["sources"])
     if override.get("ui_map") and isinstance(override["ui_map"], dict):
         data["ui_map"] = {**data.get("ui_map", {}), **override["ui_map"]}
     if override.get("display_name"):
@@ -204,6 +208,7 @@ def _pack_detail(pack: ProjectPackConfig, *, db_bound: bool = False) -> dict[str
             ],
             "resolvers": [r.model_dump() for r in pack.resolvers.values()],
             "sources": pack.sources.model_dump(),
+            "ui_map": {key: page.model_dump() for key, page in pack.ui_map.items()},
             "suite_details": {
                 sid: {
                     **s.model_dump(mode="json"),
@@ -370,6 +375,7 @@ def upsert_pack(
         select(QaAgentPack).where(QaAgentPack.project_id == int(project_id), QaAgentPack.slug == slug)
     )
     override = dict(row.config_override_json or {}) if row else {}
+    override["display_name"] = display_name or (row.display_name if row else slug)
     if description:
         override["description"] = description
     if platforms is not None:
@@ -379,13 +385,15 @@ def upsert_pack(
     if target_boundary is not None:
         override["target_boundary"] = TargetBoundaryConfig.model_validate(target_boundary).model_dump()
     if sources is not None:
-        override["sources"] = sources
+        from app.qa_agent.intake import merge_sources
+
+        override["sources"] = merge_sources(override.get("sources"), sources)
     if auth_profiles is not None:
         prev_auth = override["auth_profiles"] if isinstance(override.get("auth_profiles"), dict) else {}
         inc_auth = _normalize_auth_profiles_map(auth_profiles)
         override["auth_profiles"] = {k: _merge_auth_config(prev_auth.get(k, {}), v) for k, v in inc_auth.items()}
     if ui_map is not None:
-        override["ui_map"] = dict(ui_map)
+        override["ui_map"] = {**(override.get("ui_map") or {}), **ui_map}
     _apply_encrypted_secrets_and_pool(db, project_id=project_id, pack_slug=slug, override=override, secret_values=secret_values)
 
     rp = RiskPolicyConfig.model_validate(risk_policy or (row.risk_policy_json if row else {})).model_dump()
@@ -477,6 +485,10 @@ def save_suite_to_pack(
         suite = parse_suite_yaml(yaml_spec)
     except Exception as exc:
         _err("SUITE_YAML_INVALID", f"套件 YAML 校验失败：{exc}", 422)
+    if suite.business_plan:
+        from app.qa_agent.business.regression import validate_suite
+
+        validate_suite(db, project_id, pack, suite, suite.environment)
     decision = evaluate_autonomy(pack, suite, environment=suite.environment)
     if decision.blocked_reasons:
         _err("SUITE_POLICY_DENIED", "; ".join(decision.blocked_reasons), 422)
@@ -810,7 +822,7 @@ def launch_suite_run(
     db.add(row)
     # Persist ownership before opening a session. A terminated worker must leave an
     # expiring lease, not an uncommitted lock that silently rolls back to FREE.
-    durable = async_mode or bool(acquired_leases)
+    durable = async_mode or bool(acquired_leases) or bool(suite.business_plan)
     if durable:
         db.commit()
     else:
@@ -836,6 +848,7 @@ def launch_suite_run(
                 pack, suite, run_id=run_id, environment=env_name, extra_vars=extra_vars, project_id=project_id,
                 lease_guard=_lease_guard(active_db, acquired_leases, run_id, require_registered=not mock_template),
                 approved_hash=decision.template_hash,
+                **({"business_db": active_db} if suite.business_plan else {}),
                 on_step_progress=_on_progress if async_mode else None,
                 is_cancelled=_is_canceled if async_mode else None,
             )
@@ -1205,6 +1218,8 @@ def sandbox_run_compiled_case(
         suite = parse_suite_yaml(yaml_text)
     except Exception as exc:
         _err("SUITE_YAML_INVALID", f"YAML 校验失败：{exc}", 422)
+    if (row.parsed_spec_json or {}).get("business_plan") and not suite.business_plan:
+        _err("BUSINESS_PROOF_REQUIRED", "不得移除固化任务的业务断言", 422)
     row.yaml_spec = yaml_text
     row.parsed_spec_json = suite.model_dump(mode="json")
 

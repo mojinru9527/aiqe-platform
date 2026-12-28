@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { CheckCircle2, Clock, FileSpreadsheet, ShieldAlert } from 'lucide-react'
 import type { VersionReadinessData } from '../api'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
@@ -23,6 +24,7 @@ const VERDICT_TONE: Record<string, 'success' | 'warning' | 'danger'> = {
 }
 
 export function VersionProgressBar({ readiness, hasVersion, onOpenReport, onOpenSignoff }: Props) {
+  const { execute } = useProjectActions()
   if (!hasVersion) return null
 
   const stages = readiness?.stages || [
@@ -57,10 +59,10 @@ export function VersionProgressBar({ readiness, hasVersion, onOpenReport, onOpen
             <FileSpreadsheet className="size-3.5" aria-hidden="true" />
             <span>验收报告预览 / 导出</span>
           </GlassButton>
-          <GlassButton variant="success" size="sm" onClick={onOpenSignoff}>
+          {execute && <GlassButton variant="success" size="sm" onClick={onOpenSignoff}>
             <CheckCircle2 className="size-3.5" aria-hidden="true" />
             <span>门禁签发</span>
-          </GlassButton>
+          </GlassButton>}
         </div>
       </div>
 

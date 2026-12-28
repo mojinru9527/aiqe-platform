@@ -1,7 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page, type Route } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
-import { resolve } from 'node:path'
 
 const VIEWPORTS = [
   { name: 'desktop', width: 1440, height: 900 },
@@ -27,8 +25,6 @@ const PUBLIC_ACCESS = {
     },
   ],
 }
-
-const EVIDENCE_DIR = resolve(process.cwd(), '../../work-logs/evidence/batch-245')
 
 function ok(route: Route, data: unknown) {
   return route.fulfill({
@@ -68,19 +64,25 @@ async function expectAxeClean(page: Page) {
 test.describe('Batch 245 task-first home and password recovery', () => {
   for (const viewport of VIEWPORTS) {
     test(`home ${viewport.name}`, async ({ page }, testInfo) => {
-      mkdirSync(EVIDENCE_DIR, { recursive: true })
       await installFixture(page)
       await page.setViewportSize(viewport)
       await page.goto('/')
 
-      await expect(page.getByRole('heading', { name: '从测试任务开始，而不是先找模块' })).toBeVisible()
-      await expect(page.locator('button[aria-label^="登录后"]')).toHaveCount(4)
-      await page.getByRole('button', { name: /展开模块/ }).click()
-      await expect(page.getByText('用例服务')).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: /从版本需求出发/ })).toBeVisible()
+      const login = page.getByRole('link', { name: '登录并开始工作' })
+      const register = page.getByRole('link', { name: '注册新账号并接入首个项目' })
+      await expect(login).toBeVisible()
+      await expect(login).toHaveAttribute('href', '/login')
+      await expect(register).toBeVisible()
+      await expect(register).toHaveAttribute('href', '/register')
+      const theme = page.getByRole('button', { name: '切换液态玻璃主题' })
+      await theme.click()
+      await expectAxeClean(page)
+      await theme.click()
       await expectNoOverflow(page)
       await expectAxeClean(page)
 
-      const screenshotPath = resolve(EVIDENCE_DIR, `home-${viewport.name}.png`)
+      const screenshotPath = testInfo.outputPath(`home-${viewport.name}.png`)
       await page.screenshot({ path: screenshotPath, fullPage: true })
       await testInfo.attach(`home-${viewport.name}`, {
         path: screenshotPath,
@@ -91,12 +93,11 @@ test.describe('Batch 245 task-first home and password recovery', () => {
 
   for (const viewport of VIEWPORTS) {
     test(`password recovery ${viewport.name}`, async ({ page }, testInfo) => {
-      mkdirSync(EVIDENCE_DIR, { recursive: true })
       await installFixture(page)
       await page.setViewportSize(viewport)
       await page.goto('/login')
 
-      await expect(page.getByRole('heading', { name: 'CamelTv 测试平台' })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'AIQE 测试平台' })).toBeVisible()
       await expect(page.getByRole('link', { name: '忘记密码？' })).toBeVisible()
       await page.getByRole('link', { name: '忘记密码？' }).click()
       await expect(page.getByRole('heading', { name: '找回密码' })).toBeVisible()
@@ -106,7 +107,7 @@ test.describe('Batch 245 task-first home and password recovery', () => {
       await expectNoOverflow(page)
       await expectAxeClean(page)
 
-      const screenshotPath = resolve(EVIDENCE_DIR, `forgot-password-${viewport.name}.png`)
+      const screenshotPath = testInfo.outputPath(`forgot-password-${viewport.name}.png`)
       await page.screenshot({ path: screenshotPath, fullPage: true })
       await testInfo.attach(`forgot-password-${viewport.name}`, {
         path: screenshotPath,

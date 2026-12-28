@@ -111,6 +111,14 @@ _PROJECT_OWNER_PERMISSIONS = frozenset({
 })
 
 
+def project_owner_grants(proj: CurrentUser, db: Session) -> frozenset[str]:
+    """Use only after require_project has verified the current membership."""
+    project = db.get(Project, proj.project_id) if proj.project_id else None
+    if project and project.owner_id == proj.user.id:
+        return _PROJECT_OWNER_PERMISSIONS
+    return frozenset()
+
+
 def require_permission(code: str):
     """权限点校验依赖工厂。用法：Depends(require_permission('case:list'))
 
@@ -125,10 +133,8 @@ def require_permission(code: str):
     ) -> CurrentUser:
         if rbac_service.has_permission(proj.permissions, code):
             return proj
-        if code in _PROJECT_OWNER_PERMISSIONS and proj.project_id:
-            project_obj = db.get(Project, proj.project_id)
-            if project_obj and project_obj.owner_id == proj.user.id:
-                return proj
+        if code in _PROJECT_OWNER_PERMISSIONS and code in project_owner_grants(proj, db):
+            return proj
         raise forbidden(f"缺少权限：{code}")
 
     return _checker

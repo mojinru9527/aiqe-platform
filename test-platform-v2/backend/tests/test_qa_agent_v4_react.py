@@ -423,7 +423,13 @@ def test_hybrid_candidates_keep_rule_number_and_source_ids(db_session, monkeypat
 
     requests = []
 
-    def hybrid(db, *, project_id, query, top_k):
+    from app.models.knowledge import KnowledgeSource
+
+    db_session.add(KnowledgeSource(id=4, project_id=1, status="indexed", module_name="demo-webapp"))
+    db_session.flush()
+
+    def hybrid(db, *, project_id, query, top_k, source_ids):
+        assert source_ids == {4}
         requests.append((project_id, top_k))
         return [
             search_service.SearchHit(i, "text", "rule", "snippet", 0.8, 4, "verified")
@@ -495,3 +501,61 @@ def test_authenticated_tool_persists_lease_before_read_and_uses_admin_form(db_se
     assert result.outcome == "PASS" and "external-only" not in str(result)
     with inspect_db() as independent:
         assert account_pool.list_accounts(independent, 1, pack.slug)[0]["status"] == "FREE"
+
+
+@pytest.mark.parametrize(("right", "result"), [
+    ([{"order_no": "T-101", "member_id": "M1"}], "PASS"),
+    ([{"order_no": "T-202", "member_id": "M1"}], "FAIL"),
+    ([{"order_no": "T-101", "member_id": "M2"}], "FAIL"),
+    ([{"member_id": "M1"}], "BLOCKED"),
+    ([{"order_no": "T-101", "member_id": "M1"}] * 2, "BLOCKED"),
+    ([], "BLOCKED"),
+])
+def test_pair_replay_freezes_full_key_and_fetches_fresh_rows(tmp_path, right, result):
+    from app.qa_agent.runner import DeclarativeScenarioRunner
+
+    pack = discover_packs(PACKS_ROOT)["demo-webapp"]
+    left = [{"order_no": "T-101", "member_id": "M1"}]
+    observed = react_agent.cross_check_datasets(left, left)
+    assert observed["complete"] and len(observed["keys"]) == 2
+    if result == "FAIL":
+        assert not react_agent.cross_check_datasets(left, right)["complete"]
+    trace = [
+        {"action": "call_readonly_api", "status": "PASS", "args": {"path": "/" + k, "save_as": k}}
+        for k in ("details", "rows")
+    ] + [{"action": "cross_check_datasets", "status": "PASS", "relationship": observed["keys"],
+          "args": {"left_key": "details", "right_key": "rows", "left_path": "data", "right_path": "data"}}]
+    kwargs = dict(suite_id="pair-replay", name="pair", description="check")
+    _, yaml = react_agent.crystallize_react_trace_to_yaml(pack, react_trace=trace, **kwargs)
+    assert "T-101" not in yaml and "member_id" in yaml
+    suite = parse_suite_yaml(yaml)
+    requested = []
+
+    def handle(req):
+        requested.append(req.url.path)
+        return httpx.Response(200, json={"data": left if req.url.path == "/details" else right})
+
+    runner = DeclarativeScenarioRunner(http_client_factory=_mock_client_factory(handle), artifacts_root=tmp_path)
+    out = runner.run_suite(pack, suite, run_id="replay")
+    assert requested == ["/details", "/rows"], out.cases
+    assert out.outcome == result, out.cases
+    with pytest.raises(ValueError, match="不能省略"):
+        react_agent.crystallize_react_trace_to_yaml(pack, react_trace=trace[1:], **kwargs)
+    with pytest.raises(ValueError, match="裁剪"):
+        react_agent.crystallize_react_trace_to_yaml(pack, react_trace=trace[:2] * 10 + trace[2:], **kwargs)
+
+
+def test_only_an_explicit_request_is_covered_by_a_child_suite_or_a_declared_membership():
+    from app.qa_agent.engine.dataset_replay import documented_membership
+
+    assert react_agent._requests_suite("请执行回归套件 S-100。", "S-100")
+    for request in ("检查 S-100 以及库存", "执行 S-1001", "运行套件 S-100，另查积分"):
+        assert not react_agent._requests_suite(request, "S-100")
+    paths = ["/api/players", "/api/teams"]
+    rules = [{"source": "pack_baseline", "title": "队员归属", "detail": "队员名单 players 和队伍 teams 按 team.id 与 id 关联"}]
+    pair = {"team_id": "id"}
+    assert documented_membership("核对队员名单和队伍关联", paths, pair, rules)
+    assert not documented_membership("核对队员名单和队伍关联及奖金", paths, pair, rules)
+    assert not documented_membership("核对队员名单和队伍关联", paths, {"wrong_id": "id"}, rules)
+    assert not documented_membership("核对队员名单和队伍关联", paths, pair, [dict(rules[0], source="feedback")])
+    assert not documented_membership("核对队员名单和队伍关联", ["/players", "/games"], pair, rules)

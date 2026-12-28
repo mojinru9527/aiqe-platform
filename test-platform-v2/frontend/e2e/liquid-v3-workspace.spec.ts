@@ -12,7 +12,32 @@ import { expect, test } from '@playwright/test'
  */
 
 test.describe('Liquid Glass v3 Senior QA Workspace', () => {
+  const unmatched = new Set<string>()
+  test.afterEach(() => {
+    expect([...unmatched], 'Every workspace fixture request must be isolated from the host API').toEqual([])
+  })
+
   test.beforeEach(async ({ page }) => {
+    unmatched.clear()
+    // The preview may inherit a proxy to a running backend. Any missing
+    // fixture should fail here, without sending the browser to another API.
+    await page.route('**/api/**', route => {
+      const req = route.request()
+      unmatched.add(req.method() + ' ' + new URL(req.url()).pathname)
+      return route.fulfill({ status: 501, json: { code: 501, msg: 'Missing test fixture' } })
+    })
+    await page.route('**/api/v1/system/menus', route => route.fulfill({ json: { code: 0, data: [] } }))
+    await page.route('**/api/v1/qa-agent/compiled**', route => route.fulfill({ json: { code: 0, data: [] } }))
+    await page.route('**/api/v1/qa-agent/packs/demo-webapp/extensions', route =>
+      route.fulfill({ json: { code: 0, data: {
+        pack_slug: 'demo-webapp', extra_systems: {}, custom_probes: [], cross_checks: [],
+      } } }),
+    )
+    await page.route('**/api/v1/qa-agent/knowledge/effective**', route =>
+      route.fulfill({ json: { code: 0, data: { items: [
+        { id: 'r-1', title: '切换账号后清除上一个账号的草稿', detail: '校验范围为当前配置包', source: 'pack_baseline' },
+      ] } } }),
+    )
     await page.addInitScript(() => {
       localStorage.setItem(
         'aiqe-auth',
@@ -44,6 +69,10 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
       }),
     )
 
+    await page.route('**/api/v1/qa-agent/business/access', route =>
+      route.fulfill({ json: { code: 0, data: {
+        user_id: 1, project_id: 1, execute: true, review: true, onboard: true, private_targets: true,
+      } } }))
     await page.route('**/api/v1/qa-agent/packs', (route) =>
       route.fulfill({
         json: {
@@ -326,6 +355,7 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
     await page.getByRole('button', { name: '项目知识库' }).click()
     await expect(page.getByText('项目知识库（业务规则 · 勘探索引 · 元素自愈审批）')).toBeVisible()
 
+    await expect(page.getByText('切换账号后清除上一个账号的草稿')).toBeVisible()
     await page.getByRole('button', { name: '自动化用例' }).click()
     await expect(page.getByText('自动化用例库（自然语言生成 · 断言微调 · 单步试跑 · 定时巡检）')).toBeVisible()
 

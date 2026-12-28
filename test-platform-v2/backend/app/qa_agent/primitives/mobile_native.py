@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.qa_agent.evidence_values import mapping_or_empty
+
 
 def evaluate_mobile_keyboard_and_lifecycle(probe: dict[str, Any]) -> dict[str, Any]:
     """Fail-closed evaluation of mobile IME, keyboard occlusion, rotation, and app background lifecycle.
@@ -14,7 +16,7 @@ def evaluate_mobile_keyboard_and_lifecycle(probe: dict[str, Any]) -> dict[str, A
       - Any observed accidental send (`unsent=False`) immediately fails `candidate_no_accidental_send`.
     """
     data = probe if isinstance(probe, dict) else {}
-    composition = data.get("composition") if isinstance(data.get("composition"), dict) else {}
+    composition = mapping_or_empty(data.get("composition"))
     native_ime_ok = data.get("native_candidate_verified") is True
     unsent = composition.get("unsent")
 
