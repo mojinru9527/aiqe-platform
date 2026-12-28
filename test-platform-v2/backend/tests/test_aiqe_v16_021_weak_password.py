@@ -42,7 +42,7 @@ def test_missing_credentials_exits_nonzero_without_secret(tmp_path: Path):
     assert "Traceback" not in output
 
 
-def test_secret_file_provider_is_supported(tmp_path: Path):
+def test_secret_file_provider_is_supported(tmp_path: Path, monkeypatch):
     secret = tmp_path / "pwd.txt"
     secret.write_text("S3cret-From-File", encoding="utf-8")
     import importlib.util
@@ -51,13 +51,9 @@ def test_secret_file_provider_is_supported(tmp_path: Path):
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(module)
-    old_env = dict(os.environ)
-    try:
-        os.environ.pop("AIQE_EVIDENCE_PASSWORD", None)
-        os.environ["AIQE_EVIDENCE_PASSWORD_FILE"] = str(secret)
-        assert module.load_password() == "S3cret-From-File"
-        os.environ["AIQE_EVIDENCE_PASSWORD"] = "Env-Wins"
-        assert module.load_password() == "Env-Wins"
-    finally:
-        os.environ.clear()
-        os.environ.update(old_env)
+    # Restoring the whole process on Windows drops unrelated empty values inherited by Git.
+    monkeypatch.delenv("AIQE_EVIDENCE_PASSWORD", raising=False)
+    monkeypatch.setenv("AIQE_EVIDENCE_PASSWORD_FILE", str(secret))
+    assert module.load_password() == "S3cret-From-File"
+    monkeypatch.setenv("AIQE_EVIDENCE_PASSWORD", "Env-Wins")
+    assert module.load_password() == "Env-Wins"
