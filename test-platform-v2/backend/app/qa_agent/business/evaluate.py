@@ -32,9 +32,14 @@ def read(data: Any, path: str | None) -> Any:
         return data
     current = data
     for key in path.split("."):
-        if not isinstance(current, dict) or key not in current or current[key] is None:
+        if isinstance(current, dict) and key in current:
+            current = current[key]
+        elif isinstance(current, list) and re.fullmatch(r"0|[1-9][0-9]{0,5}", key) and int(key) < len(current):
+            current = current[int(key)]
+        else:
             raise Missing(f"缺少字段 {path}")
-        current = current[key]
+        if current is None:
+            raise Missing(f"缺少字段 {path}")
     return current
 
 
@@ -213,6 +218,8 @@ def _select(src: Source, packet: dict, context: dict[str, Selection], rule: Defi
                 continue
             seen[event_key] = row
         selected.rows.append(row)
+    if root and src.collection and not selected.rows:
+        raise Missing(f"当前集合未匹配到{rule.subject_label} {subject}，请确认对象编号、查询范围和筛选条件")
     if root and len(selected.rows) != 1:
         raise Missing(f"无法唯一验证{rule.subject_label} {subject} 的身份")
     if not src.collection and len(selected.rows) != 1:
@@ -314,6 +321,7 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                     )
                 values[ref] = _ref(ctx, ref, plan.subject)
             bindings = {key: values[ref] for key, ref in src.bindings.items()}
+            bindings.update(src.fixed_query)
             packet = reader(src, bindings)
             key = packet["id"]
             if key in resolved and resolved[key] != src.name:

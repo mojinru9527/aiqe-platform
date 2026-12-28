@@ -57,6 +57,7 @@ class AutomationPrefsUpdateIn(BaseModel):
 
 
 class OnboardingPreflightIn(BaseModel):
+    api_probe_path: str = Field(default="", max_length=400)
     pack_slug: str = Field(default="", max_length=80)
     environment: str = Field(default="test", max_length=32)
     urls: dict[str, str] = Field(default_factory=dict)
@@ -290,6 +291,7 @@ def preflight_onboarding(
         require_permission("execution:manage")(current, db)
     res = governance_store.run_onboarding_preflight(
         db,
+        api_probe_path=body.api_probe_path,
         allow_private=body.allow_private,
         project_id=current.project_id or 0,
         pack_slug=body.pack_slug,

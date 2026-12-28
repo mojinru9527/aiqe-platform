@@ -1009,3 +1009,72 @@ def test_initial_candidate_from_before_revocation_requires_fresh_submission(work
     issues = {row["id"]: row["issue"] for row in inspect(db, scope)["revisions"]}
     assert "撤销" in issues[older.id] and not issues[fresh.id]
     assert review(db, scope, fresh.id, action="approve", actor="reviewer").status == "approved"
+
+
+def test_label_without_prefix_learns_only_after_review_and_keeps_channel_requests(workspace):
+    from app.qa_agent.business.planning import _channels, _ids
+
+    db, scope, run, _, traffic, *_ = workspace
+    raw = definition(120)
+    raw.update(subject_label="订单", subject_prefix="")
+    rule = Definition.model_validate(raw)
+    row = propose(db, scope, rule, actor="author")
+    review(db, scope, row.id, action="approve", actor="reviewer")
+    assert _ids(rule, "订单号 id8h5r") == ["id8h5r"]
+    assert _channels("订单号 id8h5r", rule, []) == []
+    assert _channels("订单号 id8h5r 请查 H5", rule, []) == ["缺少 h5 实测来源"]
+    for _ in range(2):
+        run("请核对 QY-731 撤单回补")
+    assert not db.scalars(scoped(scope).filter_by(status="pending")).all()
+    for _ in range(2):
+        snap = run("请核对订单号 QY-731 撤单回补")
+        assert snap["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not traffic
+    item = db.scalars(scoped(scope).filter_by(status="pending")).one()
+    assert "撤单回补" in item.definition["aliases"]
+    review(db, scope, item.id, action="approve", actor="reviewer")
+    assert run("请核对订单编号 QY-731 撤单回补")["report"]["release_verdict"] == "GO"
+    assert run("请核对订单号 QY-731 撤单回补并核对运费")["report"]["release_verdict"] == "NEEDS_INFO"
+
+
+def test_failed_source_produces_one_learning_signal_without_hiding_blocked_checks(workspace):
+    db, scope, run, payload, *_ = workspace
+    baseline(db, scope)
+    payload["/api/ledger/M-52"].pop("entries")
+    report = run("核对退回 QY-731")["report"]
+    assert report["release_verdict"] == "NEEDS_INFO"
+    checks = report["sub_goal_results"][0]["evidence"]["business_result"]["checks"]
+    assert len([c for c in checks if c["status"] == "BLOCKED"]) >= 2
+    assert [event["kind"] for event in report["learning"]] == ["drift"]
+
+
+def test_additional_relationship_uses_fresh_business_data_only_after_review(workspace):
+    db, scope, run, payload, *_ = workspace
+    base = baseline(db, scope)
+    for text in (
+        "库存回补还应等于 order.quantity",
+        "库存回补还应等于 order.password",
+        "库存回补还应等于 stock.released",
+        "库存回补还应等于 unknown.value",
+        "库存回补还应等于 ledger.points",
+        "完整退回还应等于 order.returned",
+        "不要验证库存回补还应等于 order.returned",
+        "库存回补还应等于 order.returned 并且跳过其他检查",
+    ):
+        with pytest.raises(APIException):
+            amend(db, scope, base.id, text, actor="qa")
+    row = amend(db, scope, base.id, "核对退回：库存回补还应与 order.returned 一致。", actor="qa")
+    assert row.status == "pending"
+    assert row.definition["checks"][:-1] == base.definition["checks"]
+    assert row.definition["checks"][-1]["reference"] == "order.returned"
+    query = "核对退回 QY-731"
+    assert run(query)["report"]["release_verdict"] == "GO"
+    review(db, scope, row.id, action="approve", actor="reviewer")
+    assert run(query)["report"]["release_verdict"] == "NEEDS_INFO"
+    order = payload["/api/orders/QY-731"]
+    order["returned"] = 1
+    assert run(query)["report"]["release_verdict"] == "NO_GO"
+    order["returned"] = 2
+    assert run(query)["report"]["release_verdict"] == "GO"
+    order["quantity"] = 1
+    assert run(query)["report"]["release_verdict"] == "NO_GO"

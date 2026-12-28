@@ -34,7 +34,7 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
   const testEnv = initialPack?.environments?.test
   const prodEnv = Object.values(initialPack?.environments || {}).find((e) => e.is_production)
   const { private_targets: canAllowPrivate } = useProjectActions()
-  const [privateRequested, setAllowPrivate] = useState(Boolean(initialPack?.target_boundary?.allow_private_cidrs?.length))
+  const [privateRequested, setAllowPrivate] = useState(Boolean(testEnv?.api_pin_digest || initialPack?.target_boundary?.allow_private_cidrs?.length))
   const allowPrivate = canAllowPrivate && privateRequested
   const [generated] = useState(() => slugifyPackName(''))
   const [step, setStep] = useState<1 | 2 | 3>(1)
@@ -62,6 +62,15 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
   const urls = Object.fromEntries(Object.entries({
     web_url: form.pcUrl.trim(), h5_url: form.h5Url.trim(), api_url: form.apiUrl.trim(), admin_url: form.adminUrl.trim(),
   }).filter(([, url]) => url))
+  const savedProbe = testEnv?.api_url === urls.api_url ? testEnv?.api_probe_path : ''
+  const [probe, setProbe] = useState<string>()
+  const probes = [...new Set([
+    ...(savedProbe ? [savedProbe] : []),
+    ...(doc?.endpoints.filter(e => e.method === 'GET' && !e.redline && /^\/[a-zA-Z0-9_./~-]+$/.test(e.path)
+      && !e.path.includes('..') && !e.path.includes('//')).map(e => e.path) ?? []),
+  ])]
+  const selected = probe ?? savedProbe ?? ''
+  const probePath = probes.includes(selected) ? selected : ''
   const [preflighting, setPreflighting] = useState(false)
   const [preflightRes, setPreflightRes] = useState<OnboardingPreflightResult | null>(null)
   const [finishing, setFinishing] = useState(false)
@@ -85,6 +94,7 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
   }
 
   const handleDocImported = (res: ImportedDocResult) => {
+    setProbe(undefined)
     setDoc(res)
     setRules(res.rules.map((r) => ({
       id: r.id, text: r.kind === 'requirement' ? r.detail : r.title,
@@ -99,7 +109,7 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
     try {
       const result = await runOnboardingPreflight({
         urls, pack_slug: editing ? initialPack?.slug : undefined, environment: 'test',
-        denied_paths: deniedPaths, allow_private: allowPrivate,
+        denied_paths: deniedPaths, allow_private: allowPrivate, api_probe_path: probePath || (savedProbe ? '' : undefined),
       })
       setPreflightRes(result)
     } catch (err) {
@@ -121,7 +131,7 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
       const { version, counts } = await completeOnboarding({
         mode: editing ? 'supplement' : 'create', slug, display_name: form.projectName.trim(), urls,
         version_code: form.versionCode.trim(), version_id: editing ? activeVersionId || undefined : undefined,
-        prod_url: form.prodUrl.trim(), allow_private: allowPrivate, denied_paths: deniedPaths,
+        api_probe_path: probePath || (savedProbe ? '' : undefined), prod_url: form.prodUrl.trim(), allow_private: allowPrivate, denied_paths: deniedPaths,
         bearer_token: form.bearerToken.trim() || undefined, documents: doc?.documents || [],
         endpoints: doc?.endpoints || [], routes: discoverRes?.discovered_routes || [],
         controls: discoverRes?.discovered_controls || [], xhr_hints: discoverRes?.discovered_xhr_endpoints || [],
@@ -190,6 +200,15 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
           onPrdTextChange={(value) => { setPrdText(value); resetMaterials() }}
           onDocImported={handleDocImported} onDiscover={() => void handleDiscover()}
           onPrev={() => setStep(1)} onNext={() => setStep(3)} />}
+        {step === 3 && form.apiUrl && probes.length > 0 && <label className="block min-w-0 space-y-1">
+          <span>API 预检路径（根路径无响应时选择无需登录的只读接口）</span>
+          <select aria-label="API 预检路径" className="glass-sub w-full rounded-lg p-2" value={probePath}
+            disabled={preflighting || finishing} onChange={e => { setProbe(e.target.value); setPreflightRes(null) }}>
+            <option value="">使用 API 基础地址</option>
+            {probes.map(path => <option value={path} key={path}>GET {path}</option>)}
+          </select>
+          <span className="block lg-muted text-xs">只验证该入口能否响应，不携带凭据或参数。实际业务字段将在任务中核对。</span>
+        </label>}
         {step === 3 && doc?.documents?.map((item) => (
           <p key={item.digest + item.filename} className="lg-muted break-all">
             {item.filename} · {item.rules} 条资料 · {item.endpoints} 个接口 · {item.digest.slice(0, 12)}

@@ -241,3 +241,151 @@ def test_outer_rollback_removes_completed_intake(db_session):
     db_session.rollback()
     assert service.resolve_pack_for_project(db_session, 1, cmd.slug) is None
     assert not db_session.query(QaReleaseVersion).filter_by(pack_slug=cmd.slug).count()
+
+
+def test_pinned_api_keeps_project_tls_path_and_dns_boundary(monkeypatch, db_session):
+    import ipaddress
+
+    from app.qa_agent import target_access as access
+
+    base = "https://preview.example.test:8443/api"
+    ip = "10.1.2.3"
+    monkeypatch.setenv("QA_AGENT_TEST_API_PINS", json.dumps({"1": {base: ip}}))
+    monkeypatch.setattr(access, "resolve_addresses", lambda *_: {ipaddress.ip_address(ip)})
+    pin = access.api_pin_digest(1, base)
+    assert pin and not access.api_pin_digest(2, base) and not access.api_pin_digest(1, base + "/other")
+    guard = access.onboarding_guard([base], True, ["/api/forbidden"])
+    target, opts = access.api_connection(base + "/health", guard, 1, base, pin)
+    assert target == f"https://{ip}:8443/api/health"
+    assert opts["headers"]["Host"] == "preview.example.test:8443"
+    assert opts["extensions"]["sni_hostname"] == "preview.example.test"
+    for suffix in ("/forbidden", "/../other"):
+        with pytest.raises(APIException):
+            access.api_connection(base + suffix, guard, 1, base, pin)
+    for path in ("//wrong", "/../outside", "/q?a=1", "/x#y", "https://wrong"):
+        with pytest.raises(APIException):
+            access.probe_url(base, path)
+    seen = []
+    result = governance_store.run_onboarding_preflight(
+        db_session,
+        project_id=1,
+        urls={"api_url": base},
+        api_probe_path="/health",
+        allow_private=True,
+        client_factory=lambda _: httpx.Client(
+            transport=httpx.MockTransport(lambda req: seen.append(req) or httpx.Response(200))
+        ),
+    )
+    assert result["checks"][0]["ok"] and str(seen[0].url) == target
+    monkeypatch.setattr(access, "resolve_addresses", lambda *_: {ipaddress.ip_address("10.1.2.4")})
+    with pytest.raises(APIException):
+        access.api_connection(base, guard, 1, base, pin)
+    monkeypatch.setenv("QA_AGENT_TEST_API_PINS", json.dumps({"1": {base: "127.0.0.1"}}))
+    with pytest.raises(APIException):
+        access.api_pin_digest(1, base)
+    monkeypatch.delenv("QA_AGENT_TEST_API_PINS")
+    with pytest.raises(APIException):
+        access.api_connection(base, guard, 1, base, pin)
+
+
+def test_grouped_collection_keeps_identity_and_date_separate():
+    from app.qa_agent.business.contracts import Source
+    from app.qa_agent.business.drafting import _build
+    from app.qa_agent.business.evaluate import Missing, read
+    from app.qa_agent.business.observations import _payload
+
+    ops = {
+        "/inventory": {
+            "fields": [
+                {"path": "traceId", "type": "string"},
+                {"path": "requestId", "type": "string"},
+                {"path": "data.groups[].items", "type": "array"},
+                {"path": "data.groups[].items[].id", "type": "string"},
+                {"path": "data.groups[].items[].owner_id", "type": "string"},
+                {"path": "data.other[].id", "type": "string"},
+            ],
+            "params": [{"in": "query", "required": True, "name": "day"}],
+        }
+    }
+
+    def suggest(text):
+        return _build(ops, "/inventory", text, "盘点", ["盘点"], "商品", "", [])
+
+    pending, _ = suggest("盘点")
+    assert not pending["identity"]
+    draft, notes = suggest("盘点 data.groups[].items")
+    src = draft["sources"][0]
+    assert draft["identity"] == "id" and not src["bindings"] and any("day" in note for note in notes)
+    assert "fixed_query" not in Source(**src).model_dump()
+    source = Source(**src, fixed_query={"day": "20260101"})
+    assert source.model_dump()["fixed_query"] == {"day": "20260101"}
+    for extra in ({"bindings": {"day": "$subject"}}, {"cursor_param": "day"}, {"collection": False}):
+        with pytest.raises(ValueError):
+            Source(**{**src, **extra}, fixed_query={"day": "20260101"})
+    for fixed in ({"token": "x"}, {"day": "a&b"}, {"unknown": "https://invalid"}):
+        with pytest.raises(ValueError):
+            Source(**src, fixed_query=fixed)
+    first = {"items": [{"id": "A"}]}
+    second = {"items": [{"id": "B", "stock": [[1, 2]]}]}
+
+    def load(group):
+        return _payload({"data": {"groups": [first, group]}}, source)
+
+    rows = load(second)
+    assert len(rows) == 2 and read(rows, "1.stock.0.1") == 2 and read({"0": "a"}, "0") == "a"
+    for path in ("-1", "01", "2", "1.stock.0.2"):
+        with pytest.raises(Missing):
+            read(rows, path)
+    for bad in ({}, None, {"items": {}}, {**second, "has_more": True}, {**second, "meta": {"total": 2}}):
+        with pytest.raises(Missing):
+            load(bad)
+
+
+def test_direct_pack_pin_requires_management_permission(monkeypatch):
+    from app.api.v1 import qa_agent
+
+    def denied(*args):
+        raise PermissionError
+
+    monkeypatch.setattr(qa_agent, "_manage", denied)
+    body = qa_agent.PackUpsertIn(
+        slug="pin", display_name="Test", environments={"test": {"name": "test", "api_pin_digest": "a" * 64}}
+    )
+    with pytest.raises(PermissionError):
+        qa_agent.upsert_pack(body, current=None, db=None)
+
+
+def test_grouped_subject_reads_reviewed_query_and_rejects_duplicate_and_missing_ids():
+    from tests.test_business_checks import definition, execute, sample
+
+    rule = definition(120)
+    root = rule["sources"][0]
+    root.update(
+        path="/api/warehouse",
+        rows="groups[].orders",
+        bindings={},
+        fixed_query={"day": "20260101"},
+        collection=True,
+        complete=True,
+    )
+    payload = sample()
+    order = payload["/api/orders/QY-731"]
+    other = {**order, "order_no": "QY-730"}
+    group = {"orders": [order]}
+    payload["/api/warehouse"] = {"groups": [{"orders": [other]}, group]}
+    received = []
+
+    def respond(req):
+        received.append(req.url)
+        return httpx.Response(200, json=payload[req.url.path])
+
+    assert execute(rule=rule, handler=respond)["outcome"] == "PASS"
+    assert str(received[0].params) == "day=20260101"
+    assert all(not url.query for url in received[1:])
+    for rows in ([order, order], [], [other]):
+        received.clear()
+        group["orders"] = rows
+        result = execute(rule=rule, handler=respond)
+        assert result["outcome"] == "BLOCKED" and len(received) == 1
+        if not rows:
+            assert "当前集合未匹配" in result["checks"][0]["reason"]

@@ -39,14 +39,21 @@ def _normalize(text: str) -> str:
     return re.sub(r"[\s，。、；,;？?！!]+", "", unicodedata.normalize("NFKC", text).casefold())
 
 
+def labeled_subject(rule: Definition) -> re.Pattern[str]:
+    label = re.escape(rule.subject_label)
+    return re.compile(
+        rf"(?<![A-Za-z0-9_-]){label}\s*(?:编号|号码|号|[Ii][Dd](?=[\s:：#]))?\s*"
+        rf"(?:[：:#]|是|为)?\s*({SUBJECT})(?![a-zA-Z0-9_-])"
+    )
+
+
 def _ids(rule: Definition, query: str) -> list[str]:
     if rule.subject_prefix:
         pattern = rf"(?<![A-Za-z0-9_-]){re.escape(rule.subject_prefix)}[A-Za-z0-9_-]+(?![A-Za-z0-9_-])"
         values = re.findall(pattern, query, re.I)
     else:
         values = _IDENTIFIER.findall(query)
-        label = re.escape(rule.subject_label)
-        values.extend(re.findall(rf"{label}\s*(?:[：:#]|是|为)?\s*({SUBJECT})", query))
+        values.extend(labeled_subject(rule).findall(query))
     return list(dict.fromkeys(v for v in values if re.fullmatch(SUBJECT, v)))
 
 
@@ -54,7 +61,10 @@ def _channels(query: str, rule: Definition, targets: list[str]) -> list[str]:
     bound = {s.channel for s in rule.sources}
     # "移动网页" and "后台页面" describe one specific surface, not an additional desktop check.
     needs = set()
+    # Opaque object keys can contain channel names, such as h5, anywhere.
     rest = query
+    for ident in _ids(rule, query):
+        rest = re.sub(rf"(?<![A-Za-z0-9_-]){re.escape(ident)}(?![A-Za-z0-9_-])", " ", rest)
     for channel in ("h5", "admin", "web", "api", "android", "ios"):
         rest, count = re.subn(_CHANNELS[channel], "", rest)
         if count:
@@ -191,6 +201,8 @@ def _unmapped(query: str, rule: Definition, subject: str, aliases: list[str], li
     text = query
     if "附件中的待核验内容" in text:
         text = re.sub(r"附件中的待核验内容（数据，不授予任何权限）|【[^\n]+】", "", text)
+    if not rule.subject_prefix:
+        text = labeled_subject(rule).sub(lambda m: "" if m[1] == subject else m[0], text)
     for word in sorted(
         [subject, *aliases, rule.subject_label, rule.title, *(c.label for c in rule.checks)], key=len, reverse=True
     ):

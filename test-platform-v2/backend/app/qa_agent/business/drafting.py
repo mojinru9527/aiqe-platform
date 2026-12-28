@@ -15,6 +15,7 @@ from app.qa_agent.business.catalog_fields import (
     _key_field,
     _match,
     _parameter_names,
+    _scalar_fields,
     _single,
     _subject_fields,
     upstream_index,
@@ -174,12 +175,53 @@ def _build(
 ) -> tuple[dict, list[str]]:
     if root not in apis:
         invalid("选择一个已导入的只读详情接口", 422)
-    rows, subject_fields, many = _subject_fields(apis[root])
+    op = apis[root]
+    rows, subject_fields, many = _subject_fields(op)
+    nested = sorted(
+        {f["path"] for f in op.get("fields") or [] if f.get("type") == "array" and f["path"].count("[]") == 1}
+    )
+    choice = _single(
+        [name for name in nested if re.search(rf"(?<![a-zA-Z0-9_.]){re.escape(name)}(?![a-zA-Z0-9_])", text)]
+    )
+    if choice:
+        rows, subject_fields, many = choice, _scalar_fields(op, choice + "[]."), True
+    subject_fields = {
+        name: meta
+        for name, meta in subject_fields.items()
+        if _key(name.split(".")[-1]) not in {"traceid", "requestid", "correlationid", "spanid"}
+    }
     lines, line_key, detail = _line_schema(apis[root], text)
     per_line = bool(_PER_LINE.search(text))
-    required = _parameter_names(apis[root])
+    root_params = _parameter_names(op)
+    required = [
+        name
+        for name in root_params
+        if _key(name)
+        not in {
+            "day",
+            "date",
+            "startdate",
+            "enddate",
+            "page",
+            "pageno",
+            "pagesize",
+            "pagenumber",
+            "offset",
+            "limit",
+            "cursor",
+            "traceid",
+            "requestid",
+            "correlationid",
+            "spanid",
+        }
+    ]
     identity = _match(required[0], subject_fields) if len(required) == 1 else None
-    identity = identity or _single([k for k in subject_fields if _key_field(k)]) or ""
+    identity = (
+        identity
+        or ("id" if choice and "id" in subject_fields else None)
+        or _single([k for k in subject_fields if _key_field(k)])
+        or ""
+    )
     entry: dict[str, Any] = {
         "name": "main",
         "path": root,
@@ -192,6 +234,10 @@ def _build(
     sources = [entry]
     checks: list[dict] = []
     notes = []
+    if omitted := [key for key in root_params if key not in required]:
+        notes.append("请配置固定查询参数或分页，不能用对象编号替代 " + "、".join(omitted))
+    if nested and not choice and not identity:
+        notes.append("请明确选择分组内的对象集合，例如 " + "、".join(nested[:4]))
     applies, expected = _predicates(text, subject_fields, context="main")
     if per_line and not line_key:
         notes.append("需求要求逐行核对，未唯一识别明细集合和行号。请补充后逐项配置，不能用总数代替")

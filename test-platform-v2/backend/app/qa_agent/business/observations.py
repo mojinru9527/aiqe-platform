@@ -21,7 +21,7 @@ from app.qa_agent.engine.evidence_policy import api_target
 from app.qa_agent.pack_loader import resolve_secret_value, stable_digest
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.schema import ProjectPackConfig
-from app.qa_agent.target_access import check_target
+from app.qa_agent.target_access import api_connection
 
 MAX_PAGES = 20
 MAX_ROWS = 5000
@@ -53,8 +53,34 @@ def _materialize(src: Source, params: dict) -> tuple[str, dict]:
     return path, query
 
 
+def _payload(data: Any, src: Source) -> Any:
+    """Expand one declared group level. Missing groups or incomplete pages must not disappear."""
+    if not src.rows or "[]." not in src.rows:
+        return read(data, src.rows)
+    prefix, path = src.rows.split("[].", 1)
+    groups = read(data, prefix)
+    if not isinstance(groups, list) or len(groups) > MAX_ROWS:
+        raise Missing("分组不是有效集合或超过可核对上限")
+    result: list[Any] = []
+    subgroup = Source(name="group", path="/", rows=path, collection=True)
+    for group in groups:
+        if not isinstance(group, dict):
+            raise Missing("分组应为对象")
+        rows = read(group, path)
+        if not isinstance(rows, list) or len(rows) + len(result) > MAX_ROWS:
+            raise Missing("分组明细不是集合或超过可核对上限")
+        # The outer pagination contract cannot advance a cursor in one subgroup.
+        page: dict = {}
+        for meta in _envelopes(group, subgroup):
+            _check_metadata(meta, None, page, True)
+        if page.get("total", len(rows)) != len(rows):
+            raise Missing("分组记录总数不符")
+        result.extend(rows)
+    return result
+
+
 def _project_body(plan: FrozenPlan, src: Source, fields: dict[str, set[str]], data: Any) -> list[dict]:
-    payload = read(data, src.rows)
+    payload = _payload(data, src)
     if src.collection:
         if not isinstance(payload, list):
             raise Missing(f"{src.rows or '$'} 不是预期的集合")
@@ -136,6 +162,25 @@ def _envelopes(data: Any, src: Source) -> list[dict]:
     return list(containers.values())
 
 
+def _check_metadata(meta: dict, cursor: int | str | None, packet: dict, infer_total: bool) -> None:
+    if any(meta.get(k) is True for k in ("partial", "truncated", "is_truncated")):
+        raise Missing("数据源标记为不完整")
+    for key in ("has_more", "hasMore", "hasNextPage"):
+        if key in meta and bool(meta[key]) != (cursor is not None):
+            raise Missing("分页声明与实际游标不符")
+    for key in ("next", "nextCursor", "next_cursor", "next_page"):
+        value = meta.get(key)
+        if value is not None and value != "" and value is not False and cursor is None:
+            raise Missing("存在未读取的分页，请配置游标")
+    if infer_total:
+        for key in ("total", "totalCount", "total_count"):
+            if key in meta:
+                count = meta[key]
+                if type(count) is not int or count < 0 or packet.get("total", count) != count:
+                    raise Missing("分页总数无效或发生变化")
+                packet["total"] = count
+
+
 def _next_page(data: Any, src: Source, packet: dict) -> int | str | None:
     cursor = None
     if src.next_cursor:
@@ -149,22 +194,7 @@ def _next_page(data: Any, src: Source, packet: dict) -> int | str | None:
         if cursor is not None and (type(cursor) not in (int, str) or len(str(cursor)) > 300):
             raise Missing("分页游标无效")
     for meta in _envelopes(data, src):
-        if any(meta.get(k) is True for k in ("partial", "truncated", "is_truncated")):
-            raise Missing("数据源标记为不完整")
-        for key in ("has_more", "hasMore", "hasNextPage"):
-            if key in meta and bool(meta[key]) != (cursor is not None):
-                raise Missing("分页声明与实际游标不符")
-        for key in ("next", "nextCursor", "next_cursor", "next_page"):
-            value = meta.get(key)
-            if value is not None and value != "" and value is not False and cursor is None:
-                raise Missing("存在未读取的分页，请配置游标")
-        if src.collection and not src.total:
-            for key in ("total", "totalCount", "total_count"):
-                if key in meta:
-                    count = meta[key]
-                    if type(count) is not int or count < 0 or packet.get("total", count) != count:
-                        raise Missing("分页总数无效或发生变化")
-                    packet["total"] = count
+        _check_metadata(meta, cursor, packet, src.collection and not src.total)
     return cursor
 
 
@@ -190,7 +220,7 @@ class Collector:
         self.requests: dict[str, str] = {}
         self.byte_count = 0
 
-    def _validate(self, url: str) -> None:
+    def _validate(self, url: str, *, api: bool = False) -> tuple[str, dict]:
         if (
             not self.env
             or self.env.is_production
@@ -201,7 +231,14 @@ class Collector:
         if self.cancelled and self.cancelled():
             raise Missing("任务已取消")
         try:
-            check_target(url, self.guard, resolve=self.factory is None)
+            return api_connection(
+                url,
+                self.guard,
+                self.plan.project_id,
+                self.env.api_url,
+                self.env.api_pin_digest if api else "",
+                resolve=self.factory is None,
+            )
         except APIException as exc:
             raise Missing("访问被目标范围或安全策略阻止") from exc
 
@@ -242,7 +279,8 @@ class Collector:
         if not base:
             raise Missing(f"缺少 {src.channel} 测试入口")
         url = api_target(base, path) if src.channel == "api" else normalize_origin(base) + path
-        self._validate(url)
+        if src.channel != "api":
+            self._validate(url)
         packet = {
             "id": key,
             "name": src.name,
@@ -277,14 +315,17 @@ class Collector:
         self.requests[key] = src.name
 
     def _api(self, src: Source, packet: dict, url: str, query: dict) -> None:
-        headers = self._headers(src, url)
         cursors = set()
         cap = self.pack.target_boundary.max_response_bytes
         with self.factory(12) if self.factory else httpx.Client(timeout=12, trust_env=False) as client:
             for _ in range(MAX_PAGES):
-                self._validate(url)
+                target, options = self._validate(url, api=True)
+                headers = self._headers(src, url)
                 self._track(src, url, query)
-                with client.stream("GET", url, headers=headers, params=query, follow_redirects=False) as response:
+                request_headers = {**headers, **options.pop("headers", {})}
+                with client.stream(
+                    "GET", target, headers=request_headers, params=query, follow_redirects=False, **options
+                ) as response:
                     data, digest, size = _response(response, min(cap, 16 * 1024 * 1024 - self.byte_count))
                 self.byte_count += size
                 rows = _project_body(self.plan, src, self.fields, data)

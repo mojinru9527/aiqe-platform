@@ -35,6 +35,7 @@ export function Relations({ rule }: { rule: Binding | Definition }) {
     {rule.sources.map(s => <div key={s.name} className="glass-sub space-y-1 rounded-xl px-3 py-2">
       <p className="break-all"><strong>{s.name}</strong> · {!s.channel || s.channel === 'api' ? 'GET' : s.channel} {s.path} {s.auth_profile}</p>
       {Object.entries(s.bindings ?? {}).map(([k, v]) => <p key={k}>参数 {k} ← {v}</p>)}
+      {Object.entries(s.fixed_query ?? {}).map(([k, v]) => <p key={k}>固定查询 {k} = {v}</p>)}
       {Object.entries(s.joins ?? {}).map(([k, v]) => <p key={k}>关联 {k} = {v}</p>)}
       {Object.entries(s.filters ?? {}).map(([k, v]) => <p key={k}>筛选 {k} = {display(v)}</p>)}
       {Object.entries(s.selectors ?? {}).map(([k, v]) => <p key={k}>可见元素 {k} ← {v}</p>)}
@@ -91,6 +92,7 @@ export function Correction({ scope, revision, run, saved }: {
       <TextField label="规则纠错" value={text} onChange={setText} placeholder="增加别名 还书退押，或 时限改为45秒" />
       <GlassButton size="sm" disabled={send.isPending || text.trim().length < 2} onClick={() => send.mutate()}>提交纠错</GlassButton>
     </div>
+    <p className="lg-muted text-xs">追加跨来源核对可写“库存回补还应等于 order.returned”。请使用已有的单值检查名和另一来源的字段，审批后才会参与测试。</p>
     {send.error && <p role="alert">{send.error.message}</p>}
     {send.data && <p role="status">候选{statusText[send.data.status]} · <Link className="underline" to="/v3/knowledge">查看项目知识库</Link></p>}
   </div>

@@ -82,6 +82,8 @@ class EnvironmentProfile(BaseModel):
     prod_write_mode: ProdWriteMode = "STRICT_READONLY"
     web_url: str = ""
     api_url: str = ""
+    api_probe_path: str = ""
+    api_pin_digest: str = ""
     admin_url: str = ""
     swagger_url: str = ""
     extra_urls: dict[str, str] = Field(default_factory=dict)

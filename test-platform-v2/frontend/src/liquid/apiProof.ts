@@ -24,6 +24,7 @@ export const completeOnboarding = (body: {
   version_code: string
   version_id?: string
   urls: Record<string, string>
+  api_probe_path?: string
   prod_url: string
   allow_private: boolean
   bearer_token?: string

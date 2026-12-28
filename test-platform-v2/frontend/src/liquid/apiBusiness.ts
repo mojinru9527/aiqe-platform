@@ -16,6 +16,7 @@ export type Source = {
   path: string
   channel?: 'web' | 'h5' | 'admin' | 'api'
   bindings?: Links
+  fixed_query?: Links
   joins?: Links
   filters?: FieldMap
   selectors?: Links
