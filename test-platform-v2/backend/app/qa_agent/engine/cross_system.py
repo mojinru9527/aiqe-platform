@@ -12,13 +12,13 @@ import logging
 import time
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urljoin
 
 import httpx
 from sqlalchemy.orm import Session
 
 from app.aiqe.services.evidence_redactor import redact
 from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, SandboxHttpGuard
+from app.qa_agent.engine.evidence_policy import api_target, response_rejected
 from app.qa_agent.pack_loader import json_path_get, stable_digest
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.runner import ArtifactRecorder, DeclarativeScenarioRunner
@@ -99,6 +99,7 @@ def run_cross_system_reconciliation(
     conflicts: list[dict[str, Any]] = []
     any_blocked = False
     any_http_error = False
+    seen_sources: set[str] = set()
     teardown_ok = True
 
     for idx, src in enumerate(spec.sources, start=1):
@@ -123,10 +124,14 @@ def run_cross_system_reconciliation(
             )
             continue
 
-        target_url = (
-            src.path if src.path.startswith(("http://", "https://")) else urljoin(f"{base}/", src.path.lstrip("/"))
-        )
+        target_url = api_target(base, src.path)
         ok_url, guard_reason = guard.check_url(target_url)
+        canonical = httpx.URL(target_url).copy_with(fragment=None)
+        key = stable_digest([src.method, str(canonical.copy_with(query=None)),
+                             sorted(canonical.params.merge(src.params).multi_items()), src.json_body, src.role or "anonymous"])
+        if key in seen_sources:
+            ok_url, guard_reason = False, "DUPLICATE_SOURCE: 相同的读取不能作为独立证据"
+        seen_sources.add(key)
         if not ok_url:
             any_blocked = True
             rows.append(
@@ -224,7 +229,7 @@ def run_cross_system_reconciliation(
                     "duration_ms": latency_ms,
                 },
             )
-            if resp.status_code >= 400:
+            if not resp.is_success:
                 any_http_error = True
                 rows.append(
                     {
@@ -249,7 +254,14 @@ def run_cross_system_reconciliation(
                 body_json = redact(resp.json(), known_secrets=secrets)
             except Exception:
                 body_json = resp.text[:400]
-            extracted = json_path_get(body_json, src.extract_path) if src.extract_path and isinstance(body_json, (dict, list)) else body_json
+            extracted = json_path_get(body_json, src.extract_path) if src.extract_path else body_json
+            if response_rejected(body_json) or extracted is None or len(resp.content) > 4 * 1024 * 1024:
+                any_blocked = True
+                rows.append({"system_key": src.system_key, "label": label, "status": "BLOCKED", "url": target_url,
+                             "role": src.role or "anonymous", "http_status": resp.status_code, "extracted": None,
+                             "expected": src.expected_value, "headers": hdrs, "conflict": False,
+                             "duration_ms": latency_ms, "error": "MISSING_OR_INVALID_EVIDENCE"})
+                continue
             rows.append(
                 {
                     "system_key": src.system_key,
@@ -313,12 +325,12 @@ def run_cross_system_reconciliation(
 
     # Deterministic comparison (fail-closed on insufficient sources!)
     ok_rows = [r for r in rows if r["status"] == "OK"]
-    insufficient_sources = any(r["extracted"] is None for r in ok_rows)
+    insufficient_sources = len(ok_rows) < len(spec.sources)
     if spec.compare_mode == "match_expected":
         if not ok_rows or not any(r["expected"] is not None for r in ok_rows):
             insufficient_sources = True
         for r in ok_rows:
-            if r["expected"] is not None and r["extracted"] != r["expected"]:
+            if r["expected"] is not None and (type(r["extracted"]) is not type(r["expected"]) or r["extracted"] != r["expected"]):
                 r["conflict"] = True
                 r["status"] = "CONFLICT"
                 conflicts.append(
@@ -336,7 +348,7 @@ def run_cross_system_reconciliation(
         else:
             baseline = ok_rows[0]["extracted"]
             for r in ok_rows[1:]:
-                if r["extracted"] != baseline:
+                if type(r["extracted"]) is not type(baseline) or r["extracted"] != baseline:
                     r["conflict"] = True
                     r["status"] = "CONFLICT"
                     conflicts.append(

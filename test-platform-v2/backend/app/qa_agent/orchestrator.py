@@ -81,6 +81,7 @@ class SubGoalSpec(BaseModel):
     oracle_refs: list[str] = Field(default_factory=list)
     step_budget: int = Field(default=6, ge=1, le=20)
     instruction_excerpt: str = ""
+    original_instruction: str = ""
 
 
 class OrchestrationSession(BaseModel):
@@ -262,6 +263,8 @@ def understand_and_plan(
             )
         )
 
+    for goal in sub_goals:
+        goal.original_instruction = text
     risks = {g.risk_level for g in sub_goals}
     overall_risk: RiskLevel = "L2" if "L2" in risks else ("L1" if "L1" in risks else "L0")
     effective_clients = resolved_clients or list(

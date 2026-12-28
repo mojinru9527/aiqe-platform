@@ -67,6 +67,7 @@ class _RunControl:
     pause_event: Event = field(default_factory=Event)
     cancel_event: Event = field(default_factory=Event)
     steering_queue: list[str] = field(default_factory=list)
+    live_artifacts: dict[str, dict[str, Any]] = field(default_factory=dict)
     lock: Lock = field(default_factory=Lock)
     status: str = "QUEUED"
 
@@ -195,7 +196,7 @@ class AgentRuntime:
             else:
                 mode = "react_subgoal"
                 target_ref = f"case:{case.case_id}"
-            steps_txt = "；".join(case.steps[:4])
+            steps_txt = "；".join(case.steps)
             excerpt = f"[{case.case_id}] {case.title}。步骤：{steps_txt}。预期：{oracle.get('expected_behavior', '')}"
             goals.append(
                 SubGoalSpec(
@@ -207,7 +208,7 @@ class AgentRuntime:
                     client_targets=list(client_targets or ["desktop_chromium"]),
                     step_budget=6,
                     required_roles=list(oracle.get("required_roles") or []),
-                    instruction_excerpt=excerpt[:240],
+                    instruction_excerpt=excerpt,
                 )
             )
         return goals, rev.pack_slug, f"定向实测用例：{', '.join(c.case_id for c in selected[:5])}"
@@ -351,10 +352,16 @@ class AgentRuntime:
             version_id=version_id,
             extra={"revision_id": revision_id, "attachments": list(attachments or ())},
         )
+        # Never hold a SQLite writer lock while waiting for a browser, model or user.
+        db.commit()
 
         active_step_idx: list[int | None] = [None]
 
         def _on_exec_event(ev_type: str, ev_payload: dict[str, Any]) -> None:
+            manifest = ev_payload.pop("_artifact", None)
+            if isinstance(manifest, dict) and manifest.get("id"):
+                with ctrl.lock:
+                    ctrl.live_artifacts[str(manifest["id"])] = manifest
             self._emit_and_buffer(run_id, ev_type, ev_payload, step_index=active_step_idx[0])
 
         executors = build_default_executors(
@@ -511,6 +518,8 @@ class AgentRuntime:
                 ev = st_row["evidence"] if isinstance(st_row, dict) and isinstance(st_row.get("evidence"), dict) else {}
                 step_arts.extend(list(ev.get("artifacts") or []))
             artifacts.extend(step_arts)
+            with ctrl.lock:
+                ctrl.live_artifacts.update({str(a["id"]): a for a in step_arts if a.get("id")})
             screenshot_ref = str(res.get("screenshot_path") or "")
             if not screenshot_ref:
                 first_img = next((a for a in step_arts if str(a.get("mime_type") or "").startswith("image/")), None)
@@ -1174,7 +1183,17 @@ class AgentRuntime:
         row = self._load_session_row(db, project_id, run_id)
         js = row.session_json if isinstance(row.session_json, dict) else {}
         artifacts = list(js.get("artifacts") or ())
-        target_art = next((a for a in artifacts if str(a.get("id")) == artifact_id), None)
+        matches = [a for a in artifacts if str(a.get("id")) == artifact_id]
+        if len(matches) > 1:
+            raise APIException(code=409, msg="ARTIFACT_AMBIGUOUS: 历史证据编号重复，需重新采集", http_status=409)
+        target_art = matches[0] if matches else None
+        if target_art is None and row.state not in _TERMINAL_STATUSES:
+            # The project-scoped DB lookup above must succeed before consulting the live index.
+            with self._lock:
+                ctrl = self._controls.get(run_id)
+            if ctrl is not None:
+                with ctrl.lock:
+                    target_art = ctrl.live_artifacts.get(artifact_id)
         if target_art is None:
             raise APIException(code=404, msg=f"ARTIFACT_NOT_FOUND: 未找到证据 {artifact_id}", http_status=404)
         raw_path = str(target_art.get("path") or "")
@@ -1188,6 +1207,10 @@ class AgentRuntime:
             raise APIException(code=403, msg="ARTIFACT_PATH_FORBIDDEN", http_status=403) from exc
         if not candidate.is_file():
             raise APIException(code=404, msg="ARTIFACT_FILE_MISSING", http_status=404)
+        if target_art.get("sha256"):
+            with candidate.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != target_art["sha256"]:
+                    raise APIException(code=409, msg="ARTIFACT_INTEGRITY: 证据摘要不一致", http_status=409)
         mime = str(target_art.get("mime_type") or mimetypes.guess_type(candidate.name)[0] or "application/octet-stream")
         return candidate, mime
 

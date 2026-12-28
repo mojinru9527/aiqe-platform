@@ -37,6 +37,7 @@ from app.aiqe.services.evidence_redactor import redact
 from app.core.exceptions import APIException
 from app.models.lanhu_evidence import LanhuEvidenceJob, LanhuEvidencePage
 from app.models.requirement import RequirementDocument
+from app.qa_agent.engine.evidence_policy import api_target, response_rejected, transport_question
 from app.qa_agent.pack_loader import dump_suite_yaml, json_path_get, parse_suite_yaml, stable_digest
 from app.qa_agent.risk_policy import evaluate_autonomy, normalize_origin
 from app.qa_agent.runner import (
@@ -520,13 +521,13 @@ def crystallize_react_trace_to_yaml(
             if not env:
                 continue
             base = env.admin_url if profile == "admin_test" else env.api_url
-            target = raw_path if raw_path.startswith(("http://", "https://")) else base.rstrip("/") + "/" + raw_path.lstrip("/")
+            target = api_target(base, raw_path)
             try:
                 _approved_read(pack, environment, target, method, profile)
             except PermissionError:
                 continue
             prefix = "${env.admin_url}" if profile == "admin_test" else "${env.api_url}"
-            url_expr = raw_path if raw_path.startswith(("http://", "https://")) else prefix + "/" + raw_path.lstrip("/")
+            url_expr = prefix + target[len(base.rstrip("/")):] if base and target.startswith(base.rstrip("/") + "/") else target
             step_obj: dict[str, Any] = {
                 "id": f"REACT-API-{idx:02d}",
                 "title": (str(t.get("thought") or "") or f"{method} {raw_path}")[:80],
@@ -624,6 +625,7 @@ def run_react_qa_session(
     client_target: str = "desktop_chromium",
     required_roles: list[str] | None = None,
     max_turns: int = MAX_REACT_TURNS,
+    original_instruction: str = "",
     artifacts_root: Path | None = None,
     http_client_factory: Callable[[int], httpx.Client] | None = None,
     browser_visitor: Callable[..., dict[str, Any]] | None = None,
@@ -650,7 +652,9 @@ def run_react_qa_session(
 
     cached_data: dict[str, Any] = {}
     dataset_sources: dict[str, str] = {}
-    required = _required_observations(pack, instruction)
+    original = original_instruction or instruction
+    required = _required_observations(pack, original) | _required_observations(pack, instruction)
+    failed_tools: set[str] = set()
     observed: set[str] = set()
     auth_sessions: dict[str, dict[str, Any]] = {}
     leases: list[dict[str, Any]] = []
@@ -675,6 +679,7 @@ def run_react_qa_session(
                     "total_steps": eff_max_turns,
                     "current_step": current_step[:180],
                     "latest_screenshot_artifact_id": latest_screenshot_id,
+                    "latest_screenshot": next((a for a in reversed(recorder.records) if a["id"] == latest_screenshot_id), None),
                     "react_trace": react_trace[-12:],
                 }
             )
@@ -722,7 +727,8 @@ def run_react_qa_session(
             "default_client_target": client_target,
         },
         "domain_knowledge": knowledge_ctx[:2000],
-        "user_instruction": instruction,
+        "user_instruction": original,
+        "step_instruction": instruction,
     }
     conversation_log: list[dict[str, Any]] = [{"role": "context", "content": initial_context}]
 
@@ -803,6 +809,11 @@ def run_react_qa_session(
                 _emit_progress("AI 已完成分析并生成业务结论", 95)
                 break
 
+            attempt_key = stable_digest([action, args, sorted(dataset_sources.items())])
+            if attempt_key in failed_tools:
+                react_trace.append({"turn": turn, "action": action, "status": "BLOCKED",
+                                    "observation_summary": "相同证据下已尝试过该操作，请补充来源或修改检查条件"})
+                break
             _emit_progress(f"第 {turn} 步：{thought or action}", 10 + int((turn / eff_max_turns) * 80))
             observation: dict[str, Any] = {}
             step_status = "PASS"
@@ -839,7 +850,7 @@ def run_react_qa_session(
                     rel_path = "/" + raw_path.split("://", 1)[1].split("/", 1)[-1] if "/" in raw_path.split("://", 1)[1] else "/"
                 else:
                     rel_path = raw_path if raw_path.startswith("/") else f"/{raw_path}"
-                    target_url = f"{base_for_call}{rel_path}"
+                    target_url = api_target(base_for_call, rel_path)
 
                 try:
                     if environment != "test" or env_cfg.is_production or not raw_path:
@@ -881,10 +892,7 @@ def run_react_qa_session(
                     if len(http_resp.content) > MAX_RESPONSE_BYTES or not http_resp.is_success:
                         raise ValueError("响应截断或请求失败")
                     parsed = http_resp.json()
-                    if isinstance(parsed, dict) and (
-                        parsed.get("success") is False or parsed.get("status", 200) not in (0, 200, "200")
-                        or parsed.get("code", 0) not in (0, 200, "0", "200")
-                    ):
+                    if response_rejected(parsed):
                         raise ValueError("查询业务状态失败")
                     parsed = redact(parsed, known_secrets=secrets)
                     cached_data[save_as] = parsed
@@ -914,7 +922,7 @@ def run_react_qa_session(
                     step_status = "BLOCKED"
                     observation = {"error": str(exc) if isinstance(exc, PermissionError) else "测试账号不可用"}
                 except Exception as exc:
-                    step_status = "FAIL"
+                    step_status = "BLOCKED"
                     observation = {"error": f"查询失败（{type(exc).__name__}）"}
                     step_assertions.append(
                         {
@@ -930,7 +938,7 @@ def run_react_qa_session(
                 path = str(args.get("path") or "")
                 max_items = max(1, min(int(args.get("max_items") or 20), 30))
                 if key not in cached_data:
-                    step_status = "FAIL"
+                    step_status = "BLOCKED"
                     observation = {"error": f"未找到缓存数据 key='{key}'，可用 keys={list(cached_data.keys())}"}
                 else:
                     target = json_path_get(cached_data[key], path) if path else cached_data[key]
@@ -943,7 +951,7 @@ def run_react_qa_session(
                     step_status = "BLOCKED"
                     observation = {"error": "两侧数据源相同，无法作为独立对账证据"}
                 elif lk not in cached_data or rk not in cached_data:
-                    step_status = "FAIL"
+                    step_status = "BLOCKED"
                     observation = {"error": f"缓存数据缺失: left={lk in cached_data}, right={rk in cached_data}, 可用={list(cached_data.keys())}"}
                 else:
                     observation = cross_check_datasets(
@@ -1106,7 +1114,7 @@ def run_react_qa_session(
                         step_status = "BLOCKED"
                         observation = {"error": str(exc)}
                     except Exception as exc:
-                        step_status = "FAIL"
+                        step_status = "BLOCKED"
                         observation = {"url": target_url, "error": type(exc).__name__}
 
             elif action == "run_declarative_suite":
@@ -1161,6 +1169,8 @@ def run_react_qa_session(
                 step_status = "FAIL"
                 observation = {"error": f"未知工具 action='{action}'"}
 
+            if step_status != "PASS":
+                failed_tools.add(attempt_key)
             dur_ms = int((time.perf_counter() - t0) * 1000)
             args = redact(args, known_secrets=secrets, extra_sensitive_fields=(
                 "accessToken", "token", "Authorization", "Cookie", "password", "headers",
@@ -1272,8 +1282,23 @@ def run_react_qa_session(
         if c.get("outcome") == "PASS" and isinstance(c.get("detail", {}).get("observation"), dict)
     }
     missing = sorted((required - observed) | (set(required_roles or []) - used_roles))
-    if any(c["outcome"] == "FAIL" for c in cases) or verdict == "FAIL":
+    # A model's summary is not evidence. A real failed assertion still wins
+    # even if another required channel could not be observed.
+    proven_failure = any(
+        c["outcome"] == "FAIL" and (any(a.get("passed") is False for a in c["assertions"])
+                                  or c["detail"]["action"] == "run_declarative_suite")
+        for c in cases
+    )
+    verified_scope = transport_question(original) or any(
+        c["outcome"] == "PASS" and c["detail"]["action"] == "run_declarative_suite"
+        and str(c["detail"]["observation"].get("suite_id") or "<missing suite>") in original for c in cases
+    )
+    if not original_instruction and "按业务模板关联完整目标" in observed:
+        verified_scope = True
+    if proven_failure:
         verdict = "FAIL"
+    elif not verified_scope:
+        verdict = "BLOCKED"
     elif (not finished or not executed or not asserted or not cleanup_ok or missing or verdict != "PASS"
           or any(t["status"] != "PASS" for t in react_trace)):
         verdict = "BLOCKED"
@@ -1300,7 +1325,8 @@ def run_react_qa_session(
         else:
             final_payload["answer_markdown"] = trace_md
     elif verdict != "PASS":
-        final_payload["summary"] = "证据不足、执行中断或会话回收未核销，请核对执行记录"
+        final_payload["summary"] = ("缺少可执行的项目业务断言，请在项目知识库确认取数关系和预期。"
+                                    if not verified_scope else "证据不足、执行中断或会话回收未核销，请核对执行记录")
         final_payload["answer_markdown"] = "\n".join(
             f"- {t['turn']} · {t['action']} · {t['status']}" for t in react_trace
         )

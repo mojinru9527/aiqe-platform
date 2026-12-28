@@ -128,8 +128,8 @@ _MISSION_PLAN_SYSTEM_PROMPT = """你是资深 AI 测试架构师。请结合用�
   "sub_goals": [
     {
       "title": "简明中文子目标标题",
-      "mode": "react_subgoal|code_act_sandbox|pack_v2_scenario|declarative_suite",
-      "target_ref": "如果选现有场景/套件则填真实ID；如果选 react_subgoal 则填 react:focused_probe；如果选 code_act_sandbox 则填 sandbox:focused_check",
+      "mode": "react_subgoal|pack_v2_scenario|declarative_suite",
+      "target_ref": "如果选现有场景/套件则填真实ID；如果选 react_subgoal 则填 react:focused_probe",
       "instruction_excerpt": "给执行引擎的具体核验要点（引用命中的规则和接口）"
     }
   ]
@@ -583,11 +583,11 @@ def plan_mission_with_knowledge(
             risk_level = pack.scenarios[target_ref].risk_level  # type: ignore[assignment]
         elif mode == "declarative_suite" and target_ref in pack.suites:
             risk_level = pack.suites[target_ref].risk_level  # type: ignore[assignment]
-        elif mode not in ("react_subgoal", "code_act_sandbox"):
+        elif mode != "react_subgoal":
             mode = "react_subgoal"
             target_ref = "react:focused_probe"
         else:
-            target_ref = target_ref if target_ref.startswith(("react:", "sandbox:")) else "react:focused_probe"
+            target_ref = target_ref if target_ref.startswith("react:") else "react:focused_probe"
         # Respect existing safety posture: never silently escalate to L1/L2 if baseline was L0
         if baseline.risk_level == "L0" and risk_level != "L0":
             continue
@@ -602,6 +602,7 @@ def plan_mission_with_knowledge(
                 client_targets=targets,
                 step_budget=6,
                 instruction_excerpt=str(rg.get("instruction_excerpt") or instruction)[:360],
+                original_instruction=instruction,
             )
         )
 

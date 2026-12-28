@@ -29,6 +29,7 @@ from app.qa_agent.code_sandbox import (
     build_guard_from_pack,
     validate_sandbox_script,
 )
+from app.qa_agent.engine.evidence_policy import is_probe
 from app.qa_agent.primitives import (
     PackV2ScenarioExecutor,
     audit_accessibility_phases,
@@ -118,6 +119,7 @@ def build_react_runner(
             else "desktop_chromium"
         )
         instruction = str(getattr(goal, "instruction_excerpt", "") or getattr(goal, "title", ""))
+        original = str(getattr(goal, "original_instruction", "") or instruction)
         if required:
             instruction += "。必须分别使用已授权角色执行并验证：" + ", ".join(required)
         sub_run_id = f"{run_id}-{getattr(goal, 'sub_goal_id', 'sg')}"[:64]
@@ -143,6 +145,7 @@ def build_react_runner(
                     {
                         "sub_goal_id": getattr(goal, "sub_goal_id", ""),
                         "artifact_id": str(art_id),
+                        "_artifact": info.get("latest_screenshot"),
                         "screenshot_url": f"/api/v1/qa-agent/v2/runs/{run_id}/artifacts/{art_id}",
                         "engine": "react_browser",
                     },
@@ -156,6 +159,7 @@ def build_react_runner(
             pack,
             run_id=sub_run_id,
             instruction=instruction,
+            original_instruction=original,
             user_id=user_id,
             environment=environment,
             client_target=client_target,
@@ -177,10 +181,10 @@ def build_react_runner(
             from app.qa_agent.engine.llm_brain import _safe_resolve_ai_config
 
             if _safe_resolve_ai_config(db, project_id) is None:
-                if target_ref.startswith("case:") or required:
+                if target_ref.startswith("case:") or required or not is_probe(original):
                     return {
                         "outcome": "BLOCKED",
-                        "reason": "当前项目尚未配置可用 AI 模型，无法自动执行业务评测用例（已拒绝使用首页探针冒充通过）；请先在「项目设置 → AI 模型」配置或沿用模型后重跑。",
+                        "reason": "未找到可执行的项目规则，且当前项目尚未配置可用 AI 模型。请在项目知识库确认业务关联、取数来源和预期。首页探测不能证明业务通过。",
                         "assertions": [],
                         "teardown_verified": True,
                         "duration_ms": duration_ms,
@@ -208,6 +212,7 @@ def build_react_runner(
                     assertions: list[dict[str, Any]] = []
                     any_ok = False
                     any_fail = False
+                    any_blocked = False
                     last_http_status = 0
                     notes: list[str] = []
                     p0 = time.perf_counter()
@@ -216,7 +221,7 @@ def build_react_runner(
                             ok_guard, guard_err = guard.check_url(target)
                             if not ok_guard:
                                 assertions.append({"label": f"[{label}] 边界校验 {target}", "expected": "允许白名单内", "actual": guard_err, "passed": False})
-                                any_fail = True
+                                any_blocked = True
                                 notes.append(f"{label}: 边界拦截 ({guard_err})")
                                 continue
                         t_req = time.perf_counter()
@@ -247,14 +252,14 @@ def build_react_runner(
                             notes.append(f"{label}: HTTP {resp.status_code} ({lat_ms}ms)")
                         except Exception as exc:
                             lat_ms = int((time.perf_counter() - t_req) * 1000)
-                            any_fail = True
+                            any_blocked = True
                             assertions.append({"label": f"[{label}] 可达性 {target}", "expected": "HTTP 200-399", "actual": f"{type(exc).__name__}: {str(exc)[:100]}", "passed": False})
                             notes.append(f"{label}: 连接失败 ({type(exc).__name__})")
                     failed_asserts = [a["label"] for a in assertions if not a["passed"]]
                     fail_note = f"（未通过断言 {len(failed_asserts)} 项：{', '.join(failed_asserts[:3])}）" if failed_asserts else ""
                     guidance = "当前项目尚未配置 AI 模型，已执行确定性基线与安全响应头巡检；前往「项目设置 → AI 模型」配置或沿用模型后可启用深度 ReAct 探索。"
                     return {
-                        "outcome": "FAIL" if any_fail else ("PASS" if any_ok else "BLOCKED"),
+                        "outcome": "FAIL" if any_fail else ("PASS" if any_ok and not any_blocked else "BLOCKED"),
                         "reason": f"{'；'.join(notes)}{fail_note}。{guidance}",
                         "http_status": last_http_status,
                         "assertions": assertions,

@@ -62,6 +62,8 @@ def load_effective_knowledge_rules(
             )
             for row in db.execute(stmt).scalars().all():
                 payload = row.payload_json if isinstance(row.payload_json, dict) else {}
+                if payload.get("review_status", "approved") != "approved" or payload.get("source") == "sub_goal_result":
+                    continue
                 row_pack = str(payload.get("pack_slug") or "").strip()
                 if slug and row_pack and row_pack != slug:
                     continue
@@ -234,15 +236,18 @@ def derive_run_feedback_candidates(
             if not isinstance(sr, dict):
                 continue
             outcome = str(sr.get("outcome") or "").upper()
-            if outcome not in ("PASS", "FAIL"):
+            # Runtime feedback is an observation, never an oracle learned from a 200.
+            summary = ((sr.get("evidence") or {}).get("summary") or {})
+            if outcome not in ("PASS", "FAIL") or not summary.get("verified_checks"):
                 continue
             st_title = str(sr.get("title") or sr.get("sub_goal_id") or "").strip()
             reason = str(sr.get("reason") or f"实测结论：{outcome}").strip()
-            prefix = "回归防线" if outcome == "FAIL" else "已验证基线"
+            prefix = "待复核反例" if outcome == "FAIL" else "待复核运行观察"
             _add(
                 f"{prefix}：{st_title}" if st_title else reason[:120],
                 {
                     "source": "sub_goal_result",
+                    "review_status": "pending",
                     "outcome": outcome,
                     "detail": reason[:400],
                     "target_ref": str(sr.get("target_ref") or ""),
@@ -270,7 +275,9 @@ def record_run_flywheel_feedback(
             if not isinstance(raw, dict):
                 continue
             payload = dict(raw.get("payload") or {}) if isinstance(raw.get("payload"), dict) else {}
-            payload.setdefault("pack_slug", pack_slug)
+            payload["pack_slug"] = pack_slug
+            payload["source"] = "runtime_feedback"
+            payload["review_status"] = "pending"
             resolved_items.append(
                 {
                     "item_type": str(raw.get("item_type") or "rule"),

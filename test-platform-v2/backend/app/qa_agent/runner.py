@@ -21,6 +21,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -100,11 +101,12 @@ class ArtifactRecorder:
 
     def _write_bytes(self, step_id: str, name: str, kind: str, mime_type: str, raw: bytes) -> dict[str, Any]:
         safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{step_id}_{name}")[:140]
-        target = self.root / safe_name
+        artifact_id = f"art-{uuid.uuid4().hex}"
+        target = self.root / f"{artifact_id}-{safe_name}"
         target.write_bytes(raw)
         sha = hashlib.sha256(raw).hexdigest()
         record = {
-            "id": f"art-{len(self.records) + 1:03d}",
+            "id": artifact_id,
             "step_id": step_id,
             "name": safe_name,
             "kind": kind,
