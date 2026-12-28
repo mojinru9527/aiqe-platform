@@ -52,23 +52,58 @@ function checkTitle(row: VerdictRow) {
   if (!row.kind || separator < 0) return row.label
   return '明细 ' + row.id.slice(separator + 1) + ' · ' + row.label
 }
+
+function timeLimit(row: VerdictRow) {
+  const limit = row.expected
+  if (row.kind !== 'elapsed_lte' || !limit || typeof limit !== 'object' ||
+      !('seconds_lte' in limit) || typeof limit.seconds_lte !== 'number') return null
+  return { seconds: limit.seconds_lte, from: 'from' in limit ? display(limit.from) : null }
+}
+
+function comparison(row: VerdictRow) {
+  if (row.expected == null && row.actual == null) return row.reason
+  const limit = timeLimit(row)
+  if (limit) {
+    const times = row.actual
+    if (Array.isArray(times) && !times.length) return '预期 0 至 ' + limit.seconds + ' 秒　无对应事件'
+    const actual = Array.isArray(times) ? times.map(seconds => display(seconds) + ' 秒').join('、') : display(times)
+    return '预期 0 至 ' + limit.seconds + ' 秒　实测 ' + actual
+  }
+  const actual = Array.isArray(row.actual) ? row.actual.map(display).join('、') || '无对应记录' : display(row.actual)
+  return '预期 ' + display(row.expected) + '　实测 ' + actual
+}
+
+function expectation(row: VerdictRow) {
+  if (row.expected_from === 'instruction') return '本次提问'
+  if (row.expected_from?.startsWith('line.')) return '当前明细的 ' + row.expected_from.slice(5)
+  if (row.expected_from?.startsWith('main.')) return '主记录的 ' + row.expected_from.slice(5)
+  return row.expected_from || '冻结规则'
+}
+
 function Checks({ rows }: { rows: VerdictRow[] }) {
   return <div className="space-y-2">{rows.map((row, index) => (
     <details key={row.id + index} className="glass-sub space-y-2 rounded-xl p-2.5" open={row.status === 'FAIL' || undefined}>
       <summary className="cursor-pointer break-words">
         <GlassBadge tone={row.status === 'PASS' ? 'success' : row.status === 'FAIL' ? 'danger' : 'warning'}>{names[row.status]}</GlassBadge>
         {' '}<strong className="break-all">{checkTitle(row)}</strong>
-        <span className="mt-1 block whitespace-pre-wrap break-all">{row.expected != null || row.actual != null
-          ? '预期 ' + display(row.expected) + '　实测 ' + display(row.actual) + (row.kind === 'elapsed_lte' ? ' 秒' : '')
-          : row.reason}</span>
+        <span className="mt-1 block whitespace-pre-wrap break-all">{comparison(row)}</span>
       </summary>
-      <div className="lg-muted space-y-1 break-all">
+      <div className="lg-muted space-y-1 [overflow-wrap:anywhere]">
         {row.reason && <p>{row.reason}</p>}
-        <p>{row.id} · {row.source} {row.field} · 预期来自 {row.expected_from || '冻结规则'}</p>
+        {row.source && <p>{row.source}{row.field && '.' + row.field} · 预期来自 {expectation(row)}</p>}
+        {timeLimit(row)?.from && <p>起算时间 {timeLimit(row)?.from}</p>}
         {row.matched != null && <p>命中 {row.matched} 条 · 排除 {row.excluded} 条 · 重复投递 {row.duplicate_deliveries ?? 0} 次</p>}
-        {!!row.exclusion_examples?.length && <p>排除示例 {display(row.exclusion_examples)}</p>}
+        {!!row.exclusion_examples?.length && <details>
+          <summary className="cursor-pointer">查看排除示例（{row.exclusion_examples.length} 条）</summary>
+          <ol className="list-decimal space-y-1 pl-5">
+            {row.exclusion_examples.map((record, i) => <li key={i}>
+              {Object.entries(record).map(([key, value]) => key + ' = ' + display(value)).join('、')}
+            </li>)}
+          </ol>
+        </details>}
         {!!row.event_ids?.length && <p>事件 {row.event_ids.join('、')}</p>}
         {row.watermark && <p>数据截至 {row.watermark}</p>}
+        <p>检查编号 {row.id}</p>
         {row.evidence && <p>证据 {row.evidence} {row.reference_evidence}</p>}
       </div>
     </details>

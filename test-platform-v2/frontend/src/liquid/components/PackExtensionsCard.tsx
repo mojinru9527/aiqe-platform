@@ -61,7 +61,7 @@ export function PackExtensionsCard() {
   }
 
   return (
-    <GlassPanel className="space-y-3 p-4 text-xs">
+    <GlassPanel className="min-w-0 space-y-3 p-4 text-xs [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-bold">私有 Pack v2.1 扩展（多系统 · 自定义探针 · 跨系统对账）</span>
         <GlassBadge tone="accent">AST 白名单审计</GlassBadge>

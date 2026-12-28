@@ -79,6 +79,13 @@ async function onboard(page: Page, code: string) {
 async function propose(page: Page) {
   const { label, click, post } = ui(page)
   await click('项目知识库')
+  const initial = page.viewportSize()!
+  for (const width of [320, 768]) {
+    await page.setViewportSize({ width, height: 840 })
+    await expect(page.getByText(/未配置对账模板/)).toBeVisible()
+    await expect.poll(() => page.getByText(/未配置对账模板/).evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+  await page.setViewportSize(initial)
   await page.getByRole('button', { name: '建立业务检查', exact: true }).click()
   await label('业务规则名称').fill('还书额度和上架核销')
   await label('业务对象').fill('借阅单')
@@ -173,7 +180,8 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   const bytes = await file.body()
   expect(bytes.includes(token!)).toBe(false)
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(ok.artifacts.find((a: { id: string }) => a.id === proof.artifact_id).sha256)
-  await expect(page.getByLabel('业务证据')).toContainText('45')
+  await expect(page.getByLabel('业务证据')).toContainText('预期 0 至 45 秒')
+  await expect(page.getByLabel('业务证据')).not.toContainText('seconds_lte')
   await label('继续追问或插话纠偏').fill('接着上一单再核对')
   const follow = await post('/v2/runs', () => label('发送指令').click())
   expect((await finish(follow.run_id, 'GO')).session.planning_provenance.business_binding.subject).toBe('L-101')

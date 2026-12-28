@@ -11,11 +11,41 @@ export function Operations({ endpoints, value, onChange, label }: {
   </Choice>
 }
 
+export function bindingIssues(draft: Definition, endpoints: Operation[]) {
+  const issues: string[] = []
+  const available = new Set<string>(draft.lines ? ['line'] : [])
+  for (const [i, src] of draft.sources.entries()) {
+    if (src.channel == null || src.channel === 'api') {
+      const required = endpoints.find(e => e.path === src.path)?.params?.filter(p => p.required || p.in === 'path') ?? []
+      for (const p of required) {
+        if (p.name !== src.cursor_param && !(p.name in (src.bindings ?? {}))) {
+          issues.push(src.name + ' 缺少请求参数 ' + p.name)
+        }
+      }
+    }
+    if (i && !Object.keys(src.joins ?? {}).length) issues.push(src.name + ' 需要关联键确认归属')
+    for (const [key, ref] of [...Object.entries(src.bindings ?? {}), ...Object.entries(src.joins ?? {})]) {
+      if (!ref.trim()) issues.push(src.name + ' 的 ' + key + ' 尚未绑定上游来源')
+      else if (ref !== '$subject' && !available.has(ref.split('.')[0])) {
+        issues.push(src.name + ' 引用 ' + ref + ' 前需先配置并读取对应来源')
+      }
+    }
+    available.add(src.name)
+  }
+  return [...new Set(issues)]
+}
+
 export function BusinessSources({ data, draft, onChange }: {
   data: BusinessData; draft: Definition; onChange: (sources: Source[]) => void
 }) {
   const { sources } = draft
   const { endpoints, roles } = data
+  const move = (index: number, direction: number) => {
+    const next = sources.slice()
+    const [source] = next.splice(index, 1)
+    next.splice(index + direction, 0, source)
+    onChange(next)
+  }
   const add = (channel: 'api' | 'web') => {
     let n = sources.length
     while (sources.some(s => s.name === 'related_' + n)) n++
@@ -31,10 +61,11 @@ export function BusinessSources({ data, draft, onChange }: {
       const params = api ? op?.params?.map(p => p.name) :
         Array.from(src.path.matchAll(/\{([^}]+)\}/g), match => match[1])
       const patch = (p: Partial<Source>) => onChange(sources.map((s, k) => k === i ? { ...s, ...p } : s))
-      return <details key={i} className="glass-sub space-y-3 rounded-xl p-3" open={!src.path || undefined}>
+      const unresolved = [...Object.values(src.bindings ?? {}), ...Object.values(src.joins ?? {})].some(v => !v.trim())
+      return <details key={src.path ? src.name + ':' + src.path : i} className="glass-sub space-y-3 rounded-xl p-3" open={!src.path || unresolved || undefined}>
         <summary className="cursor-pointer break-all font-semibold">
           {i === 0 ? '详情' : '关联 ' + i} · {src.name} · {api ? 'GET' : src.channel} {src.path}
-          {Object.entries(src.joins ?? {}).map(([field, val]) => <span className="lg-muted ml-2" key={field}>{field} = {val}</span>)}
+          {Object.entries(src.joins ?? {}).map(([field, val]) => <span className="lg-muted ml-2" key={field}>{field} = {val || '待绑定'}</span>)}
         </summary>
         <div className={grid}>
           <TextField label="来源标识" readOnly={Boolean(src.path)} value={src.name} onChange={name => patch({ name })} />
@@ -80,7 +111,11 @@ export function BusinessSources({ data, draft, onChange }: {
           <TextField label="下一页游标" value={src.next_cursor} options={top} onChange={v => patch({ next_cursor: v || null })} />
           <Toggle label="已确认契约返回完整集合" value={src.complete} onChange={complete => patch({ complete })} />
         </div>}
-        {i > 0 && <GlassButton size="sm" onClick={() => onChange(sources.filter((_, k) => k !== i))}>移除来源</GlassButton>}
+        {i > 0 && <div className="flex flex-wrap gap-2">
+          {i > 1 && <GlassButton size="sm" aria-label={'上移来源 ' + src.name} onClick={() => move(i, -1)}>上移来源</GlassButton>}
+          {i < sources.length - 1 && <GlassButton size="sm" aria-label={'下移来源 ' + src.name} onClick={() => move(i, 1)}>下移来源</GlassButton>}
+          <GlassButton size="sm" onClick={() => onChange(sources.filter((_, k) => k !== i))}>移除来源</GlassButton>
+        </div>}
       </details>
     })}
     <div className="flex flex-wrap gap-2">

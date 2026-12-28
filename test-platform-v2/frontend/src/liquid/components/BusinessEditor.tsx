@@ -6,7 +6,7 @@ import {
 } from '../apiBusiness'
 import { GlassBadge, GlassButton } from '../primitives'
 import { grid, input, Mapping, sourceFields, TextField, Toggle } from './BusinessFields'
-import { BusinessSources, Operations } from './BusinessSources'
+import { bindingIssues, BusinessSources, Operations } from './BusinessSources'
 import { BusinessChecks } from './BusinessChecks'
 
 export type EditorState = { source?: Revision; observation?: Observation }
@@ -72,6 +72,7 @@ export function BusinessEditor({ scope, data, editing, close, saved }: Props) {
   })
   const patch = (p: Partial<Definition>) => { setDraft({ ...draft!, ...p }); setConfirmed(false) }
   const busy = generate.isPending || submit.isPending
+  const missing = draft ? bindingIssues(draft, data.endpoints) : []
   const fields = draft?.sources[0] ? sourceFields(draft.sources[0], data.endpoints) : []
   return <section className="space-y-4" aria-label="业务规则编辑">
     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -115,6 +116,11 @@ export function BusinessEditor({ scope, data, editing, close, saved }: Props) {
       <Mapping title="适用条件" values={draft.applies} keys={fields} typed onChange={applies => patch({ applies })} />
       <h4 className="text-sm font-semibold">数据来源与业务关系</h4>
       <p className="lg-muted">用 $subject 引用本次编号，用 来源.字段 引用关联值。每个来源都要能识别同一业务对象。</p>
+      {missing.length > 0 && <div role="alert" className="space-y-1 [overflow-wrap:anywhere]">
+        <strong>请先补齐业务关联</strong>
+        {missing.map(message => <p key={message}>{message}</p>)}
+        <p>如需中间凭证，先关联对应查询并上移至使用它的来源之前，再绑定请求参数和响应中的关联键。</p>
+      </div>}
       <BusinessSources draft={draft} data={data} onChange={sources => patch({ sources })} />
       <h4 className="text-sm font-semibold">业务断言</h4>
       <BusinessChecks draft={draft} endpoints={data.endpoints} onChange={checks => patch({ checks })} />
@@ -122,7 +128,7 @@ export function BusinessEditor({ scope, data, editing, close, saved }: Props) {
       {parent && !stale && <p>基于当前修订 {parent.id.slice(0, 8)}。批准后会替代该修订。</p>}
       <Toggle label="已逐项核对身份、适用条件、关联键和断言，提交人工评审" value={confirmed} onChange={setConfirmed} />
       {submit.error && <p role="alert" className="break-words">{submit.error.message}</p>}
-      <GlassButton variant="primary" disabled={busy || stale || !canStart || !draft.identity || !draft.checks.length || !confirmed}
+      <GlassButton variant="primary" disabled={busy || stale || !!missing.length || !canStart || !draft.identity || !draft.checks.length || !confirmed}
         onClick={() => submit.mutate()}>提交待审规则</GlassButton>
     </>}
   </section>

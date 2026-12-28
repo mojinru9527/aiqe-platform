@@ -12,6 +12,7 @@ import { AssertionCounts } from '../components/AssertionStatus'
 import { AgentLogsDrawer } from '../components/AgentLogsDrawer'
 import { BusinessKnowledge } from '../components/BusinessKnowledge'
 import { BusinessReport } from '../components/BusinessReport'
+import { PlanProvenanceBar } from '../components/PlanProvenanceBar'
 import { BusinessEditor } from '../components/BusinessEditor'
 import { BusinessFrames } from '../components/BusinessFrames'
 import { BusinessImport } from '../components/BusinessImport'
@@ -56,11 +57,31 @@ function setup() {
 
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 describe('业务知识在测试中的使用边界', () => {
+  it('区分知识检索和计划取数，只列出绑定的接口，过滤页面和重复路径', () => {
+    render(<PlanProvenanceBar provenance={{
+      mode: 'BUSINESS_CHECK', matched_endpoints_count: 4,
+      business_binding: { sources: [
+        { path: '/orders/{orderNo}' }, { path: '/notes/{orderNo}', channel: 'api' },
+        { path: '/notes/{orderNo}', channel: 'api' }, { path: '/screen', channel: 'h5' },
+      ] },
+    }} />)
+    const toggle = screen.getByRole('button', { name: /检索到 4 个接口 · 计划绑定 2 个接口/ })
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(screen.getAllByText('GET /notes/{orderNo}')).toHaveLength(1)
+    expect(screen.queryByText(/screen/)).toBeNull()
+  })
+
   it('在摘要区分各明细的同名检查，保留行号中的连接符', () => {
     const checks = [
       { id: 'count-A-1', label: '核对数量', kind: 'sum', status: 'FAIL', expected: 2, actual: 3 },
       { id: 'count-B', label: '核对数量', kind: 'sum', status: 'FAIL', expected: 3, actual: 2 },
       { id: 'source-other', label: '关联缺失', status: 'BLOCKED' },
+      { id: 'elapsed-A-1', source: 'ledger', label: '完成时限', kind: 'elapsed_lte', status: 'PASS',
+        expected: { from: '2026-12-12T13:00:00Z', seconds_lte: 75 }, expected_from: 'main.createdAt',
+        actual: [0, 75], exclusion_examples: [{ accountId: 'other', action: 'VOID' }] },
+      { id: 'elapsed-B', source: 'ledger', label: '完成时限', kind: 'elapsed_lte', status: 'FAIL',
+        expected: { from: '2026-12-12T13:00:00Z', seconds_lte: 75 }, expected_from: 'line.createdAt', actual: [] },
     ]
     const snapshot = {
       ...scope, run_id: 'test-report',
@@ -74,6 +95,11 @@ describe('业务知识在测试中的使用边界', () => {
     expect(screen.getByText('明细 A-1 · 核对数量').closest('summary')?.textContent).toContain('实测 3')
     expect(screen.getByText('明细 B · 核对数量').closest('summary')?.textContent).toContain('实测 2')
     expect(screen.getByText('关联缺失')).toBeTruthy()
+    expect(screen.getByText('明细 A-1 · 完成时限').closest('summary')?.textContent).toContain('0 至 75 秒　实测 0 秒、75 秒')
+    expect(screen.getByText('明细 B · 完成时限').closest('summary')?.textContent).toContain('无对应事件')
+    expect(screen.getByText('ledger · 预期来自 当前明细的 createdAt')).toBeTruthy()
+    expect(screen.getByText('ledger · 预期来自 主记录的 createdAt')).toBeTruthy()
+    expect(screen.getByText('accountId = other、action = VOID')).toBeTruthy()
   })
 
   it('缺少证据和跳过不计作业务失败，步骤计数与日志状态一致', () => {
@@ -113,6 +139,30 @@ describe('业务知识在测试中的使用边界', () => {
     fireEvent.click(screen.getByText('需复核 1'))
     expect(screen.getByText('依赖失效')).toBeTruthy()
     expect(screen.queryByText('提交纠错')).toBeNull()
+  })
+
+  it('未绑定的中间凭证会阻止提交，补齐并调整取数顺序后才能送审', () => {
+    const rule = { ...live, definition: {
+      ...live.definition, sources: [
+        ...live.definition.sources,
+        { name: 'journal', path: '/entries/{traceId}', bindings: { traceId: '' }, joins: { traceId: '' } },
+        { name: 'lookup', path: '/lookups/{ref}', bindings: { ref: 'main.ref' }, joins: { ref: 'main.ref' } },
+      ], checks: [{ ...live.definition.checks[0], source: 'journal' }],
+    } }
+    render(<BusinessEditor scope={scope} data={data} editing={{ source: rule }} saved={vi.fn()} close={vi.fn()} />,
+      { wrapper: setup() })
+    const submit = screen.getByRole('button', { name: '提交待审规则' })
+    expect(screen.getByRole('alert').textContent).toContain('traceId 尚未绑定上游来源')
+    fireEvent.click(screen.getByRole('checkbox', { name: /已逐项核对身份/ }))
+    expect(submit.hasAttribute('disabled')).toBe(true)
+    for (const label of ['请求参数 · traceId', '关联键 · traceId']) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value: 'lookup.traceId' } })
+    }
+    expect(screen.getByRole('alert').textContent).toContain('需先配置并读取对应来源')
+    fireEvent.click(screen.getByLabelText('上移来源 lookup'))
+    expect(screen.queryByRole('alert')).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: /已逐项核对身份/ }))
+    expect(submit.hasAttribute('disabled')).toBe(false)
   })
 
   it('编辑时基线发生变化，不能悄悄换成新父修订', () => {
