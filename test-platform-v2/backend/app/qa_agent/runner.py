@@ -594,7 +594,7 @@ def _admin_profile_path() -> Path:
 def session_account_ref(profile: AuthProfile) -> str | None:
     """An externally supplied cookie and an owned test account have different leases."""
     if (profile.kind == "cookie_state" and profile.owned_session_ref and _admin_profile_path().is_file()
-            and not interpolate(profile.secret_ref, env_vars={}, runtime_vars={})):
+            and not interpolate(profile.secret_ref, env_vars={}, runtime_vars={}, ciphertexts=profile._encrypted_secrets)):
         return profile.owned_session_ref
     return profile.secret_ref or None
 
@@ -973,7 +973,7 @@ class DeclarativeScenarioRunner:
         if env_vars.get("is_production") or env_vars.get("name") not in profile.environments:
             raise PermissionError("当前环境不能使用该认证模板")
         if profile.secret_ref:
-            secret_val = interpolate(profile.secret_ref, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
+            secret_val = interpolate(profile.secret_ref, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
             from app.core.target_env import is_primary_pack
 
             if (not secret_val and profile.kind == "cookie_state" and profile.owned_session_ref and profile_name == "admin_test"
@@ -1009,10 +1009,10 @@ class DeclarativeScenarioRunner:
                                             secrets.append(str(cv))
                                         cookie_pairs.append(f"{ck}={cv}")
                                     ephemeral_cookie = "; ".join(cookie_pairs)
-                                    headers = interpolate(profile.headers, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
+                                    headers = interpolate(profile.headers, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
                                     headers["Cookie"] = ephemeral_cookie
                                     if profile.referer:
-                                        headers["Referer"] = interpolate(profile.referer, env_vars=env_vars, runtime_vars=runtime_vars)
+                                        headers["Referer"] = interpolate(profile.referer, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars)
                                     auth_sessions[profile_name] = {"profile": profile, "headers": headers, "logged_in": True}
                                     recorder.save_json(f"auth_{profile_name}", "ephemeral_login.json", "auth", {"url": f"{admin_url}/login", "status": resp.status_code, "success": True})
                                     return headers
@@ -1021,17 +1021,25 @@ class DeclarativeScenarioRunner:
             if not secret_val:
                 raise PermissionError(f"AUTH_SECRET_MISSING: {profile.secret_ref} is not configured in environment")
 
-        headers = interpolate(profile.headers, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
+        headers = interpolate(profile.headers, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
         if profile.referer:
-            headers["Referer"] = interpolate(profile.referer, env_vars=env_vars, runtime_vars=runtime_vars)
+            headers["Referer"] = interpolate(profile.referer, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars)
 
         if not profile.login_url:
             auth_sessions[profile_name] = {"profile": profile, "headers": headers, "logged_in": False}
             return headers
 
+        if "${SECRET:" in profile.login_url:
+            raise PermissionError("登录地址不能包含凭证")
         login_url = interpolate(profile.login_url, env_vars=env_vars, runtime_vars=runtime_vars)
-        payload = interpolate(profile.payload_template, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
-        login_params = interpolate(profile.login_params, env_vars=env_vars, runtime_vars={}, secrets_collector=secrets)
+        origin = normalize_origin(login_url)
+        trusted = {normalize_origin(env_vars.get(k) or "") for k in ("api_url", "admin_url", "web_url")}
+        if (not origin or origin not in trusted or urlsplit(login_url).scheme not in {"http", "https"}
+                or origin in {normalize_origin(v) for v in pack.target_boundary.prod_origins}
+                or _matches_denied_path(login_url, pack.target_boundary.denied_paths)):
+            raise PermissionError("登录地址不在当前环境的允许范围内")
+        payload = interpolate(profile.payload_template, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
+        login_params = interpolate(profile.login_params, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars={}, secrets_collector=secrets)
         if login_params and not all(login_params.values()):
             raise PermissionError("登录所需的账号凭据不完整")
         with self._http_client_factory(20) as client:
@@ -1108,8 +1116,8 @@ class DeclarativeScenarioRunner:
                 results.append({"profile": name, "ownership": "platform", "logout_verified": False,
                                 "reason": "缺少登出/验证入口或租约已失效"})
                 continue
-            logout_url = interpolate(profile.logout_url, env_vars=env_vars, runtime_vars=runtime_vars)
-            verify_url = interpolate(profile.verify_url, env_vars=env_vars, runtime_vars={})
+            logout_url = interpolate(profile.logout_url, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars=runtime_vars)
+            verify_url = interpolate(profile.verify_url, ciphertexts=profile._encrypted_secrets, env_vars=env_vars, runtime_vars={})
             record: dict[str, Any] = {"profile": name, "ownership": "platform", "logout_verified": False}
             session_headers = dict(state.get("headers") or {})
             if profile.verify_records_path:
@@ -1408,6 +1416,9 @@ class DeclarativeScenarioRunner:
             )
             for a in step.assertions
         ]
+        if not assertions:
+            return {"outcome": "BLOCKED", "error_code": "MISSING_ASSERTIONS",
+                    "reasons": ["未配置可验证断言"], "assertions": [], "artifact_ids": art_ids}
         failed_asserts = [a for a in assertions if a["status"] != "PASS"]
         return {
             "rejected": resp.status_code in (400, 422) or (isinstance(body_json, dict) and
@@ -1517,6 +1528,9 @@ class DeclarativeScenarioRunner:
             )
             for a in step.assertions
         ]
+        if not assertions:
+            return {"outcome": "BLOCKED", "error_code": "MISSING_ASSERTIONS",
+                    "reasons": ["未配置可验证断言"], "assertions": [], "artifact_ids": art_ids}
         failed_asserts = [a for a in assertions if a["status"] != "PASS"]
         return {
             "outcome": "FAIL" if failed_asserts else "PASS",

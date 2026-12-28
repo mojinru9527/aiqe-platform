@@ -1,5 +1,5 @@
 {
-  "count": 518,
+  "count": 537,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1034,6 +1034,10 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/ai-providers/inherit-default",
+      "method": "POST"
+    },
+    {
       "path": "/api/v1/qa-agent/canary/validate",
       "method": "POST"
     },
@@ -1064,6 +1068,10 @@
     {
       "path": "/api/v1/qa-agent/defect-ledger/reconcile",
       "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/defect-ledger/{fingerprint}",
+      "method": "PATCH"
     },
     {
       "path": "/api/v1/qa-agent/devices",
@@ -1122,8 +1130,28 @@
       "method": "POST"
     },
     {
+      "path": "/api/v1/qa-agent/health-summary",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/knowledge-feedback",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/doc-preview",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/rules",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/rules/{rule_id}",
+      "method": "DELETE"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/search",
+      "method": "POST"
     },
     {
       "path": "/api/v1/qa-agent/nl-dispatch",
@@ -1242,6 +1270,10 @@
       "method": "DELETE"
     },
     {
+      "path": "/api/v1/qa-agent/packs/{slug}/extensions",
+      "method": "GET"
+    },
+    {
       "path": "/api/v1/qa-agent/packs/{slug}/integrations",
       "method": "POST"
     },
@@ -1251,6 +1283,10 @@
     },
     {
       "path": "/api/v1/qa-agent/packs/{slug}/preflight",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/packs/{slug}/probes/{probe_id}/run",
       "method": "POST"
     },
     {
@@ -1356,6 +1392,46 @@
     {
       "path": "/api/v1/qa-agent/sources",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/ci-gate",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/cross-system-check",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/artifacts/{artifact_id}",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/crystallize",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/events",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/feedback",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/v2/runs/{run_id}/intervene",
+      "method": "POST"
     },
     {
       "path": "/api/v1/qa-agent/versions",

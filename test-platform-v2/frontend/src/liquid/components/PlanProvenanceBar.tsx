@@ -1,0 +1,53 @@
+import { useState } from 'react'
+import { ChevronDown, ChevronUp, Sparkles } from 'lucide-react'
+
+export interface PlanProvenance {
+  mode?: string
+  model_used?: string
+  degraded_reason?: string
+  rationale?: string
+  knowledge_hits?: Array<{ id?: string; title?: string; source?: string; score?: number }>
+  matched_endpoints_count?: number
+}
+
+export function PlanProvenanceBar({ provenance }: { provenance?: PlanProvenance | null }) {
+  const [open, setOpen] = useState(false)
+  if (!provenance || !provenance.mode) return null
+  const hits = provenance.knowledge_hits || []
+  const isLlm = provenance.mode === 'LLM_KNOWLEDGE_PLAN'
+  const epCount = provenance.matched_endpoints_count ?? 0
+
+  return (
+    <div className="space-y-1.5 text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="glass-sub inline-flex flex-wrap items-center gap-1.5 rounded-full px-3 py-1 transition-opacity hover:opacity-90"
+        style={{ color: isLlm ? 'var(--lg-accent)' : 'var(--lg-muted)' }}
+      >
+        <Sparkles className="size-3 shrink-0" aria-hidden="true" />
+        <span>
+          {isLlm ? `LLM 规划 (${provenance.model_used || 'configured'})` : provenance.mode === 'CASE_TARGETED' ? '定向用例实测' : '规则规划'}
+          {' · '}命中 {hits.length} 条知识{epCount > 0 ? ` · ${epCount} 个接口` : ''}
+        </span>
+        {open ? <ChevronUp className="size-3" aria-hidden="true" /> : <ChevronDown className="size-3" aria-hidden="true" />}
+      </button>
+      {open && (
+        <div className="glass-sub space-y-1.5 rounded-xl p-3 text-xs">
+          {provenance.rationale && <div className="font-medium">{provenance.rationale}</div>}
+          {provenance.degraded_reason && <div className="lg-muted">{provenance.degraded_reason}</div>}
+          {hits.length > 0 && (
+            <div className="space-y-1 pt-1">
+              {hits.map((h, i) => (
+                <div key={`${h.id || i}`} className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 truncate">{h.title}</span>
+                  <span className="lg-muted shrink-0 font-mono">{h.source}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

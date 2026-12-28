@@ -1,17 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router'
 import { FileUp, GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
-  analyzeChangeImpact,
-  diffEvalRevision,
-  executeEvalRevision,
-  generateEvalRevision,
-  manualVerifyEvalCase,
-  reviewEvalRevision,
-  updateEvalRevision,
+  analyzeChangeImpact, diffEvalRevision, executeEvalRevision, generateEvalRevision,
+  manualVerifyEvalCase, reviewEvalRevision, updateEvalRevision,
   type EvalCaseRow,
   type EvalSuiteRevisionData,
 } from '../api'
+import { createUnifiedRun } from '../apiRuns'
 import { ClarificationBar } from './ClarificationBar'
 import { EvalCaseRowItem } from './EvalCaseRowItem'
 import { EvalSuiteReviewBar } from './EvalSuiteReviewBar'
@@ -29,7 +26,8 @@ interface Props {
 }
 
 export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionChange, onExecuted }: Props) {
-  const { activePackSlug, activeEnvName } = useLiquidStore()
+  const navigate = useNavigate()
+  const { activePackSlug, activeEnvName, setActiveRunId } = useLiquidStore()
   const [reqText, setReqText] = useState('')
   const [changedFiles, setChangedFiles] = useState('')
   const [execMode, setExecMode] = useState<'incremental' | 'full'>('incremental')
@@ -47,7 +45,8 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   useEffect(() => {
     const pts = revision?.requirement_points || []
     if (pts.length > 0) setReqText(pts.map((p, idx) => `${idx + 1}. ${p.text}`).join('\n'))
-  }, [revision?.revision_id, revision?.revision])
+    else if (!revision) setReqText('')
+  }, [revision, versionId])
 
   const parsedFiles = () => changedFiles.split('\n').map((s) => s.trim()).filter(Boolean)
 
@@ -167,6 +166,13 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
     } finally { setSavingCase(false) }
   }
 
+  const handleDispatchAgent = (cid: string) => {
+    if (!revision?.revision_id) return
+    void createUnifiedRun({ pack_slug: activePackSlug, revision_id: revision.revision_id, case_ids: [cid], environment: activeEnvName || 'test', version_id: versionId || undefined })
+      .then((run) => { setActiveRunId(run.run_id); navigate('/v3/workspace') })
+      .catch((err: Error) => toast.error(err.message || '派发 Agent 实测失败'))
+  }
+
   const dimensions = revision ? ['all', ...Array.from(new Set(revision.cases.map((c) => c.dimension)))] : ['all']
   const visibleCases = revision ? revision.cases.filter((c) => dimensionFilter === 'all' || c.dimension === dimensionFilter) : []
 
@@ -180,12 +186,9 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         {revision && (
           <div className="flex flex-wrap items-center gap-1.5">
             <GlassBadge tone="accent">Rev {revision.revision}</GlassBadge>
-            <GlassBadge tone={revision.review_status === 'REVIEWED_FROZEN' ? 'success' : 'warning'}>
-              {revision.review_status === 'REVIEWED_FROZEN' ? `已评审冻结 (${revision.reviewed_by || 'QA'})` : '待评审 (DRAFT)'}
-            </GlassBadge>
-            <GlassBadge tone="success">
-              需求条数对齐 {revision.coverage.covered_points}/{revision.coverage.total_points} ({Math.round(revision.coverage.coverage_rate * 100)}%)
-            </GlassBadge>
+            <span title={revision.degraded_reason || revision.model_used || ''}><GlassBadge tone={revision.generation_mode === 'LLM_FIRST' ? 'success' : 'warning'}>{revision.generation_mode === 'LLM_FIRST' ? `LLM (${revision.model_used || '已启用'})` : '规则降级'}</GlassBadge></span>
+            <GlassBadge tone={revision.review_status === 'REVIEWED_FROZEN' ? 'success' : 'warning'}>{revision.review_status === 'REVIEWED_FROZEN' ? `已冻结 (${revision.reviewed_by || 'QA'})` : '待评审 (DRAFT)'}</GlassBadge>
+            <GlassBadge tone="success">对齐 {revision.coverage.covered_points}/{revision.coverage.total_points} ({Math.round(revision.coverage.coverage_rate * 100)}%)</GlassBadge>
           </div>
         )}
       </div>
@@ -195,7 +198,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">本版本需求条目（支持直接导入 PRD / OpenAPI 文档）</span>
             <input ref={fileInputRef} type="file" accept=".md,.txt,.yaml,.yml,.json" className="hidden" onChange={(e) => void handleImportDocFile(e)} />
-            <GlassButton size="sm" onClick={() => fileInputRef.current?.click()}><FileUp className="size-3.5" aria-hidden="true" /><span>导入文档</span></GlassButton>
+            <GlassButton size="sm" className="shrink-0 whitespace-nowrap" onClick={() => fileInputRef.current?.click()}><FileUp className="size-3.5" aria-hidden="true" /><span>导入文档</span></GlassButton>
           </div>
           <textarea aria-label="需求条目" rows={3} placeholder="1. VIP 权益页正常展示；&#10;2. 支付接口 /pay 禁止自动扣费；&#10;3. 运营后台 VIP 配置（开发中）" value={reqText} onChange={(e) => setReqText(e.target.value)} className="glass-sub w-full rounded-2xl px-3 py-2 focus:outline-none" />
         </label>
@@ -223,13 +226,18 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         </div>
       </div>
 
+      {revision && revision.generation_mode !== 'LLM_FIRST' && revision.degraded_reason && (
+        <div className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--lg-surface-subtle)', color: 'var(--lg-warning)' }}>
+          评测生成降级提示：{revision.degraded_reason}
+        </div>
+      )}
       {revision && (
         <div className="space-y-2.5">
           <ClarificationBar questions={revision.clarification_questions || []} packRulesApplied={revision.pack_rules_applied || []} sourceDocSummary={revision.source_doc_summary} />
           <EvalSuiteReviewBar revision={revision} execMode={execMode} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (
-              <EvalCaseRowItem key={item.case_id} item={item} canEdit={true} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} />
+              <EvalCaseRowItem key={item.case_id} item={item} canEdit={revision.review_status !== 'REVIEWED_FROZEN'} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} onDispatchAgent={revision.revision_id ? handleDispatchAgent : undefined} />
             ))}
           </div>
         </div>

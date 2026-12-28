@@ -118,9 +118,9 @@ export function VersionHeaderBar({
                 {environments.length === 0 ? (
                   <option value="">未配置目标环境（点右侧管理）</option>
                 ) : (
-                  environments.map((e) => (
-                    <option key={e.id} value={e.env_type || e.name}>
-                      {e.name}
+                  Array.from(new Map(environments.map((e) => [e.env_type || e.name, e])).values()).map((e) => (
+                    <option key={e.env_type || e.name} value={e.env_type || e.name}>
+                      {e.env_type || e.name} · {e.name}
                     </option>
                   ))
                 )}

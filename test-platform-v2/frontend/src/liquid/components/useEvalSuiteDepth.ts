@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent } from 'react'
+import { useEffect, useMemo, useState, type ChangeEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { importOnboardingDoc, listAdversarialPlaybooks } from '../api'
@@ -19,7 +19,7 @@ export function useEvalSuiteDepth(packSlug: string, reqText: string, onAppendReq
     queryFn: () => listAdversarialPlaybooks(debouncedReq),
     retry: false,
   })
-  const playbooks = playbooksRes?.items || []
+  const playbooks = useMemo(() => playbooksRes?.items || [], [playbooksRes])
 
   useEffect(() => {
     if (userTouchedPbs || playbooks.length === 0) return

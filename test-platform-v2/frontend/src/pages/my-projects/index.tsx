@@ -4,9 +4,11 @@ import { useForm } from 'react-hook-form'
 import { zodFormResolver } from '@/utils/zodFormResolver'
 import { z } from 'zod'
 import { toast } from 'sonner'
-import api from '@/api/client'
+import { queryClient } from '@/lib/queryClient'
+import api, { clearApiCache } from '@/api/client'
 import { createProjectInvite } from '@/api/projectInvites'
 import { fetchRoles, fetchUsers } from '@/api/system'
+import { useLiquidStore } from '@/liquid/store'
 import { useAuthStore } from '@/stores/auth'
 import { Button } from '@/ui'
 import { Input } from '@/ui'
@@ -142,9 +144,9 @@ export default function MyProjectsPage() {
         await api.post('/projects', vals)
         toast.success('项目已创建')
       }
-      await syncProjectSwitcher()
       setDrawer(false)
       setEditing(null)
+      await syncProjectSwitcher()
       refetch()
     } finally {
       setSaving(false)
@@ -159,8 +161,18 @@ export default function MyProjectsPage() {
   }
 
   const enterProject = (project: Project) => {
+    if (project.status !== 1) {
+      toast.error('已停用项目不可直接进入，请先重新启用')
+      return
+    }
+    if (Array.isArray(data) && data.length > 0 && !useAuthStore.getState().projects.some((p) => p.id === project.id)) {
+      setProjects(data)
+    }
+    clearApiCache()
+    queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('liquid-') })
+    useLiquidStore.getState().resetSessionState()
     setCurrentProject(project.id)
-    navigate('/v3/version')
+    navigate('/v3/workspace')
   }
 
   const openMembers = async (project: Project) => {

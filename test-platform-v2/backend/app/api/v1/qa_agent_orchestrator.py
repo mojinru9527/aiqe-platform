@@ -191,6 +191,7 @@ def execute_orchestration(
 ):
     res = orchestrator_service.run_frozen_session(
         project_id=current.project_id or 0,
+        user_id=getattr(current.user, "id", 0) or 0,
         session_id=session_id,
         plan_digest=body.plan_digest,
         human_confirmed=body.human_confirmed,

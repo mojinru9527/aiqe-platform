@@ -230,7 +230,7 @@ def test_alembic_vnext17_single_head_and_roundtrip(tmp_path: Path, monkeypatch: 
 
     script = ScriptDirectory.from_config(cfg)
     assert len(script.get_heads()) == 1
-    assert script.get_heads()[0] == "20261223_vnext17_kernel_closure"
+    assert script.get_heads()[0] == "20261228_v50_defect_scope"
 
     command.upgrade(cfg, "head")
     eng = create_engine(db_url)

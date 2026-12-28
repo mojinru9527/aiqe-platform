@@ -503,9 +503,11 @@ def run_frozen_session(
     session_id: str,
     plan_digest: str,
     human_confirmed: bool = False,
+    user_id: int = 0,
     scenario_executor: PackV2ScenarioExecutor | None = None,
     suite_runner: Any = None,
     react_runner: Any = None,
+    sandbox_runner: Any = None,
     circuit_breaker: CircuitBreaker | None = None,
     max_retries: int = 0,
     existing_fingerprints: list[str] | None = None,
@@ -514,6 +516,26 @@ def run_frozen_session(
 ) -> dict[str, Any]:
     session = _load_session(project_id, session_id, db=db)
     pack = _resolve_pack(session.pack_slug, db=db, project_id=project_id)
+    if (
+        scenario_executor is None
+        or suite_runner is None
+        or react_runner is None
+        or sandbox_runner is None
+    ):
+        from app.qa_agent.engine.executors import build_default_executors
+
+        defaults = build_default_executors(
+            db,
+            project_id,
+            user_id,
+            run_id=session_id,
+            pack=pack,
+            environment=session.environment,
+        )
+        scenario_executor = scenario_executor or defaults["scenario_executor"]
+        suite_runner = suite_runner or defaults["suite_runner"]
+        react_runner = react_runner or defaults["react_runner"]
+        sandbox_runner = sandbox_runner or defaults["sandbox_runner"]
     try:
         completed = asyncio.run(
             execute_frozen_plan(
@@ -523,6 +545,7 @@ def run_frozen_session(
                 scenario_executor=scenario_executor,
                 suite_runner=suite_runner,
                 react_runner=react_runner,
+                sandbox_runner=sandbox_runner,
                 human_confirmed=human_confirmed,
                 circuit_breaker=circuit_breaker,
                 max_retries=max_retries,
@@ -654,17 +677,40 @@ def get_release_decision(
             http_status=409,
         )
     pid = int(project_id)
+    seen_reports: dict[str, dict[str, Any]] = {}
+    reviews_by_id: dict[str, PatchReviewRecord] = {}
+    if db is not None:
+        from app.models.qa_governance import QaOrchestrationSessionRecord
+        from sqlalchemy import select as _sa_select
+
+        db_sessions = list(
+            db.execute(
+                _sa_select(QaOrchestrationSessionRecord).where(
+                    QaOrchestrationSessionRecord.project_id == pid,
+                    QaOrchestrationSessionRecord.pack_slug == session.pack_slug,
+                )
+            ).scalars().all()
+        )
+        for ds in db_sessions:
+            if ds.session_id == session_id:
+                continue
+            rep = (ds.session_json or {}).get("report") if isinstance(ds.session_json, dict) else None
+            if isinstance(rep, dict):
+                seen_reports[ds.session_id] = rep
+        for raw in governance_store.list_persisted_heal_patch_reviews(
+            db, project_id=pid, pack_slug=session.pack_slug
+        ):
+            rec = PatchReviewRecord.model_validate(raw)
+            reviews_by_id[rec.proposal_id] = rec
     with _STORE_LOCK:
-        prior_reports = [
-            s.report
-            for (proj, sid), s in _SESSIONS.items()
-            if proj == pid and sid != session_id and s.pack_slug == session.pack_slug and isinstance(s.report, dict)
-        ]
-        patch_reviews = [
-            rec
-            for (proj, _), rec in _PATCH_REVIEWS.items()
-            if proj == pid and rec.pack_slug == session.pack_slug
-        ]
+        for (proj, sid), s in _SESSIONS.items():
+            if proj == pid and sid != session_id and s.pack_slug == session.pack_slug and isinstance(s.report, dict):
+                seen_reports.setdefault(sid, s.report)
+        for (proj, _), rec in _PATCH_REVIEWS.items():
+            if proj == pid and rec.pack_slug == session.pack_slug:
+                reviews_by_id.setdefault(rec.proposal_id, rec)
+    prior_reports = list(seen_reports.values())
+    patch_reviews = list(reviews_by_id.values())
     decision = evaluate_release_readiness(
         session.report,
         historical_reports=prior_reports,

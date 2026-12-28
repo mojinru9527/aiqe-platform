@@ -15,6 +15,8 @@ Produces a deterministic, sealed verdict:
 
 from __future__ import annotations
 
+import logging
+
 import math
 import os
 import time
@@ -229,8 +231,8 @@ def sample_host_resources(
                     load1 = os.getloadavg()[0]
                     cpus = max(1, os.cpu_count() or 1)
                     cpu_pct = min(100.0, round((load1 / cpus) * 100.0, 2))
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).debug("Host metrics incomplete: %s", type(exc).__name__)
     return HostResourceSnapshot(
         cpu_percent=max(0.0, min(100.0, round(cpu_pct, 2))),
         available_mem_mb=max(0.0, round(avail_mb, 1)),

@@ -85,6 +85,20 @@ def _normalize_auth_profiles_map(raw: Any) -> dict[str, dict[str, Any]]:
     return {}
 
 
+def _merge_auth_config(previous: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    # Changing credentials must not carry forward a previous login endpoint or headers.
+    if ("kind" in incoming and incoming["kind"] != previous.get("kind")) or (
+        "secret_ref" in incoming and (
+            incoming["secret_ref"] != previous.get("secret_ref")
+            or incoming.get("login_url", "") != previous.get("login_url", "")
+        )
+    ):
+        from app.qa_agent.schema import AuthProfile
+
+        return AuthProfile.model_validate(incoming).model_dump()
+    return {**previous, **incoming}
+
+
 def _merge_pack_with_db(pack: ProjectPackConfig, row: QaAgentPack | None) -> ProjectPackConfig:
     if row is None:
         return pack
@@ -99,15 +113,22 @@ def _merge_pack_with_db(pack: ProjectPackConfig, row: QaAgentPack | None) -> Pro
     if override.get("environments"):
         data["environments"] = {**data["environments"], **override["environments"]}
     if override.get("auth_profiles") is not None:
-        data["auth_profiles"] = {
-            **data.get("auth_profiles", {}),
-            **_normalize_auth_profiles_map(override["auth_profiles"]),
-        }
+        existing_map = {k: v.model_dump() for k, v in pack.auth_profiles.items()}
+        incoming_map = _normalize_auth_profiles_map(override["auth_profiles"])
+        merged_auth: dict[str, dict[str, Any]] = dict(existing_map)
+        for k, inc in incoming_map.items():
+            merged_auth[k] = {**existing_map.get(k, {}), **inc}
+        data["auth_profiles"] = merged_auth
+    if override.get("ui_map") and isinstance(override["ui_map"], dict):
+        data["ui_map"] = {**data.get("ui_map", {}), **override["ui_map"]}
     if override.get("display_name"):
         data["display_name"] = override["display_name"]
     if override.get("description"):
         data["description"] = override["description"]
+    from app.qa_agent.pack_loader import bind_pack_secrets
+
     merged = ProjectPackConfig.model_validate(data)
+    bind_pack_secrets(merged, override.get("encrypted_secrets"))
     for raw_suite in row.custom_suites_json or []:
         try:
             suite = SuiteSpec.model_validate(raw_suite)
@@ -169,6 +190,13 @@ def _pack_detail(pack: ProjectPackConfig, *, db_bound: bool = False) -> dict[str
                     "kind": p.kind,
                     "login_url": p.login_url,
                     "logout_url": p.logout_url,
+                    "verify_url": p.verify_url,
+                    "method": p.method,
+                    "headers": p.headers,
+                    "payload_template": p.payload_template,
+                    "token_path": p.token_path,
+                    "token_header": p.token_header,
+                    "token_prefix": p.token_prefix,
                     "cleanup_required": p.cleanup_required,
                     "secret_ref": p.secret_ref,
                 }
@@ -203,6 +231,8 @@ def _load_effective_pack(
         return _merge_pack_with_db(disk_packs[slug], row), row
     if row is not None:
         override = row.config_override_json or {}
+        from app.qa_agent.pack_loader import bind_pack_secrets
+
         pack = ProjectPackConfig.model_validate(
             {
                 "slug": row.slug,
@@ -214,8 +244,10 @@ def _load_effective_pack(
                 "target_boundary": override.get("target_boundary") or {},
                 "risk_policy": row.risk_policy_json or {},
                 "sources": override.get("sources") or {},
+                "ui_map": override.get("ui_map") or {},
             }
         )
+        bind_pack_secrets(pack, override.get("encrypted_secrets"))
         for raw_suite in row.custom_suites_json or []:
             try:
                 s = SuiteSpec.model_validate(raw_suite)
@@ -263,6 +295,9 @@ def list_packs(db: Session, project_id: int, *, packs_root: Path | None = None) 
 def get_pack(db: Session, project_id: int, slug: str, *, packs_root: Path | None = None) -> dict[str, Any]:
     pack, row = _load_effective_pack(db, project_id, slug, packs_root=packs_root)
     detail = _pack_detail(pack, db_bound=row is not None)
+    enc_map = ((row.config_override_json or {}).get("encrypted_secrets") if row else None) or {}
+    detail["configured_secret_keys"] = sorted(enc_map.keys()) if isinstance(enc_map, dict) else []
+    detail["account_leases"] = account_pool.list_accounts(db, project_id, pack_slug=pack.slug)
     detail["notifications"] = ((row.config_override_json or {}).get("notifications") if row else None) or {
         "enabled": False,
         "channel": "feishu",
@@ -270,6 +305,47 @@ def get_pack(db: Session, project_id: int, slug: str, *, packs_root: Path | None
         "notify_on_fail_only": True,
     }
     return detail
+
+
+def _apply_encrypted_secrets_and_pool(
+    db: Session,
+    *,
+    project_id: int,
+    pack_slug: str,
+    override: dict[str, Any],
+    secret_values: dict[str, str] | None,
+) -> None:
+    enc_store = dict(override.get("encrypted_secrets") or {})
+    if secret_values:
+        from app.core.cipher import encrypt_value
+
+        for raw_k, raw_v in secret_values.items():
+            k = str(raw_k or "").strip()
+            if not k:
+                continue
+            if raw_v == "__DELETE__":
+                enc_store.pop(k, None)
+            elif str(raw_v or "").strip():
+                enc_store[k] = encrypt_value(str(raw_v).strip())
+    override["encrypted_secrets"] = enc_store
+    from app.qa_agent.pack_loader import resolve_secret_value
+
+    auth_map = override.get("auth_profiles")
+    if isinstance(auth_map, dict):
+        for pname, pdict in auth_map.items():
+            if not isinstance(pdict, dict) or pdict.get("kind") == "anonymous_http":
+                continue
+            sref = str(pdict.get("secret_ref") or "").strip()
+            skey = sref.replace("${SECRET:", "").rstrip("}").strip() if sref.startswith("${SECRET:") else ""
+            if skey and skey in (secret_values or {}) and skey in enc_store and resolve_secret_value(skey, ciphertexts=enc_store):
+                account_pool.register_account(
+                    db,
+                    project_id=project_id,
+                    pack_slug=pack_slug,
+                    role=str(pname),
+                    account_label=f"{pname}_default",
+                    secret_ref=sref,
+                )
 
 
 def upsert_pack(
@@ -286,6 +362,8 @@ def upsert_pack(
     risk_policy: dict[str, Any] | None = None,
     sources: dict[str, Any] | None = None,
     auth_profiles: dict[str, Any] | list[dict[str, Any]] | None = None,
+    ui_map: dict[str, Any] | None = None,
+    secret_values: dict[str, str] | None = None,
     packs_root: Path | None = None,
 ) -> dict[str, Any]:
     row = db.scalar(
@@ -303,7 +381,12 @@ def upsert_pack(
     if sources is not None:
         override["sources"] = sources
     if auth_profiles is not None:
-        override["auth_profiles"] = _normalize_auth_profiles_map(auth_profiles)
+        prev_auth = override["auth_profiles"] if isinstance(override.get("auth_profiles"), dict) else {}
+        inc_auth = _normalize_auth_profiles_map(auth_profiles)
+        override["auth_profiles"] = {k: _merge_auth_config(prev_auth.get(k, {}), v) for k, v in inc_auth.items()}
+    if ui_map is not None:
+        override["ui_map"] = dict(ui_map)
+    _apply_encrypted_secrets_and_pool(db, project_id=project_id, pack_slug=slug, override=override, secret_values=secret_values)
 
     rp = RiskPolicyConfig.model_validate(risk_policy or (row.risk_policy_json if row else {})).model_dump()
     if row is None:
@@ -336,9 +419,10 @@ def update_pack_safety(
     denied_paths: list[str] | None = None,
     allowed_origins: list[str] | None = None,
     auth_profiles: list[dict[str, Any]] | dict[str, Any] | None = None,
+    secret_values: dict[str, str] | None = None,
     packs_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Persist editable safety guardrails (denied_paths, allowed_origins, auth_profiles) for a pack."""
+    """Persist editable safety guardrails (denied_paths, allowed_origins, auth_profiles, encrypted secrets) for a pack."""
     pack, row = _load_effective_pack(db, project_id, slug, packs_root=packs_root)
     override = dict(row.config_override_json or {}) if row is not None else {}
     boundary = pack.target_boundary.model_dump()
@@ -348,7 +432,10 @@ def update_pack_safety(
         boundary["allowed_origins"] = [o.strip() for o in allowed_origins if isinstance(o, str) and o.strip()]
     override["target_boundary"] = TargetBoundaryConfig.model_validate(boundary).model_dump()
     if auth_profiles is not None:
-        override["auth_profiles"] = _normalize_auth_profiles_map(auth_profiles)
+        existing_map = {k: v.model_dump() for k, v in pack.auth_profiles.items()}
+        inc_map = _normalize_auth_profiles_map(auth_profiles)
+        override["auth_profiles"] = {k: _merge_auth_config(existing_map.get(k, {}), v) for k, v in inc_map.items()}
+    _apply_encrypted_secrets_and_pool(db, project_id=project_id, pack_slug=pack.slug, override=override, secret_values=secret_values)
     if row is None:
         row = QaAgentPack(
             project_id=int(project_id),
@@ -900,7 +987,16 @@ def get_run_artifact(db: Session, project_id: int, run_id: str, artifact_id: str
         _err("RUN_NOT_FOUND", "执行记录不存在", 404)
     for art in row.artifacts_json or []:
         if art.get("id") == artifact_id:
-            p = Path(str(art.get("path") or ""))
+            from app.qa_agent.runner import default_artifacts_root
+
+            raw_p = str(art.get("path") or "").strip()
+            if not raw_p:
+                _err("ARTIFACT_FILE_MISSING", "证据文件不存在", 404)
+            p = Path(raw_p).resolve()
+            try:
+                p.relative_to(default_artifacts_root().resolve())
+            except ValueError:
+                _err("ARTIFACT_PATH_FORBIDDEN", "证据路径越界", 403)
             if not p.is_file():
                 _err("ARTIFACT_FILE_MISSING", "证据文件不存在", 404)
             if art.get("sha256") and not _intact(art):

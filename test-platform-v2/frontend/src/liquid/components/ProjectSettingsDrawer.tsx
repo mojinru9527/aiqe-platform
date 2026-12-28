@@ -1,16 +1,20 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, Globe, Lock, Plus, Users } from 'lucide-react'
+import { Bot, Globe, Lock, Plus, Smartphone, Users } from 'lucide-react'
 import { toast } from 'sonner'
-import { createAiProvider, fetchAiProviders, testAiProviderConnection } from '@/api/aiConfig'
+import { createAiProvider, deleteAiProvider, fetchAiProviders, fetchAiResolve, testAiProviderConnection, updateAiProvider } from '@/api/aiConfig'
 import type { QaPackSummary } from '@/api/qaAgent'
+import { useAuthStore } from '@/stores/auth'
+import { inheritDefaultAiProvider } from '../apiKnowledge'
 import { GlassBadge, GlassButton, GlassDrawer } from '../primitives'
 import { useLiquidStore, type SettingsTab } from '../store'
+import { DevicePoolTab } from './DevicePoolTab'
 import { EnvironmentManager } from './EnvironmentManager'
 import { PackSafetyAccountsTab } from './PackSafetyAccountsTab'
 
 const TABS = [
   { id: 'envs' as SettingsTab, label: '目标环境管理', Icon: Globe },
+  { id: 'devices' as SettingsTab, label: '真机设备池', Icon: Smartphone },
   { id: 'llm' as SettingsTab, label: 'AI 模型', Icon: Bot },
   { id: 'accounts' as SettingsTab, label: '账号角色池', Icon: Users },
   { id: 'safety' as SettingsTab, label: '安全红线', Icon: Lock },
@@ -19,6 +23,7 @@ const TABS = [
 export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSummary }) {
   const queryClient = useQueryClient()
   const { settingsOpen, settingsTab, closeSettings, setSettingsTab } = useLiquidStore()
+  const currentProjectId = useAuthStore((s) => s.currentProjectId)
   const [testingId, setTestingId] = useState<number | null>(null)
   const [addingLlm, setAddingLlm] = useState(false)
   const [llmName, setLlmName] = useState('')
@@ -28,16 +33,29 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
   const [savingLlm, setSavingLlm] = useState(false)
 
   const { data: providers = [] } = useQuery({
-    queryKey: ['liquid-ai-providers'],
+    queryKey: ['liquid-ai-providers', currentProjectId ?? 0],
     queryFn: ({ signal }) => fetchAiProviders(signal),
     enabled: settingsOpen && settingsTab === 'llm',
   })
+
+  const { data: resolvedAi } = useQuery({
+    queryKey: ['liquid-ai-resolve', currentProjectId ?? 0],
+    queryFn: ({ signal }) => fetchAiResolve(signal),
+    enabled: settingsOpen && settingsTab === 'llm',
+  })
+
+  const refreshAiState = () => {
+    void queryClient.invalidateQueries({ queryKey: ['liquid-ai-providers'] })
+    void queryClient.invalidateQueries({ queryKey: ['liquid-ai-resolve'] })
+    void queryClient.invalidateQueries({ queryKey: ['liquid-health-summary'] })
+  }
 
   const handleTestProvider = async (id: number) => {
     setTestingId(id)
     try {
       const res = await testAiProviderConnection(id)
-      if (res.ok) toast.success(`模型连通成功（${res.latency_ms ?? 0}ms）`)
+      refreshAiState()
+      if (res.ok) toast.success(`模型真实连通验证通过（${res.latency_ms ?? 0}ms）`)
       else toast.error(res.error || '模型连通失败')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '测试连接失败')
@@ -53,7 +71,7 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
     }
     setSavingLlm(true)
     try {
-      await createAiProvider({
+      const created = await createAiProvider({
         name: llmName.trim(),
         provider_type: 'openai_compatible',
         api_base_url: llmBaseUrl.trim(),
@@ -63,13 +81,14 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
         is_default: providers.length === 0,
         enabled: true,
       })
-      void queryClient.invalidateQueries({ queryKey: ['liquid-ai-providers'] })
+      refreshAiState()
       setLlmName('')
       setLlmBaseUrl('')
       setLlmKey('')
       setLlmModel('')
       setAddingLlm(false)
       toast.success('AI 模型提供方已保存（密钥已加密入库）')
+      await handleTestProvider(created.id)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '保存模型配置失败')
     } finally {
@@ -107,6 +126,8 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
 
       {settingsTab === 'envs' && <EnvironmentManager />}
 
+      {settingsTab === 'devices' && <DevicePoolTab />}
+
       {settingsTab === 'llm' && (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -134,27 +155,77 @@ export function ProjectSettingsDrawer({ activePack }: { activePack?: QaPackSumma
             </div>
           )}
 
+          {resolvedAi?.configured && resolvedAi.health && (
+            <div
+              className="rounded-2xl px-3.5 py-2 text-xs"
+              style={{
+                background: resolvedAi.health.status === 'ok' ? 'var(--lg-success-soft)' : resolvedAi.health.status === 'error' ? 'var(--lg-danger-soft)' : 'var(--lg-surface-subtle)',
+                color: resolvedAi.health.status === 'ok' ? 'var(--lg-success)' : resolvedAi.health.status === 'error' ? 'var(--lg-danger)' : 'var(--lg-muted)',
+              }}
+            >
+              {resolvedAi.health.status === 'ok'
+                ? `真实调用健康态：已验证连通（${resolvedAi.provider?.model || ''}）`
+                : resolvedAi.health.status === 'error'
+                  ? `模型异常告警：${resolvedAi.health.message || '最近一次调用失败'}`
+                  : '模型已配置但本进程尚未执行连通性实测，建议点击下方「测连通」确认'}
+            </div>
+          )}
+
           {providers.length === 0 ? (
-            <div className="glass-sub rounded-2xl p-4 lg-muted">
-              当前项目尚未配置 LLM 提供方（确定性巡检与回归可照常运行）。
+            <div className="glass-sub space-y-2.5 rounded-2xl p-4 lg-muted">
+              <div>当前项目尚未配置 LLM 提供方（基础可达性与确定性巡检可照常运行）。</div>
+              <GlassButton
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  void inheritDefaultAiProvider()
+                    .then((res) => {
+                      refreshAiState()
+                      if (res.connectivity && !res.connectivity.ok) {
+                        toast.warning(`已沿用 ${res.name} (${res.default_model})，但连通检测异常：${res.connectivity.error || '请检查密钥或配额'}`)
+                      } else {
+                        toast.success(`已沿用并验证连通：${res.name} (${res.default_model} · ${res.connectivity?.latency_ms ?? 0}ms)`)
+                      }
+                    })
+                    .catch((err: Error) => toast.error(err.message || '沿用失败'))
+                }
+              >
+                一键沿用平台默认模型
+              </GlassButton>
             </div>
           ) : (
-            providers.map((p) => (
-              <div key={p.id} className="glass-sub flex items-center justify-between gap-2 rounded-2xl p-3">
-                <div>
-                  <div className="flex items-center gap-2 font-semibold">
-                    <span>{p.name}</span>
-                    {p.is_default && <GlassBadge tone="accent">默认</GlassBadge>}
+            providers.map((p) => {
+              const isVlm = /gemini|gpt-4o|gpt-4\.1|claude|vision|vl/i.test(p.default_model || '')
+              return (
+                <div key={p.id} className="glass-sub flex flex-wrap items-center justify-between gap-2 rounded-2xl p-3">
+                  <div>
+                    <div className="flex items-center gap-1.5 font-semibold">
+                      <span>{p.name}</span>
+                      {p.is_default && <GlassBadge tone="accent">默认</GlassBadge>}
+                      <GlassBadge tone={isVlm ? 'success' : 'neutral'}>{isVlm ? 'LLM+VLM' : 'LLM'}</GlassBadge>
+                    </div>
+                    <div className="mt-0.5 font-mono lg-muted">
+                      {p.provider_type} · {p.default_model || '未选模型'}
+                    </div>
                   </div>
-                  <div className="mt-0.5 font-mono lg-muted">
-                    {p.provider_type} · {p.default_model || '未选模型'}
+                  <div className="flex items-center gap-1.5">
+                    {!p.is_default && (
+                      <GlassButton size="sm" onClick={() => void updateAiProvider(p.id, { is_default: true }).then(() => { refreshAiState(); toast.success('已设为默认模型') }).catch((err: Error) => toast.error(err.message))}>
+                        设为默认
+                      </GlassButton>
+                    )}
+                    <GlassButton size="sm" disabled={testingId === p.id} onClick={() => void handleTestProvider(p.id)}>
+                      {testingId === p.id ? '检测中…' : '测连通'}
+                    </GlassButton>
+                    {(!p.is_default || providers.length === 1) && (
+                      <GlassButton variant="danger" size="sm" onClick={() => void deleteAiProvider(p.id).then(() => { refreshAiState(); toast.success('已删除模型提供方') }).catch((err: Error) => toast.error(err.message))}>
+                        删除
+                      </GlassButton>
+                    )}
                   </div>
                 </div>
-                <GlassButton size="sm" disabled={testingId === p.id} onClick={() => void handleTestProvider(p.id)}>
-                  {testingId === p.id ? '检测中…' : '测连通'}
-                </GlassButton>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
       )}

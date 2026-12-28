@@ -15,9 +15,10 @@ interface Props {
 type SignoffChoice = 'GO' | 'CONDITIONAL_GO' | 'NO_GO'
 
 export function SignoffModal({ open, version, readiness, onClose, onSigned }: Props) {
-  const canGo = readiness ? readiness.can_go : true
+  const canGo = Boolean(readiness?.can_go)
+  const canConditionalGo = Boolean(readiness?.can_conditional_go)
   const gates = readiness?.blocking_gates || []
-  const [status, setStatus] = useState<SignoffChoice>('GO')
+  const [status, setStatus] = useState<SignoffChoice>('NO_GO')
   const [note, setNote] = useState('核心链路、对抗基线与证据已核验完成。')
   const [waiverReason, setWaiverReason] = useState('')
   const [waiverApprover, setWaiverApprover] = useState('')
@@ -26,10 +27,12 @@ export function SignoffModal({ open, version, readiness, onClose, onSigned }: Pr
 
   useEffect(() => {
     if (!open) return
-    if (readiness && !readiness.can_go) {
-      setStatus(readiness.recommended_verdict === 'CONDITIONAL_GO' ? 'CONDITIONAL_GO' : 'NO_GO')
-    } else {
+    if (readiness?.can_go) {
       setStatus('GO')
+    } else if (readiness?.can_conditional_go) {
+      setStatus('CONDITIONAL_GO')
+    } else {
+      setStatus('NO_GO')
     }
   }, [open, readiness])
 
@@ -37,6 +40,10 @@ export function SignoffModal({ open, version, readiness, onClose, onSigned }: Pr
     if (!version) return
     if (status === 'GO' && !canGo) {
       toast.error('当前存在 GO 门禁阻断项，请先闭环或选择有条件放行 / 不通过')
+      return
+    }
+    if (status === 'CONDITIONAL_GO' && !canConditionalGo) {
+      toast.error('当前版本不满足带条件放行（CONDITIONAL_GO）门禁，请先完成基线评审与核心实测')
       return
     }
     if (status === 'CONDITIONAL_GO' && (!waiverReason.trim() || !waiverApprover.trim())) {
@@ -82,8 +89,8 @@ export function SignoffModal({ open, version, readiness, onClose, onSigned }: Pr
 
       <div className="grid grid-cols-3 gap-2">
         {[
-          { id: 'GO' as SignoffChoice, label: '验收通过', sub: canGo ? '门禁全绿' : '门禁已拦截', Icon: CheckCircle2, color: 'var(--lg-success)', disabled: !canGo },
-          { id: 'CONDITIONAL_GO' as SignoffChoice, label: '有条件通过', sub: '需填豁免凭据', Icon: AlertTriangle, color: 'var(--lg-warning)', disabled: false },
+          { id: 'GO' as SignoffChoice, label: '验收通过', sub: !readiness ? '加载门禁中…' : canGo ? '门禁全绿' : '门禁已拦截', Icon: CheckCircle2, color: 'var(--lg-success)', disabled: !canGo },
+          { id: 'CONDITIONAL_GO' as SignoffChoice, label: '有条件通过', sub: canConditionalGo ? '需填豁免凭据' : '存在硬阻断', Icon: AlertTriangle, color: 'var(--lg-warning)', disabled: !canConditionalGo },
           { id: 'NO_GO' as SignoffChoice, label: '不通过', sub: 'NO_GO', Icon: XCircle, color: 'var(--lg-danger)', disabled: false },
         ].map(({ id, label, sub, Icon, color, disabled }) => {
           const active = status === id
@@ -128,7 +135,7 @@ export function SignoffModal({ open, version, readiness, onClose, onSigned }: Pr
 
       <div className="flex justify-end gap-2 pt-2">
         <GlassButton size="sm" onClick={onClose}>取消</GlassButton>
-        <GlassButton variant="success" size="sm" disabled={submitting || (status === 'GO' && !canGo)} onClick={() => void handleConfirm()}>
+        <GlassButton variant="success" size="sm" disabled={submitting || (status === 'GO' && !canGo) || (status === 'CONDITIONAL_GO' && !canConditionalGo)} onClick={() => void handleConfirm()}>
           {submitting ? '签发中…' : '确认签发并归档'}
         </GlassButton>
       </div>

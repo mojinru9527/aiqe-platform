@@ -113,6 +113,7 @@ class PackV2ScenarioExecutor:
                 "actor": actor,
                 "oracles": oracles,
                 "state": state,
+                "prior_teardown_steps": list(teardown_results),
             }
             try:
                 res = await handler(ctx)

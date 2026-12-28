@@ -24,6 +24,9 @@ export const upsertQaPack = (body: {
   environments?: Record<string, unknown>
   target_boundary?: Record<string, unknown>
   auth_profiles?: Array<Record<string, unknown>>
+  sources?: Record<string, unknown>
+  ui_map?: Record<string, unknown>
+  secret_values?: Record<string, string>
 }) => client.post<unknown, QaPackDetail>('/qa-agent/packs', body)
 
 export const updatePackSafety = (
@@ -32,6 +35,7 @@ export const updatePackSafety = (
     denied_paths?: string[]
     allowed_origins?: string[]
     auth_profiles?: Array<Record<string, unknown>>
+    secret_values?: Record<string, string>
   },
 ) => client.put<unknown, QaPackDetail>(`/qa-agent/packs/${packSlug}/safety`, body)
 

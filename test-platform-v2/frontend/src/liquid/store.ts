@@ -1,12 +1,21 @@
 import { create } from 'zustand'
 
 export type LiquidTheme = 'daylight' | 'midnight'
-export type SettingsTab = 'envs' | 'llm' | 'accounts' | 'safety'
+export type SettingsTab = 'envs' | 'devices' | 'llm' | 'accounts' | 'safety'
 export type ProdWriteMode = 'STRICT_READONLY' | 'CONTROLLED_CANARY'
 
 const STORAGE_THEME_KEY = 'aiqe-liquid-theme'
 const STORAGE_PACK_KEY = 'aiqe-liquid-pack-slug'
 const STORAGE_PROD_MODE_KEY = 'aiqe-prod-write-modes'
+const STORAGE_ACTIVE_RUN_KEY = 'aiqe-active-run-id'
+
+function readStoredActiveRunId(): string {
+  try {
+    return sessionStorage.getItem(STORAGE_ACTIVE_RUN_KEY) || ''
+  } catch {
+    return ''
+  }
+}
 
 function readStoredPackSlug(): string {
   try {
@@ -41,19 +50,25 @@ interface LiquidState {
   activePackSlug: string
   activeEnvName: string
   activeVersionId: string
+  activeRunId: string
+  sidebarCollapsed: boolean
   settingsOpen: boolean
   settingsTab: SettingsTab
   onboardingOpen: boolean
+  onboardingMode: 'new' | 'supplement'
   prodWriteModes: Record<string, ProdWriteMode>
   setTheme: (theme: LiquidTheme) => void
   toggleTheme: () => void
   setActivePackSlug: (slug: string) => void
   setActiveEnvName: (env: string) => void
   setActiveVersionId: (versionId: string) => void
+  setActiveRunId: (runId: string) => void
+  toggleSidebar: () => void
   openSettings: (tab?: SettingsTab) => void
   closeSettings: () => void
   setSettingsTab: (tab: SettingsTab) => void
   setOnboardingOpen: (open: boolean) => void
+  openOnboarding: (mode?: 'new' | 'supplement') => void
   setProdWriteMode: (envKey: string, mode: ProdWriteMode) => void
   resetSessionState: () => void
 }
@@ -63,9 +78,12 @@ export const useLiquidStore = create<LiquidState>((set) => ({
   activePackSlug: readStoredPackSlug(),
   activeEnvName: 'test',
   activeVersionId: '',
+  activeRunId: readStoredActiveRunId(),
+  sidebarCollapsed: false,
   settingsOpen: false,
   settingsTab: 'envs',
   onboardingOpen: false,
+  onboardingMode: 'new',
   prodWriteModes: readStoredProdModes(),
   setTheme: (theme) => {
     try {
@@ -95,10 +113,21 @@ export const useLiquidStore = create<LiquidState>((set) => ({
   },
   setActiveEnvName: (env) => set({ activeEnvName: env }),
   setActiveVersionId: (versionId) => set({ activeVersionId: versionId }),
+  setActiveRunId: (runId) => {
+    try {
+      if (runId) sessionStorage.setItem(STORAGE_ACTIVE_RUN_KEY, runId)
+      else sessionStorage.removeItem(STORAGE_ACTIVE_RUN_KEY)
+    } catch {
+      /* noop */
+    }
+    set({ activeRunId: runId })
+  },
+  toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   openSettings: (tab = 'envs') => set({ settingsOpen: true, settingsTab: tab }),
   closeSettings: () => set({ settingsOpen: false }),
   setSettingsTab: (tab) => set({ settingsTab: tab }),
   setOnboardingOpen: (open) => set({ onboardingOpen: open }),
+  openOnboarding: (mode = 'new') => set({ onboardingOpen: true, onboardingMode: mode }),
   setProdWriteMode: (envKey, mode) =>
     set((state) => {
       const next = { ...state.prodWriteModes, [envKey]: mode }
@@ -112,9 +141,10 @@ export const useLiquidStore = create<LiquidState>((set) => ({
   resetSessionState: () => {
     try {
       localStorage.removeItem(STORAGE_PACK_KEY)
+      sessionStorage.removeItem(STORAGE_ACTIVE_RUN_KEY)
     } catch {
       /* noop */
     }
-    set({ activePackSlug: '', activeVersionId: '', onboardingOpen: false })
+    set({ activePackSlug: '', activeVersionId: '', activeRunId: '', onboardingOpen: false, onboardingMode: 'new' })
   },
 }))

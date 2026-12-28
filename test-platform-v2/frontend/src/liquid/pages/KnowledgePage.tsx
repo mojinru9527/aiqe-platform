@@ -1,31 +1,44 @@
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { fetchQaPackDetail } from '@/api/qaAgent'
 import { listHealProposals, listKnowledgeFeedback, reviewHealProposal } from '../api'
+import { previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
+import { KnowledgeDocPreviewModal } from '../components/KnowledgeDocPreviewModal'
+import { KnowledgePreviewSearch } from '../components/KnowledgePreviewSearch'
+import { KnowledgeRulesPanel, type KnowledgeRuleItem } from '../components/KnowledgeRulesPanel'
+import { PackExtensionsCard } from '../components/PackExtensionsCard'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
 export default function KnowledgePage() {
   const queryClient = useQueryClient()
-  const { activePackSlug, setOnboardingOpen } = useLiquidStore()
+  const { activePackSlug, openOnboarding } = useLiquidStore()
+  const [previewDoc, setPreviewDoc] = useState<KnowledgeDocPreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
 
-  const { data: packDetail } = useQuery({
+  const { data: packDetail, isLoading: packLoading } = useQuery({
     queryKey: ['liquid-pack-detail', activePackSlug],
     queryFn: ({ signal }) => fetchQaPackDetail(activePackSlug, signal),
     enabled: Boolean(activePackSlug),
+    staleTime: 30_000,
     retry: false,
   })
 
-  const { data: healData } = useQuery({
+  const { data: healData, isLoading: healLoading } = useQuery({
     queryKey: ['liquid-heal-proposals', activePackSlug],
     queryFn: () => listHealProposals(activePackSlug),
+    enabled: Boolean(activePackSlug),
+    staleTime: 30_000,
     retry: false,
   })
 
-  const { data: feedbackData } = useQuery({
+  const { data: feedbackData, isLoading: feedbackLoading } = useQuery({
     queryKey: ['liquid-knowledge-feedback', activePackSlug],
     queryFn: () => listKnowledgeFeedback({ pack_slug: activePackSlug }),
+    enabled: Boolean(activePackSlug),
+    staleTime: 30_000,
     retry: false,
   })
 
@@ -39,22 +52,37 @@ export default function KnowledgePage() {
     onError: (err: Error) => toast.error(err.message || '审批失败'),
   })
 
-  const packRules = (packDetail?.sources?.business_rules || []).map((r) => ({
+  const openDocPreview = async (docPath: string) => {
+    setPreviewDoc(null)
+    setPreviewLoading(true)
+    try {
+      const res = await previewKnowledgeDoc(activePackSlug, docPath)
+      setPreviewDoc(res)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '预览文档失败')
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
+  const packRules: KnowledgeRuleItem[] = (packDetail?.sources?.business_rules || []).map((r) => ({
     id: r.id,
     title: r.title,
     detail: r.detail,
     sourceLabel: '初始导入',
-    tone: 'neutral' as const,
+    tone: 'neutral',
   }))
-  const persistedRules = (feedbackData?.items || []).map((fb) => {
+  const persistedRules: KnowledgeRuleItem[] = (feedbackData?.items || []).map((fb) => {
     const src = String(fb.payload?.source || '')
     const isOnboarding = src === 'onboarding_review'
+    const isManual = src === 'manual_rule'
     return {
       id: `fb-${fb.id}`,
       title: fb.title,
       detail: String(fb.payload?.detail || `由 ${fb.applied_by} 反哺入库 (${fb.item_type})`),
-      sourceLabel: isOnboarding ? '认知校对' : '评测反哺',
-      tone: isOnboarding ? ('accent' as const) : ('success' as const),
+      sourceLabel: isManual ? '人工新增' : isOnboarding ? '认知校对' : '评测反哺',
+      tone: isManual ? 'accent' : isOnboarding ? 'accent' : 'success',
+      deletable: true,
     }
   })
   const rules = [...persistedRules, ...packRules]
@@ -62,6 +90,7 @@ export default function KnowledgePage() {
   const openapis = [...(packDetail?.sources?.openapi_files || []), ...(packDetail?.sources?.swagger_urls || [])]
   const proposals = healData?.items || []
   const bundle = healData?.approved_patch_bundle as { approved_count?: number; yaml_snippet?: string } | undefined
+  const approvedCount = bundle?.approved_count ?? 0
 
   const handleExportYaml = () => {
     const snippet = bundle?.yaml_snippet || ''
@@ -86,110 +115,89 @@ export default function KnowledgePage() {
             <Brain className="size-5" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
             <h1 className="text-lg font-bold">项目知识库（业务规则 · 勘探索引 · 元素自愈审批）</h1>
           </div>
-          <p className="lg-muted">
-            区分初始导入与评测反哺溯源；所有元素自愈仅生成可审 Patch，严禁自动修改磁盘代码。
-          </p>
+          <p className="lg-muted">区分初始导入与评测反哺溯源；支持语义试搜预览 Agent 召回与新增自定义规则。</p>
         </div>
         <div className="flex items-center gap-2">
-          <GlassButton size="sm" onClick={handleExportYaml}>
+          <GlassButton size="sm" disabled={approvedCount === 0} title={approvedCount === 0 ? '暂无已批准的自愈补丁可导出' : '导出已批准的 ui_map.yaml 补丁'} onClick={handleExportYaml}>
             <Download className="size-3.5" aria-hidden="true" />
-            <span>导出已批 ui_map.yaml 补丁 ({bundle?.approved_count ?? 0})</span>
+            <span>导出已批 ui_map.yaml 补丁 ({approvedCount})</span>
           </GlassButton>
-          <GlassButton variant="primary" size="sm" onClick={() => setOnboardingOpen(true)}>
+          <GlassButton variant="primary" size="sm" onClick={() => openOnboarding('supplement')}>
             自动勘探 / 补充导入资料
           </GlassButton>
         </div>
       </GlassPanel>
 
+      {activePackSlug && <KnowledgePreviewSearch packSlug={activePackSlug} />}
+
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <KnowledgeRulesPanel
+          packSlug={activePackSlug}
+          rules={rules}
+          loading={packLoading || feedbackLoading}
+          onMutated={() => void queryClient.invalidateQueries({ queryKey: ['liquid-knowledge-feedback', activePackSlug] })}
+        />
+
         <GlassPanel className="space-y-3 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-bold">业务规则与评测反哺</span>
-            <GlassBadge tone="accent">{rules.length} 条</GlassBadge>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold">导入源与自动勘探索引</span>
+            <GlassBadge tone={packLoading ? 'neutral' : docs.length + openapis.length > 0 ? 'success' : 'neutral'} className="shrink-0 whitespace-nowrap">
+              {packLoading ? '加载中' : docs.length + openapis.length > 0 ? `${docs.length + openapis.length} 项` : '未绑定'}
+            </GlassBadge>
           </div>
-          {rules.length === 0 ? (
-            <div className="glass-sub rounded-2xl p-3 lg-muted">暂无业务规则，可在版本测试完成后一键反哺沉淀。</div>
+          {packLoading ? (
+            <div className="space-y-2">{[1, 2].map((k) => <div key={k} className="glass-sub h-11 animate-pulse rounded-2xl opacity-60" />)}</div>
           ) : (
-            <div className="space-y-2">
-              {rules.map((r) => (
-                <div key={r.id} className="glass-sub space-y-1 rounded-2xl p-3">
-                  <div className="flex items-center justify-between gap-2 font-semibold">
-                    <span>{r.title}</span>
-                    <GlassBadge tone={r.tone} className="shrink-0 whitespace-nowrap">{r.sourceLabel}</GlassBadge>
-                  </div>
-                  <p className="lg-muted">{r.detail}</p>
+            <div className="max-h-[480px] space-y-2 overflow-y-auto pr-1">
+              {docs.map((d) => (
+                <button key={d} type="button" title={`${d}（点击预览正文）`} onClick={() => void openDocPreview(d)} className="glass-sub flex w-full items-center justify-between gap-2 rounded-2xl p-3 text-left transition-opacity hover:opacity-90">
+                  <span className="min-w-0 flex-1 truncate font-mono">{d}</span>
+                  <GlassBadge tone="neutral" className="shrink-0 whitespace-nowrap">文档源</GlassBadge>
+                </button>
+              ))}
+              {openapis.map((s) => (
+                <div key={s} title={s} className="glass-sub flex items-center justify-between gap-2 rounded-2xl p-3">
+                  <span className="min-w-0 flex-1 truncate font-mono">{s}</span>
+                  <GlassBadge tone="accent" className="shrink-0 whitespace-nowrap">OpenAPI</GlassBadge>
                 </div>
               ))}
+              {docs.length === 0 && openapis.length === 0 && (
+                <div className="glass-sub rounded-2xl p-3 lg-muted">尚未绑定文档源，点击右上角补充导入或运行自动勘探。</div>
+              )}
             </div>
           )}
         </GlassPanel>
 
         <GlassPanel className="space-y-3 p-4">
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-bold">导入源与自动勘探索引</span>
-            <GlassBadge tone="success">已就绪</GlassBadge>
-          </div>
-          <div className="space-y-2">
-            {docs.map((d) => (
-              <div key={d} className="glass-sub flex items-center justify-between gap-2 rounded-2xl p-3">
-                <span className="truncate font-mono">{d}</span>
-                <GlassBadge tone="neutral">文档源</GlassBadge>
-              </div>
-            ))}
-            {openapis.map((s) => (
-              <div key={s} className="glass-sub flex items-center justify-between gap-2 rounded-2xl p-3">
-                <span className="truncate font-mono">{s}</span>
-                <GlassBadge tone="accent">OpenAPI</GlassBadge>
-              </div>
-            ))}
-            {docs.length === 0 && openapis.length === 0 && (
-              <div className="glass-sub rounded-2xl p-3 lg-muted">尚未绑定文档源，点击右上角运行自动勘探。</div>
-            )}
-          </div>
-        </GlassPanel>
-
-        <GlassPanel className="space-y-3 p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-sm font-bold">
-              <FileCode2 className="size-4" style={{ color: 'var(--lg-warning)' }} aria-hidden="true" />
+              <FileCode2 className="size-4 shrink-0" style={{ color: 'var(--lg-warning)' }} aria-hidden="true" />
               <span>自愈元素审批队列</span>
             </div>
-            <GlassBadge tone="warning">零自动写盘</GlassBadge>
+            <GlassBadge tone="warning" className="shrink-0 whitespace-nowrap">零自动写盘</GlassBadge>
           </div>
-          {proposals.length === 0 ? (
+          {healLoading ? (
+            <div className="glass-sub h-16 animate-pulse rounded-2xl opacity-60" />
+          ) : proposals.length === 0 ? (
             <div className="glass-sub rounded-2xl p-3 lg-muted">当前无待审自愈选择器建议。</div>
           ) : (
-            <div className="space-y-2">
+            <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
               {proposals.map((p) => (
                 <div key={p.proposal_id} className="glass-sub space-y-2 rounded-2xl p-3">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold">{p.page_ref}.{p.control_ref}</span>
-                    <GlassBadge tone={p.status === 'APPROVED' ? 'success' : p.status === 'REJECTED' ? 'danger' : 'warning'}>
-                      {p.status}
-                    </GlassBadge>
+                    <GlassBadge tone={p.status === 'APPROVED' ? 'success' : p.status === 'REJECTED' ? 'danger' : 'warning'} className="shrink-0 whitespace-nowrap">{p.status}</GlassBadge>
                   </div>
-                  <div className="rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
+                  <div className="break-all rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
                     {p.old_selector} → {p.new_selector}
                   </div>
                   {p.status === 'PENDING_REVIEW' && (
                     <div className="flex justify-end gap-1.5">
-                      <GlassButton
-                        variant="success"
-                        size="sm"
-                        disabled={reviewMutation.isPending}
-                        onClick={() => reviewMutation.mutate({ id: p.proposal_id, decision: 'APPROVED' })}
-                      >
-                        <Check className="size-3" aria-hidden="true" />
-                        <span>批准</span>
+                      <GlassButton variant="success" size="sm" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({ id: p.proposal_id, decision: 'APPROVED' })}>
+                        <Check className="size-3" aria-hidden="true" /><span>批准</span>
                       </GlassButton>
-                      <GlassButton
-                        variant="danger"
-                        size="sm"
-                        disabled={reviewMutation.isPending}
-                        onClick={() => reviewMutation.mutate({ id: p.proposal_id, decision: 'REJECTED' })}
-                      >
-                        <X className="size-3" aria-hidden="true" />
-                        <span>拒绝</span>
+                      <GlassButton variant="danger" size="sm" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({ id: p.proposal_id, decision: 'REJECTED' })}>
+                        <X className="size-3" aria-hidden="true" /><span>拒绝</span>
                       </GlassButton>
                     </div>
                   )}
@@ -203,13 +211,13 @@ export default function KnowledgePage() {
                 <ShieldCheck className="size-3.5" style={{ color: 'var(--lg-success)' }} aria-hidden="true" />
                 <span>已批 ui_map.yaml 补丁预览</span>
               </div>
-              <pre className="max-h-36 overflow-auto rounded-xl p-2 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
-                {bundle.yaml_snippet}
-              </pre>
+              <pre className="max-h-36 overflow-auto rounded-xl p-2 font-mono" style={{ background: 'var(--lg-code-bg)' }}>{bundle.yaml_snippet}</pre>
             </div>
           )}
         </GlassPanel>
       </div>
+      <PackExtensionsCard />
+      <KnowledgeDocPreviewModal doc={previewDoc} loading={previewLoading} onClose={() => { setPreviewDoc(null); setPreviewLoading(false) }} />
     </div>
   )
 }

@@ -538,7 +538,7 @@ def test_vnext15_governance_rest_apis_and_persistence(client, db_session, admin_
     assert r_fb.status_code == 200
     assert r_fb.json()["data"]["applied_count"] == 2
 
-    # 7. 3-state signoff validation: CONDITIONAL_GO without waiver fails; with waiver succeeds
+    # 7. 3-state signoff validation: a waiver never bypasses mandatory evidence
     r_bad_sign = client.post(
         f"/api/v1/qa-agent/versions/{version_id}/signoff",
         json={"status": "CONDITIONAL_GO", "sign_note": "no waiver"},
@@ -555,11 +555,9 @@ def test_vnext15_governance_rest_apis_and_persistence(client, db_session, admin_
         },
         headers=auth_headers,
     )
-    assert r_ok_sign.status_code == 200
-    signed = r_ok_sign.json()["data"]
-    assert signed["status"] == "CONDITIONAL_GO"
-    assert signed["fed_back_count"] == 2
-    assert signed["waiver"]["ticket"] == "QA-402"
+    # A waiver cannot replace the missing frozen baseline and actual executions.
+    assert r_ok_sign.status_code == 409
+    assert "READINESS_GATE_BLOCKED" in r_ok_sign.json()["msg"]
 
 
 def test_external_private_pack_canary_write_and_zero_residue(db_session, monkeypatch, tmp_path):

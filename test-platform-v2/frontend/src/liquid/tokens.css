@@ -24,6 +24,7 @@
   --lg-shadow-sm: 0 4px 16px -4px rgba(31, 45, 76, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.86);
   --lg-text: #0f172a;
   --lg-muted: #475569;
+  --lg-on-accent: #fff;
   --lg-accent: #0071e3;
   --lg-accent-soft: rgba(0, 113, 227, 0.12);
   --lg-success: #059669;
@@ -52,6 +53,7 @@
   --lg-shadow-sm: 0 6px 20px -6px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12);
   --lg-text: #f1f5f9;
   --lg-muted: #94a3b8;
+  --lg-on-accent: #071628;
   --lg-accent: #3898ff;
   --lg-accent-soft: rgba(56, 152, 255, 0.18);
   --lg-success: #34d399;

@@ -112,12 +112,13 @@ def test_resolve_unconfigured(client):
     assert resolved["provider"] is None
 
 
-def test_delete_default_forbidden(client):
+def test_delete_sole_default_resets_configuration(client):
     pid = client.post("/api/v1/ai-config/providers", json={
         "name": "A", "api_key": "k", "models": ["m"], "is_default": True,
     }).json()["data"]["id"]
     resp = client.delete(f"/api/v1/ai-config/providers/{pid}")
-    assert resp.status_code == 400  # 默认提供方不可删除
+    assert resp.status_code == 200
+    assert client.get("/api/v1/ai-config/resolve").json()["data"]["configured"] is False
 
 
 def test_create_requires_model(client):
@@ -128,6 +129,12 @@ def test_create_requires_model(client):
 
 def test_permission_denied(ai_db):
     """permissions=[] 的 client：view/manage 均被 403 拒绝。"""
+    # Project owners have an explicit configuration grant. Exercise a non-owner member.
+    with ai_db() as db:
+        owner = User(id=2, username="owner", password="x", nickname="Owner", email="owner@t.local", status=1)
+        db.add(owner)
+        db.get(Project, 1).owner_id = owner.id
+        db.commit()
     with _granted_client(ai_db, []) as c:
         assert c.get("/api/v1/ai-config/providers").status_code == 403
         assert c.get("/api/v1/ai-config/resolve").status_code == 403

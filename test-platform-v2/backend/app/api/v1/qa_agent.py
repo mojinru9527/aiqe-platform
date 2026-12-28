@@ -28,6 +28,8 @@ class PackUpsertIn(BaseModel):
     risk_policy: dict[str, Any] | None = None
     sources: dict[str, Any] | None = None
     auth_profiles: dict[str, Any] | list[dict[str, Any]] | None = None
+    ui_map: dict[str, Any] | None = None
+    secret_values: dict[str, str] | None = None
 
 
 class SuiteSaveIn(BaseModel):

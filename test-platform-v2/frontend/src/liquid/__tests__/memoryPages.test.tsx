@@ -154,7 +154,7 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
     await waitFor(() => expect(screen.getByText('多账号零串号红线')).toBeTruthy())
     expect(screen.getAllByText('初始导入').length).toBeGreaterThanOrEqual(1)
     await waitFor(() => expect(screen.getByText('持久化反哺规则：配置保存需带 ETag')).toBeTruthy())
-    expect(screen.getByText('评测反哺')).toBeTruthy()
+    expect(screen.getAllByText('评测反哺')).toHaveLength(2)
 
     fireEvent.click(screen.getByText('批准'))
     await waitFor(() => expect(mockReviewHeal).toHaveBeenCalledWith('heal-1', 'APPROVED', '已人工确认选择器有效'))
@@ -168,7 +168,7 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
     fireEvent.click(screen.getByText('自然语言生成自动化用例'))
     await waitFor(() => expect(mockCompile).toHaveBeenCalledTimes(1))
 
-    fireEvent.click(screen.getByText('单步沙箱试跑'))
+    fireEvent.click(await screen.findByText('保存并试跑'))
     await waitFor(() => expect(mockSandboxRun).toHaveBeenCalledTimes(1))
 
     fireEvent.click(screen.getByText('开启定时巡检'))
@@ -185,8 +185,8 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
     await waitFor(() => expect(screen.getByText('越权直连漏洞')).toBeTruthy())
     expect(screen.getByText('配置接口缺 ETag')).toBeTruthy()
     expect(screen.getByText('新发窄屏溢出')).toBeTruthy()
-    expect(screen.getByText(/STILL_REPRODUCIBLE/)).toBeTruthy()
-    expect(screen.getByText(/NEW_DEFECT/)).toBeTruthy()
+    expect(screen.getByText('遗留复现 1')).toBeTruthy()
+    expect(screen.getByText('本轮新发现 1')).toBeTruthy()
     expect(screen.getByText(/v2\.6\.0/)).toBeTruthy()
   })
 })

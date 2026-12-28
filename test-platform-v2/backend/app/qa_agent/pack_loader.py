@@ -13,8 +13,10 @@ import yaml
 from app.qa_agent.schema import (
     ActorSpec,
     AuthProfile,
+    CrossSystemCheckSpec,
     EnvironmentProfile,
     OracleRuleSpec,
+    PackProbeSpec,
     ProjectPackConfig,
     ResolverSpec,
     RiskPolicyConfig,
@@ -166,6 +168,35 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
             scenarios[sc.scenario_id] = sc
 
     has_v2 = bool(ui_map or actors or oracles or scenarios or project_raw.get("pack_version") == "v2")
+    custom_probes: dict[str, PackProbeSpec] = {}
+    probes_dir = pack_dir / "probes"
+    if probes_dir.is_dir():
+        import ast as _ast
+
+        for py_file in sorted(probes_dir.glob("*.py")):
+            if py_file.name.startswith("_"):
+                continue
+            code_text = py_file.read_text(encoding="utf-8", errors="ignore")[:32768]
+            title = py_file.stem
+            try:
+                doc = _ast.get_docstring(_ast.parse(code_text))
+                if doc:
+                    title = doc.strip().splitlines()[0][:120]
+            except SyntaxError:
+                continue  # Do not advertise an invalid probe as executable.
+            custom_probes[py_file.stem] = PackProbeSpec(
+                probe_id=py_file.stem,
+                title=title,
+                path=str(py_file),
+                code=code_text,
+            )
+
+    cross_checks_raw = _load_yaml_file(pack_dir / "cross_checks.yaml")
+    cross_checks: dict[str, CrossSystemCheckSpec] = {}
+    for chk_id, chk_val in (cross_checks_raw.get("checks") or cross_checks_raw or {}).items():
+        if isinstance(chk_val, dict):
+            cross_checks[chk_id] = CrossSystemCheckSpec.model_validate({"check_id": chk_id, **chk_val})
+
     pack = ProjectPackConfig(
         slug=str(project_raw.get("slug") or pack_dir.name),
         display_name=str(project_raw.get("display_name") or pack_dir.name),
@@ -183,6 +214,8 @@ def load_pack_from_dir(pack_dir: Path) -> ProjectPackConfig:
         actors=actors,
         oracles=oracles,
         scenarios=scenarios,
+        custom_probes=custom_probes,
+        cross_checks=cross_checks,
         pack_dir=str(pack_dir),
     )
     violations = validate_pack_security(pack)
@@ -232,6 +265,17 @@ def validate_pack_security(pack: ProjectPackConfig) -> list[str]:
                         violations.append(
                             f"scenario {sc.scenario_id} requires non-empty teardown_steps for production canary mode"
                         )
+    if pack.custom_probes:
+        from app.qa_agent.code_sandbox import validate_sandbox_script
+
+        for probe in pack.custom_probes.values():
+            if not probe.code.strip():
+                continue
+            audit = validate_sandbox_script(probe.code)
+            if not audit.ok:
+                violations.append(
+                    f"probe {probe.probe_id} failed AST security audit: {'; '.join(audit.violations[:3])}"
+                )
     return violations
 
 
@@ -301,41 +345,69 @@ def json_path_get(data: Any, path: str) -> Any:
     return current
 
 
+def bind_pack_secrets(pack: ProjectPackConfig, ciphertexts: dict[str, str] | None) -> None:
+    """Keep credentials on the resolved profiles only, outside model dumps and templates."""
+    for profile in pack.auth_profiles.values():
+        profile._encrypted_secrets = dict(ciphertexts or {})
+
+
+def resolve_secret_value(key: str, *, ciphertexts: dict[str, str] | None = None) -> str:
+    clean_key = key.strip()
+    if not clean_key:
+        return ""
+    encrypted = ciphertexts or {}
+    cipher_txt = encrypted.get(clean_key) or encrypted.get(f"AIQE_SECRET_{clean_key}")
+    if cipher_txt:
+        from app.core.cipher import decrypt_value
+
+        try:
+            return decrypt_value(cipher_txt) or ""
+        except Exception:
+            # Do not fall through to a different identity when a stored key is unreadable.
+            return ""
+    # 2. Server process environment
+    secret = os.environ.get(clean_key) or os.environ.get(f"AIQE_SECRET_{clean_key}") or ""
+    if secret:
+        return secret
+    # 3. Local `.env` fallback
+    env_file = Path(__file__).resolve().parents[2] / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                ek, ev = line.split("=", 1)
+                if ek.strip() in (clean_key, f"AIQE_SECRET_{clean_key}"):
+                    return ev.strip()
+    return ""
+
+
 def interpolate(
     value: Any,
     *,
     env_vars: dict[str, Any],
     runtime_vars: dict[str, Any],
     secrets_collector: list[str] | None = None,
+    ciphertexts: dict[str, str] | None = None,
 ) -> Any:
     """Resolve `${env.*}`, `${vars.*}`, and `${SECRET:ENV_KEY}` recursively."""
     if isinstance(value, dict):
         return {
-            k: interpolate(v, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets_collector)
+            k: interpolate(v, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets_collector, ciphertexts=ciphertexts)
             for k, v in value.items()
         }
     if isinstance(value, list):
         return [
-            interpolate(item, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets_collector)
+            interpolate(item, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets_collector, ciphertexts=ciphertexts)
             for item in value
         ]
     if not isinstance(value, str):
         return value
 
+
     def _replace(match: re.Match[str]) -> str:
         expr = match.group(1)
         if expr.startswith("SECRET:"):
             key = expr.split(":", 1)[1].strip()
-            secret = os.environ.get(key) or os.environ.get(f"AIQE_SECRET_{key}") or ""
-            if not secret:
-                env_file = Path(__file__).resolve().parents[2] / ".env"
-                if env_file.is_file():
-                    for line in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-                        if "=" in line and not line.strip().startswith("#"):
-                            ek, ev = line.split("=", 1)
-                            if ek.strip() in (key, f"AIQE_SECRET_{key}"):
-                                secret = ev.strip()
-                                break
+            secret = resolve_secret_value(key, ciphertexts=ciphertexts)
             if secret and secrets_collector is not None and secret not in secrets_collector:
                 secrets_collector.append(secret)
             return secret

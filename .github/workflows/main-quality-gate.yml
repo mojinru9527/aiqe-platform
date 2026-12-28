@@ -92,6 +92,11 @@ jobs:
             tests/test_qa_agent_partial_plans.py \
             tests/test_qa_agent_recovery_history.py \
             tests/test_qa_agent_public_diagnostics.py \
+            tests/test_m1_unified_agent_runtime.py \
+            tests/test_m3_cross_system_mobile_packs.py \
+            tests/test_m4_flywheel_and_convergence.py \
+            tests/test_k1_knowledge_hub_and_planning.py \
+            tests/test_v50_trust.py \
             tests/test_route_layer_orm_ban.py \
             tests/test_route_inventory.py -q
 

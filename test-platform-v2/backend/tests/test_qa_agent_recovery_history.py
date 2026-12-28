@@ -54,6 +54,7 @@ def test_crashed_owned_lease_remains_unavailable_on_expiry(db_session):
 
 @pytest.fixture
 def news_setup(db_session, tmp_path, monkeypatch):
+    monkeypatch.setenv("QA_AGENT_ARTIFACTS_DIR", str(tmp_path / "proof"))
     monkeypatch.delenv("SPORTS_ADMIN_COOKIE", raising=False)
     monkeypatch.delenv("AIQE_SECRET_SPORTS_ADMIN_COOKIE", raising=False)
     pack = discover_packs()[PACK]

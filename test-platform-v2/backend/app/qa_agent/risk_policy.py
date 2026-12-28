@@ -10,9 +10,10 @@
 """
 from __future__ import annotations
 
+import posixpath
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from app.qa_agent.pack_loader import interpolate, stable_digest
 from app.qa_agent.schema import ProjectPackConfig, RiskLevel, SuiteSpec
@@ -46,10 +47,12 @@ def _is_read_post_allowed(url: str, allowed_read_post_paths: list[str]) -> bool:
 
 
 def _matches_denied_path(url: str, denied_paths: list[str]) -> str | None:
-    path = (urlsplit(url).path or "").lower()
+    raw_path = unquote(urlsplit(url).path or "")
+    norm_path = posixpath.normpath(raw_path or "/").replace("\\", "/").lower()
+    hay = f"{raw_path.lower()} {norm_path}"
     for denied in denied_paths:
         token = denied.strip().lower()
-        if token and token in path:
+        if token and token in hay:
             return denied
     return None
 

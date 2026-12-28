@@ -16,6 +16,7 @@ const ResetPasswordPage = lazy(() => import('@/pages/reset-password'))
 const MyProjectsPage = lazy(() => import('@/pages/my-projects'))
 const LiquidShell = lazy(() => import('@/liquid/LiquidShell'))
 const LiquidLandingPage = lazy(() => import('@/liquid/pages/LiquidLandingPage'))
+const LiquidAgentWorkspace = lazy(() => import('@/liquid/pages/AgentWorkspacePage'))
 const LiquidVersionWorkspace = lazy(() => import('@/liquid/pages/VersionWorkspacePage'))
 const LiquidKnowledgePage = lazy(() => import('@/liquid/pages/KnowledgePage'))
 const LiquidAutomationsPage = lazy(() => import('@/liquid/pages/AutomationsPage'))
@@ -44,7 +45,7 @@ export function PasswordChangeBoundary({ children }: { children: ReactNode }) {
 function PlatformHomeEntry() {
   const user = useAuthStore((state) => state.user)
   if (!user) return <PageLoader><LiquidLandingPage /></PageLoader>
-  return <Navigate to="/v3/version" replace />
+  return <Navigate to="/v3/workspace" replace />
 }
 
 function ForcedPasswordChangePage() {
@@ -171,7 +172,8 @@ export const router = createBrowserRouter([
       </RequireAuth>
     ),
     children: [
-      { index: true, element: <Navigate to="/v3/version" replace /> },
+      { index: true, element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'workspace', element: <PageLoader><LiquidAgentWorkspace /></PageLoader> },
       { path: 'version', element: <PageLoader><LiquidVersionWorkspace /></PageLoader> },
       { path: 'knowledge', element: <PageLoader><LiquidKnowledgePage /></PageLoader> },
       { path: 'automations', element: <PageLoader><LiquidAutomationsPage /></PageLoader> },
@@ -206,12 +208,12 @@ export const router = createBrowserRouter([
       </PasswordChangeBoundary>
     ),
     children: [
-      // 旧版巨型页已彻底清场，平滑重定向至 Apple Liquid Glass v3 四大核心工作台
-      { path: 'tasks', element: <Navigate to="/v3/version" replace /> },
+      // 旧版巨型页已彻底清场，平滑重定向至极简 Agent 工作台与版本验收工作台
+      { path: 'tasks', element: <Navigate to="/v3/workspace" replace /> },
       { path: 'reports', element: <Navigate to="/v3/releases" replace /> },
       { path: 'assets', element: <Navigate to="/v3/automations" replace /> },
       { path: 'project-setup', element: <Navigate to="/v3/version" replace /> },
-      { path: 'workbench', element: <Navigate to="/v3/version" replace /> },
+      { path: 'workbench', element: <Navigate to="/v3/workspace" replace /> },
       // (A4 彻底清理) 四大传统手工测试页已合并至 /assets 测试资产库，旧书签平滑重定向
       { path: 'requirement', element: <Navigate to="/assets" replace /> },
       { path: 'requirement/:id/review', element: <Navigate to="/assets" replace /> },
@@ -229,13 +231,13 @@ export const router = createBrowserRouter([
       { path: 'environment', element: <Navigate to="/v3/version" replace /> },
       { path: 'knowledge', element: <Navigate to="/v3/knowledge" replace /> },
       { path: 'ai-config', element: <Navigate to="/v3/version" replace /> },
-      { path: 'aiqe/*', element: <Navigate to="/v3/version" replace /> },
-      { path: 'version-tasks', element: <Navigate to="/v3/version" replace /> },
-      { path: 'version-tasks/new', element: <Navigate to="/v3/version" replace /> },
-      { path: 'version-tasks/:taskId', element: <Navigate to="/v3/version" replace /> },
-      { path: 'sports-qa', element: <Navigate to="/v3/version" replace /> },
-      { path: 'runs', element: <Navigate to="/v3/version" replace /> },
-      { path: 'runs/:runId', element: <Navigate to="/v3/version" replace /> },
+      { path: 'aiqe/*', element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'version-tasks', element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'version-tasks/new', element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'version-tasks/:taskId', element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'sports-qa', element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'runs', element: <Navigate to="/v3/workspace" replace /> },
+      { path: 'runs/:runId', element: <Navigate to="/v3/workspace" replace /> },
       { path: 'release-bundles', element: <Navigate to="/v3/releases" replace /> },
       { path: 'release-bundles/*', element: <Navigate to="/v3/releases" replace /> },
       { path: 'lanhu-evidence', element: <Navigate to="/v3/knowledge" replace /> },

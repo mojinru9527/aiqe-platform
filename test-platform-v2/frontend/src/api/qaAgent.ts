@@ -67,7 +67,23 @@ export interface QaPackNotifications {
 }
 
 export interface QaPackDetail extends QaPackSummary {
-  auth_profiles: Array<{ name: string; kind: string; login_url: string; logout_url: string; cleanup_required: boolean; secret_ref: string }>
+  auth_profiles: Array<{
+    name: string
+    kind: string
+    login_url: string
+    logout_url: string
+    verify_url?: string
+    method?: string
+    headers?: Record<string, string>
+    payload_template?: Record<string, unknown>
+    token_path?: string
+    token_header?: string
+    token_prefix?: string
+    cleanup_required: boolean
+    secret_ref: string
+  }>
+  configured_secret_keys?: string[]
+  account_leases?: QaAccountLease[]
   resolvers: Array<{ name: string; kind: string; url: string; bind_fields: Record<string, string> }>
   sources: {
     openapi_files: string[]

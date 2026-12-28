@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Bug, Download, FileSearch, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -19,6 +19,10 @@ interface Props {
 export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDecision, readiness }: Props) {
   const [drilling, setDrilling] = useState(false)
   const [rootCauseCard, setRootCauseCard] = useState<RootCauseCardData | null>(null)
+
+  useEffect(() => {
+    setRootCauseCard(null)
+  }, [selectedStep?.id, selectedStep?.step_id])
 
   const handleDrilldown = async () => {
     const stepId = selectedStep?.step_id || 'STEP-FAIL'
@@ -57,14 +61,16 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
     URL.revokeObjectURL(url)
   }
 
-  const verdict = readiness
-    ? readiness.recommended_verdict
-    : String(releaseDecision?.release_verdict || 'PENDING')
-  const blockingGates = readiness
-    ? readiness.blocking_gates.map((g) => `[${g.code}] ${g.message}`)
-    : Array.isArray(releaseDecision?.blocking_gates)
-      ? (releaseDecision?.blocking_gates as string[])
-      : []
+  const sessionVerdict = String(releaseDecision?.release_verdict || '')
+  const sessionGates = Array.isArray(releaseDecision?.blocking_gates) ? (releaseDecision.blocking_gates as string[]) : []
+  const readinessGates = readiness ? readiness.blocking_gates.map((g) => `[${g.code}] ${g.message}`) : []
+  const blockingGates = Array.from(new Set([...readinessGates, ...sessionGates]))
+  const verdict =
+    sessionVerdict === 'NO_GO' || readiness?.recommended_verdict === 'NO_GO'
+      ? 'NO_GO'
+      : readiness
+        ? readiness.recommended_verdict
+        : sessionVerdict || 'PENDING'
 
   return (
     <aside className="space-y-4 text-xs">
@@ -97,7 +103,7 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
             <FileSearch className="size-4" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
             <span>失败四件套 & 自主根因下钻卡</span>
           </div>
-          <GlassButton size="sm" disabled={drilling} onClick={() => void handleDrilldown()}>
+          <GlassButton size="sm" disabled={drilling || !selectedStep} title={!selectedStep ? '请先在左侧选择一条执行步骤' : '对当前选中步骤执行 3 步根因下钻'} onClick={() => void handleDrilldown()}>
             <Bug className="size-3.5" aria-hidden="true" />
             <span>{drilling ? '下钻中…' : '根因下钻'}</span>
           </GlassButton>
@@ -115,7 +121,17 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
                 截屏证据：{selectedStep.screenshot_path}
               </div>
             )}
-            <div className="rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
+            {(selectedStep.assertions || []).length > 0 && (
+              <div className="space-y-1 rounded-xl px-2.5 py-1.5" style={{ background: 'var(--lg-code-bg)' }}>
+                {(selectedStep.assertions || []).map((a, i) => (
+                  <div key={i} className="flex items-center justify-between gap-2 font-mono">
+                    <span className="truncate">{String(a.expected || `断言 #${i + 1}`)}</span>
+                    <span style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>{a.passed ? 'PASS' : 'FAIL'}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="overflow-x-auto break-all rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
               脱敏观测：{JSON.stringify(selectedStep.observation)}
             </div>
           </div>

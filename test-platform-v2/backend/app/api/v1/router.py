@@ -62,6 +62,7 @@ from app.api.v1 import qa_agent_ai
 from app.api.v1 import qa_agent_devices
 from app.api.v1 import qa_agent_orchestrator
 from app.api.v1 import qa_agent_governance
+from app.api.v1 import qa_agent_runs
 from app.api.v1 import qa_agent_senior
 from app.api.v1 import eval_sets
 from app.modules.campaign_execution import router as campaign_execution_router
@@ -116,20 +117,21 @@ api_router.include_router(qa_agent_ai.router)
 api_router.include_router(qa_agent_devices.router)
 api_router.include_router(qa_agent_orchestrator.router)
 api_router.include_router(qa_agent_governance.router)
+api_router.include_router(qa_agent_runs.router)
 api_router.include_router(qa_agent_senior.router)
 api_router.include_router(eval_sets.router)
 api_router.include_router(campaign_execution_router.router)
-api_router.include_router(aiqe_runs.router)
-api_router.include_router(aiqe_artifacts.router)
-api_router.include_router(aiqe_defects.router)
-api_router.include_router(aiqe_contracts.router)
-api_router.include_router(aiqe_triage.router)
-api_router.include_router(aiqe_insights.router)
-api_router.include_router(aiqe_automation.router)
-api_router.include_router(aiqe_nodes.router)
-api_router.include_router(aiqe_admin.router)
-api_router.include_router(aiqe_metrics.router)
-api_router.include_router(aiqe_workflows.router)
-api_router.include_router(aiqe_platform.router)
-api_router.include_router(aiqe_regressions.router)
-api_router.include_router(aiqe_learning.router)
+api_router.include_router(aiqe_runs.router, deprecated=True)
+api_router.include_router(aiqe_artifacts.router, deprecated=True)
+api_router.include_router(aiqe_defects.router, deprecated=True)
+api_router.include_router(aiqe_contracts.router, deprecated=True)
+api_router.include_router(aiqe_triage.router, deprecated=True)
+api_router.include_router(aiqe_insights.router, deprecated=True)
+api_router.include_router(aiqe_automation.router, deprecated=True)
+api_router.include_router(aiqe_nodes.router, deprecated=True)
+api_router.include_router(aiqe_admin.router, deprecated=True)
+api_router.include_router(aiqe_metrics.router, deprecated=True)
+api_router.include_router(aiqe_workflows.router, deprecated=True)
+api_router.include_router(aiqe_platform.router, deprecated=True)
+api_router.include_router(aiqe_regressions.router, deprecated=True)
+api_router.include_router(aiqe_learning.router, deprecated=True)

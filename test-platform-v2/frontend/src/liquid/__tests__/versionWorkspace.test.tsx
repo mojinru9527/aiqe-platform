@@ -1,4 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import api from '@/api/client'
+import { useAuthStore } from '@/stores/auth'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -137,7 +139,7 @@ vi.mock('../api', () => ({
       { key: 'signoff', label: '门禁签发', status: 'IN_PROGRESS' },
     ],
     blocking_gates: [],
-    can_go: true,
+    can_go: false,
     can_conditional_go: true,
     recommended_verdict: 'GO',
   }),
@@ -179,7 +181,7 @@ vi.mock('../api', () => ({
   signoffReleaseVersion: (...args: unknown[]) => mockSignoff(...args),
   listOrchestrateSessions: vi.fn().mockResolvedValue({
     total: 1,
-    items: [{ session_id: 'orch-persisted-1', state: 'REPORT' }],
+    items: [{ session_id: 'orch-persisted-1', state: 'EXECUTE' }],
   }),
   createOrchestratePlan: vi.fn().mockResolvedValue({
     session_id: 'orch-persisted-1',
@@ -227,7 +229,7 @@ vi.mock('../api', () => ({
         action: { method: 'GET', url: '/api/config' },
         observation: { http_status: 200, reason: 'ETag header missing' },
         assertions: [],
-        screenshot_path: '/artifacts/sg01.png',
+        screenshot_path: 'sg01.png',
         duration_ms: 95,
         created_at: null,
       },
@@ -349,10 +351,18 @@ function renderPage() {
 describe('PR-D FE-2 Version Testing Workspace', () => {
   afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
   })
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.spyOn(api, 'get').mockResolvedValue(new Blob(['png'], { type: 'image/png' }))
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL = () => 'blob:verified-screenshot'
+      static revokeObjectURL = vi.fn()
+    })
+    useAuthStore.setState({ currentProjectId: 1 })
     useLiquidStore.setState({
       theme: 'daylight',
       activePackSlug: 'demo-webapp',
@@ -380,17 +390,18 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
 
     fireEvent.click(screen.getByText('生成结构化评测集'))
     await waitFor(() => expect(screen.getByText('Rev 1')).toBeTruthy())
+    fireEvent.click(screen.getByLabelText('编辑用例-FUNC-REQ-01'))
+    fireEvent.change(screen.getByLabelText('编辑预期-FUNC-REQ-01'), { target: { value: '返回 200 且带 ETag' } })
+    fireEvent.click(screen.getByText('持久化保存'))
+    await waitFor(() => expect(mockUpdateRevision).toHaveBeenCalledTimes(1))
+
     fireEvent.click(screen.getByText('评审通过并冻结基线'))
     await waitFor(() => expect(mockReviewRevision).toHaveBeenCalledTimes(1))
     fireEvent.click(screen.getByText(/增量执行（实跑/))
     await waitFor(() => expect(mockExecuteRevision).toHaveBeenCalledTimes(1))
     expect(screen.getByText('AI 实跑')).toBeTruthy()
 
-    fireEvent.click(screen.getByLabelText('编辑用例-FUNC-REQ-01'))
-    fireEvent.change(screen.getByLabelText('编辑预期-FUNC-REQ-01'), { target: { value: '返回 200 且带 ETag' } })
-    fireEvent.click(screen.getByText('持久化保存'))
-    await waitFor(() => expect(mockUpdateRevision).toHaveBeenCalledTimes(1))
-
+    expect(screen.queryByLabelText('编辑用例-FUNC-REQ-01')).toBeNull()
     fireEvent.click(screen.getByText('生成 Rev 2 增量 Diff'))
     await waitFor(() => expect(screen.getByText('STALE_NEED_RETEST')).toBeTruthy())
   })
@@ -398,7 +409,8 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
   it('drills into root cause, cancels session, submits dynamic flywheel feedback, and signs CONDITIONAL_GO', async () => {
     renderPage()
     await waitFor(() => expect(screen.getByText(/#1 SG-01/)).toBeTruthy())
-    expect(screen.getByAltText('步骤 SG-01 截屏缩略图')).toBeTruthy()
+    expect((await screen.findByAltText('步骤 SG-01 截屏缩略图')).getAttribute('src')).toBe('blob:verified-screenshot')
+    expect(api.get).toHaveBeenCalledWith(expect.stringContaining('/artifacts/sg01.png'), expect.objectContaining({ responseType: 'blob' }))
 
     fireEvent.click(screen.getByText(/#1 SG-01/))
     fireEvent.click(screen.getByText('根因下钻'))

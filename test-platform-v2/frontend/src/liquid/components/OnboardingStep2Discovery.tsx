@@ -102,13 +102,21 @@ export function OnboardingStep2Discovery({
       </div>
 
       {discoverRes && (
-        <div
-          className="glass-sub rounded-2xl p-3 font-medium"
-          style={{ background: 'var(--lg-success-soft)', color: 'var(--lg-success)' }}
-        >
-          勘探完成（{discoverRes.discovery_mode || 'static_html'} · HTTP {discoverRes.http_status} · {discoverRes.latency_ms}ms）：
-          发现 {discoverRes.discovered_routes.length} 个路由、{discoverRes.discovered_controls.length} 个控件、
-          {discoverRes.discovered_xhr_endpoints.length} 个 XHR 接口。
+        <div className="glass-sub space-y-2 rounded-2xl p-3">
+          <div className="font-medium" style={{ color: 'var(--lg-success)' }}>
+            勘探完成（{discoverRes.discovery_mode || 'static_html'} · HTTP {discoverRes.http_status} · {discoverRes.latency_ms}ms）：
+            发现 {discoverRes.discovered_routes.length} 个路由、{discoverRes.discovered_controls.length} 个控件、
+            {discoverRes.discovered_xhr_endpoints.length} 个 XHR 接口。
+          </div>
+          {discoverRes.discovered_routes.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {discoverRes.discovered_routes.slice(0, 8).map((rt, idx) => (
+                <GlassBadge key={idx} tone="neutral" className="max-w-[200px] truncate font-mono">
+                  {String((rt as { path?: string; href?: string }).path || (rt as { href?: string }).href || rt)}
+                </GlassBadge>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -130,7 +138,7 @@ export function OnboardingStep2Discovery({
                 className="hidden"
               />
             </label>
-            <GlassButton size="sm" disabled={parsing} onClick={() => void handleParseInline()}>
+            <GlassButton size="sm" disabled={parsing || (!prdText.trim() && !openApiUrl.trim())} onClick={() => void handleParseInline()}>
               <span>{parsing ? '解析中…' : '解析文档 / OpenAPI'}</span>
             </GlassButton>
           </div>

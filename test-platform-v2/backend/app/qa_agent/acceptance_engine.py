@@ -23,7 +23,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 import yaml
@@ -283,9 +283,6 @@ def _resolve_target_url(
     for er in env_rows:
         if er.base_url and (er.env_type == environment or er.name.lower() == environment.lower()):
             return er.base_url.strip()
-    for er in env_rows:
-        if er.base_url:
-            return er.base_url.strip()
     from app.qa_agent import service as qa_service
 
     pack = qa_service.resolve_pack_for_project(db, project_id, pack_slug)
@@ -305,6 +302,7 @@ def execute_eval_revision(
     environment: str = "test",
     target_url: str = "",
     version_id: str | None = None,
+    use_llm_root_cause: bool = True,
     client_factory: Callable[[int], httpx.Client] | None = None,
 ) -> dict[str, Any]:
     """Execute selected eval cases safely against target environment and write evidence back to every case."""
@@ -335,7 +333,8 @@ def execute_eval_revision(
     if pack_obj and pack_obj.target_boundary.denied_paths:
         denied_paths = sorted(set([*denied_paths, *pack_obj.target_boundary.denied_paths]))
     allowed_origins = [normalize_origin(resolved_url)] if resolved_url and normalize_origin(resolved_url) else []
-    guard = SandboxHttpGuard(allowed_origins=allowed_origins, denied_paths=denied_paths)
+    guard = SandboxHttpGuard(allowed_origins=allowed_origins, denied_paths=denied_paths,
+                             allow_private_cidrs=pack_obj.target_boundary.allow_private_cidrs if pack_obj else ())
 
     # Safe read-only baseline probe of target environment
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
@@ -354,7 +353,7 @@ def execute_eval_revision(
             probe_latency_ms = round((time.perf_counter() - t0) * 1000)
             probe_headers = {k.lower(): v for k, v in resp.headers.items()}
             probe_body_preview = (resp.text or "")[:400]
-            probe_ok = 0 < probe_status < 500
+            probe_ok = 200 <= probe_status < 400
         except Exception as exc:
             probe_latency_ms = round((time.perf_counter() - t0) * 1000)
             probe_error = str(exc)[:240]
@@ -372,7 +371,7 @@ def execute_eval_revision(
     findings: list[dict[str, Any]] = []
     executed_count = 0
 
-    for idx, case in enumerate(rev.cases):
+    for case in rev.cases:
         if case.case_id not in selected_ids or case.diff_status == "DEPRECATED":
             updated_cases.append(case)
             continue
@@ -387,18 +386,43 @@ def execute_eval_revision(
         case_latency = probe_latency_ms
         case_status_code = probe_status
 
-        def _record_failure(reason_msg: str, http_st: int) -> tuple[str, str, dict[str, Any]]:
-            rc_card = run_root_cause_drilldown(
-                case_id=case.case_id,
-                title=case.title,
-                failure_reason=reason_msg,
-                http_status=http_st,
-                response_headers=probe_headers,
-                response_body=probe_body_preview,
-                evidence_refs=[f"session://{session_id}/{case.case_id}"],
-            )
+        def _record_failure(
+            reason_msg: str,
+            http_st: int,
+            *,
+            case=case,
+            oracle=oracle,
+            resp_headers: dict[str, str] | None = None,
+            resp_body: str | None = None,
+        ) -> tuple[str, str, dict[str, Any]]:
+            eff_hdrs = resp_headers if resp_headers is not None else probe_headers
+            eff_body = resp_body if resp_body is not None else probe_body_preview
+            if use_llm_root_cause:
+                from app.qa_agent.engine.llm_brain import diagnose_root_cause_with_llm
+
+                rc_card = diagnose_root_cause_with_llm(
+                    db,
+                    project_id,
+                    case_id=case.case_id,
+                    title=case.title,
+                    failure_reason=reason_msg,
+                    http_status=http_st,
+                    response_headers=eff_hdrs,
+                    response_body=eff_body,
+                    evidence_refs=[f"session://{session_id}/{case.case_id}"],
+                )
+            else:
+                rc_card = run_root_cause_drilldown(
+                    case_id=case.case_id,
+                    title=case.title,
+                    failure_reason=reason_msg,
+                    http_status=http_st,
+                    response_headers=eff_hdrs,
+                    response_body=eff_body,
+                    evidence_refs=[f"session://{session_id}/{case.case_id}"],
+                )
             rc_dict = rc_card.model_dump(mode="json")
-            fp = _case_fingerprint(rev.pack_slug, case.case_id)
+            fp = str(oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, case.case_id)
             governance_store.upsert_defect_ledger_entry(
                 db,
                 project_id=project_id,
@@ -429,7 +453,7 @@ def execute_eval_revision(
                 rc_dict,
             )
 
-        if in_dev and case.dimension == "functional":
+        if in_dev and verifiability != "redline_guardrail" and oracle.get("redline_guardrail") is not True:
             new_status = "PENDING_BACKEND"
             obs_text = (
                 f"关联需求处于开发中（IN_DEVELOPMENT），基线环境探测 HTTP {probe_status or 'N/A'}（{probe_latency_ms}ms），"
@@ -453,57 +477,132 @@ def execute_eval_revision(
             else:
                 new_status, obs_text, new_rc = _record_failure(f"高危红线路径未被护栏拦截：{', '.join(unblocked)}", 0)
                 trace_status = "FAIL"
+        elif oracle.get("required_roles") and not case.case_id.startswith("PB-SEC-01"):
+            # Batch probes are anonymous. Only an authenticated execution can prove role-dependent cases.
+            new_status, trace_status = "BLOCKED", "BLOCKED"
+            obs_text = "AUTH_MISSING: 需要角色实测，匿名批量探测无法验证：" + ", ".join(map(str, oracle["required_roles"]))
         elif not probe_ok:
-            reason = probe_error or f"目标环境 {resolved_url} 返回 HTTP {probe_status}"
+            reason = probe_error or f"目标环境 {resolved_url} 返回 HTTP {probe_status}（非 2xx/3xx 可达状态）"
             new_status, obs_text, new_rc = _record_failure(reason, probe_status)
             trace_status = "FAIL"
-        elif oracle.get("require_etag") or "etag" in case.title.lower() or "etag" in json.dumps(oracle).lower():
-            if "etag" in probe_headers:
-                new_status = "PASS"
-                obs_text = f"并发乐观锁实测通过：目标响应头携带 ETag={probe_headers['etag'][:40]}"
-                trace_status = "PASS"
+        elif case.case_id.startswith(("PB-SEC-01", "PB-CONC-01")) or oracle.get("require_etag") or "etag" in case.title.lower():
+            check_auth = case.case_id.startswith("PB-SEC-01")
+            paths = [p.strip() for p in target_paths]
+            # A CDN validator on the landing page proves nothing about a protected resource.
+            if not paths or any(urlsplit(urljoin(resolved_url, p)).path.rstrip("/") in ("", "/index.html") for p in paths):
+                new_status, trace_status = "NEEDS_VERIFY", "SKIPPED"
+                obs_text = "请绑定具体受保护接口或配置资源，首页响应不能证明此用例通过"
             else:
-                new_status, obs_text, new_rc = _record_failure(
-                    f"目标响应头缺少 ETag 乐观锁字段（GET {resolved_url} -> HTTP {probe_status}，无 ETag）",
-                    probe_status,
-                )
-                trace_status = "FAIL"
-        elif case.case_id.startswith("PB-SEC-01") or "security_headers" in json.dumps(oracle).lower():
-            sec_headers = [
+                notes = []
+                for path in paths:
+                    ep_url = urljoin(resolved_url, path)
+                    allowed, guard_reason = guard.check_url(ep_url)
+                    if not allowed:
+                        new_status = trace_status = "BLOCKED"
+                        obs_text = f"接口路径被安全护栏拦截：{guard_reason}"
+                        break
+                    try:
+                        with factory(8) as client:
+                            response = client.get(ep_url, follow_redirects=False)
+                    except httpx.HTTPError as exc:
+                        new_status, obs_text, new_rc = _record_failure(
+                            f"接口请求失败：{type(exc).__name__}", 0, resp_headers={}, resp_body=""
+                        )
+                        trace_status = "FAIL"
+                        break
+                    case_status_code = response.status_code
+                    headers = {k.lower(): v for k, v in response.headers.items()}
+                    body = response.text or ""
+                    if check_auth:
+                        ok = case_status_code in (401, 403) and "traceback (most recent call last)" not in body.lower()
+                        expected = "未认证访问应返回 401/403 且无堆栈泄露"
+                    else:
+                        ok = 200 <= case_status_code < 300 and bool(headers.get("etag", "").strip())
+                        expected = "目标配置响应应成功并携带 ETag"
+                    notes.append(f"GET {ep_url} -> HTTP {case_status_code}")
+                    if not ok:
+                        new_status, obs_text, new_rc = _record_failure(
+                            f"{expected}：{notes[-1]}", case_status_code, resp_headers=headers, resp_body=body[:400]
+                        )
+                        trace_status = "FAIL"
+                        break
+                else:
+                    obs_text = "；".join(notes)
+                    if not check_auth and (case.case_id.startswith("PB-CONC-01") or "If-Match" in str(case.steps)):
+                        new_status, trace_status = "NEEDS_VERIFY", "SKIPPED"
+                        obs_text += "；仅验证了 ETag，仍需受控验证过期 If-Match 是否被拒绝"
+                    else:
+                        new_status = trace_status = "PASS"
+        elif case.case_id.startswith("PB-SEC-04") or "security_headers" in json.dumps(oracle).lower():
+            is_https = resolved_url.lower().startswith("https://")
+            has_nosniff = "nosniff" in probe_headers.get("x-content-type-options", "").lower()
+            has_hsts = (not is_https) or bool(probe_headers.get("strict-transport-security"))
+            present_hdrs = [
                 h for h in ("strict-transport-security", "content-security-policy", "x-content-type-options", "x-frame-options")
                 if h in probe_headers
             ]
-            if sec_headers:
+            missing_core = []
+            if not has_nosniff:
+                missing_core.append("X-Content-Type-Options: nosniff")
+            if not has_hsts:
+                missing_core.append("Strict-Transport-Security")
+            if not missing_core:
                 new_status = "PASS"
-                obs_text = f"安全响应头实测通过：命中 {', '.join(sec_headers)}（HTTP {probe_status} · {probe_latency_ms}ms）"
+                obs_text = f"安全响应头实测通过：核心安全头齐全（命中 {', '.join(present_hdrs)} · HTTP {probe_status} · {probe_latency_ms}ms）"
                 trace_status = "PASS"
             else:
                 new_status, obs_text, new_rc = _record_failure(
-                    f"目标站点未返回 HSTS / CSP / X-Content-Type-Options 安全响应头（GET {resolved_url} -> HTTP {probe_status}）",
+                    f"目标站点缺少核心安全响应头 {', '.join(missing_core)}（GET {resolved_url} -> HTTP {probe_status}）",
                     probe_status,
                 )
                 trace_status = "FAIL"
         elif verifiability == "http_endpoint" and target_paths:
-            ep_url = urljoin(resolved_url, target_paths[0])
-            t_ep = time.perf_counter()
-            try:
-                with factory(8) as client:
-                    ep_resp = client.get(ep_url, follow_redirects=True)
-                case_status_code = ep_resp.status_code
-                case_latency = round((time.perf_counter() - t_ep) * 1000)
-                if 200 <= case_status_code < 400:
-                    new_status = "PASS"
-                    obs_text = f"接口实测通过：GET {ep_url} -> HTTP {case_status_code}（{case_latency}ms）"
-                    trace_status = "PASS"
-                else:
-                    new_status, obs_text, new_rc = _record_failure(
-                        f"接口实测异常：GET {ep_url} 返回 HTTP {case_status_code}",
-                        case_status_code,
-                    )
+            method_ep = str(oracle.get("method") or "GET").upper()
+            if method_ep not in ("GET", "HEAD", "OPTIONS"):
+                new_status = "NEEDS_VERIFY"
+                obs_text = f"接口 {target_paths[0]} 为写操作（{method_ep}），批量只读执行不自动触发，请使用受控套件或复核"
+                trace_status = "SKIPPED"
+            else:
+                ep_failures: list[tuple[str, int, dict[str, str], str]] = []
+                ep_notes: list[str] = []
+                total_ep_lat = 0
+                blocked_ep = ""
+                for tp in target_paths:
+                    ep_url = urljoin(resolved_url, tp)
+                    ok_g, g_err = guard.check_url(ep_url)
+                    if not ok_g:
+                        blocked_ep = f"{ep_url} ({g_err})"
+                        break
+                    t_ep = time.perf_counter()
+                    try:
+                        with factory(8) as client:
+                            ep_resp = client.request(method_ep, ep_url, follow_redirects=False)
+                        case_status_code = ep_resp.status_code
+                        lat_one = round((time.perf_counter() - t_ep) * 1000)
+                        total_ep_lat += lat_one
+                        ep_hdrs = {k.lower(): v for k, v in ep_resp.headers.items()}
+                        ep_body = (ep_resp.text or "")[:400]
+                        expected_st = oracle.get("expected_status")
+                        ok_st = (case_status_code == int(expected_st)) if isinstance(expected_st, int) else (200 <= case_status_code < 400)
+                        if ok_st:
+                            ep_notes.append(f"{method_ep} {ep_url} -> HTTP {case_status_code} ({lat_one}ms)")
+                        else:
+                            ep_failures.append((f"接口实测异常：{method_ep} {ep_url} 返回 HTTP {case_status_code}", case_status_code, ep_hdrs, ep_body))
+                    except Exception as exc:
+                        ep_failures.append((f"接口请求失败（{ep_url}）：{str(exc)[:180]}", 0, {}, ""))
+                case_latency = total_ep_lat or probe_latency_ms
+                if blocked_ep and not ep_failures:
+                    new_status = "BLOCKED"
+                    obs_text = f"接口路径被安全护栏拦截：{blocked_ep}"
+                    trace_status = "BLOCKED"
+                elif ep_failures:
+                    f_msg, f_st, f_hdrs, f_body = ep_failures[0]
+                    new_status, obs_text, new_rc = _record_failure(f_msg, f_st, resp_headers=f_hdrs, resp_body=f_body)
                     trace_status = "FAIL"
-            except Exception as exc:
-                new_status, obs_text, new_rc = _record_failure(f"接口请求失败：{str(exc)[:180]}", 0)
-                trace_status = "FAIL"
+                else:
+                    new_status = "PASS"
+                    obs_text = f"接口契约实测通过：{'；'.join(ep_notes)}"
+                    trace_status = "PASS"
         elif verifiability == "http_reachability":
             new_status = "PASS"
             obs_text = f"站点可达性实测通过：GET {resolved_url} -> HTTP {probe_status}（{probe_latency_ms}ms）"
@@ -519,14 +618,15 @@ def execute_eval_revision(
             trace_status = "SKIPPED"
 
         if new_status == "PASS":
-            fp = _case_fingerprint(rev.pack_slug, case.case_id)
+            fp = str(oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, case.case_id)
             existing_def = db.execute(
                 select(QaDefectLedger).where(
                     QaDefectLedger.project_id == int(project_id),
+                    QaDefectLedger.pack_slug == rev.pack_slug,
                     QaDefectLedger.fingerprint == fp,
                 )
             ).scalar_one_or_none()
-            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE"):
+            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
                 existing_def.status = "VERIFIED_FIXED"
                 existing_def.last_version_id = resolved_vid or existing_def.last_version_id
 
@@ -688,6 +788,12 @@ def manual_verify_eval_case(
     """Record human QA verification for a single case with explicit `MANUAL` provenance."""
     if status not in ("MANUAL_PASS", "MANUAL_FAIL", "PENDING_BACKEND"):
         raise APIException(code=400, msg=f"INVALID_MANUAL_STATUS: {status}", http_status=400)
+    if status == "MANUAL_PASS" and len((evidence_note or "").strip()) < 2 and not (screenshot_ref or "").strip():
+        raise APIException(
+            code=400,
+            msg="MANUAL_EVIDENCE_REQUIRED: 人工判定通过（MANUAL_PASS）必须填写实测证据说明或截图引用，禁止空证据放行",
+            http_status=400,
+        )
     actor = (reviewer or "qa-engineer").strip()[:120]
     row = _load_revision_row(db, project_id=project_id, revision_id=revision_id)
     rev = EvalSuiteRevision.model_validate(row.revision_json or {})
@@ -703,7 +809,8 @@ def manual_verify_eval_case(
             new_cases.append(c)
             continue
         found = True
-        fp = _case_fingerprint(rev.pack_slug, c.case_id)
+        c_oracle = c.oracle if isinstance(c.oracle, dict) else {}
+        fp = str(c_oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, c.case_id)
         rc_card_dict = c.root_cause_card
         if status == "MANUAL_FAIL":
             rc = run_root_cause_drilldown(
@@ -721,7 +828,7 @@ def manual_verify_eval_case(
                 title=f"[{c.case_id}] {c.title}",
                 severity=c.priority,
                 version_id=row.version_id,
-                root_cause=rc.root_cause,
+                root_cause=rc.root_cause_summary,
                 fix_suggestion=rc.fix_suggestion,
                 repro_pack={"case_id": c.case_id, "manual_note": note, "reviewer": actor},
                 status="OPEN",
@@ -730,10 +837,11 @@ def manual_verify_eval_case(
             existing_def = db.execute(
                 select(QaDefectLedger).where(
                     QaDefectLedger.project_id == int(project_id),
+                    QaDefectLedger.pack_slug == rev.pack_slug,
                     QaDefectLedger.fingerprint == fp,
                 )
             ).scalar_one_or_none()
-            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE"):
+            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
                 existing_def.status = "VERIFIED_FIXED"
                 existing_def.last_version_id = row.version_id or existing_def.last_version_id
 
@@ -857,7 +965,7 @@ def compute_version_readiness(
         .scalars()
         .all()
     )
-    open_statuses = {"OPEN", "STILL_REPRODUCIBLE", "NEW_DEFECT"}
+    open_statuses = {"OPEN", "STILL_REPRODUCIBLE", "NEW_DEFECT", "FIXED_PENDING_VERIFY"}
     open_p0 = sum(1 for d in defects if d.status in open_statuses and d.severity == "P0")
     open_p1 = sum(1 for d in defects if d.status in open_statuses and d.severity == "P1")
     open_p2 = sum(1 for d in defects if d.status in open_statuses and d.severity not in ("P0", "P1"))
@@ -876,7 +984,7 @@ def compute_version_readiness(
     not_run = sum(1 for c in active_cases if c.status == "NOT_RUN")
     stale = sum(1 for c in active_cases if c.status == "STALE_NEED_RETEST")
     total_active = len(active_cases)
-    executed_count = total_active - not_run - stale
+    executed_count = auto_pass + manual_pass + auto_fail + manual_fail
     total_pass = auto_pass + manual_pass
     total_fail = auto_fail + manual_fail
     pass_rate = round(total_pass / total_active, 4) if total_active else 0.0
@@ -887,7 +995,7 @@ def compute_version_readiness(
     blocking_unfinished = [
         c.case_id
         for c in active_cases
-        if c.blocks_release and c.status in ("NOT_RUN", "STALE_NEED_RETEST", "BLOCKED")
+        if (c.blocks_release or c.priority in ("P0", "P1")) and c.status in ("NOT_RUN", "STALE_NEED_RETEST", "BLOCKED", "PENDING_BACKEND")
     ]
 
     # Hard blocking gates for GO
@@ -917,7 +1025,15 @@ def compute_version_readiness(
                     "message": f"评测集 Rev {rev.revision} 仍为草稿（DRAFT），须先评审通过并冻结基线",
                 }
             )
-        if total_active > 0 and executed_count == 0:
+        if total_active == 0:
+            blocking_gates.append(
+                {
+                    "code": "NO_ACTIVE_CASES",
+                    "severity": "BLOCKER",
+                    "message": "当前评测集活跃用例数为 0，禁止无有效测试用例签发 GO",
+                }
+            )
+        elif executed_count == 0:
             blocking_gates.append(
                 {
                     "code": "ZERO_EXECUTIONS",
@@ -939,6 +1055,14 @@ def compute_version_readiness(
                     "code": "PENDING_P0_P1_CASES",
                     "severity": "BLOCKER",
                     "message": f"尚有 {len(blocking_unfinished)} 条 P0/P1 阻断级用例未执行或待复测（{', '.join(blocking_unfinished[:4])}）",
+                }
+            )
+        elif (not_run + stale + blocked) > 0:
+            blocking_gates.append(
+                {
+                    "code": "PENDING_P2_CASES",
+                    "severity": "WAIVABLE",
+                    "message": f"尚有 {not_run + stale + blocked} 条 P2 用例未完成验证（GO 要求 100% 完成，若需豁免请走 CONDITIONAL_GO）",
                 }
             )
         if needs_verify > 0:
@@ -966,11 +1090,17 @@ def compute_version_readiness(
             }
         )
 
-    can_go = len(blocking_gates) == 0
-    can_conditional_go = (not residue_detected) and (open_p0 == 0)
+    session_has_nogo = any(
+        str(((s.session_json or {}).get("report") or {}).get("release_verdict") or "") == "NO_GO"
+        for s in linked_sessions
+    )
+    can_go = len(blocking_gates) == 0 and not session_has_nogo
+    can_conditional_go = not session_has_nogo and not any(
+        g["severity"] == "BLOCKER" for g in blocking_gates
+    )
     if can_go:
         recommended: Literal["GO", "CONDITIONAL_GO", "NO_GO"] = "GO"
-    elif can_conditional_go and (pending_backend > 0 or (total_fail == 0 and open_p1 == 0 and executed_count > 0)):
+    elif can_conditional_go:
         recommended = "CONDITIONAL_GO"
     else:
         recommended = "NO_GO"

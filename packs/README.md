@@ -21,8 +21,47 @@ packs/
         ├── resolvers.yaml# 可选：动态取数器
         ├── sources.yaml  # OpenAPI / 需求源 / 业务规则 Oracle
         ├── knowledge/    # 私有业务知识文档（MD）
+        ├── probes/*.py   # 可选（v2.1）：自定义只读 Python 探针（加载时强制 AST 安全审计）
+        ├── cross_checks.yaml # 可选（v2.1）：多角色跨系统一致性对账模板（配合 extra_urls）
         └── suites/*.yaml # 声明式可执行评测套件
 ```
+
+### Private Pack v2.1 深度扩展说明
+
+在不改动平台内核源码的前提下，可通过私有 Pack 深度覆盖复杂多系统业务：
+
+1. **多系统端点（`environments.<env>.extra_urls`）**：
+   ```yaml
+   environments:
+     test:
+       web_url: https://web.example.test
+       api_url: https://api.example.test
+       admin_url: https://admin.example.test
+       extra_urls:
+         config_center: https://config.example.test
+   ```
+2. **自定义安全探针（`probes/*.py`）**：
+   加载时自动执行 AST 白名单审计（禁止 `os` / `subprocess` / 写盘），仅允许在 `allowed_origins` 域名内执行并通过 `AgentRuntime` 流式输出。
+3. **跨系统一致性对账（`cross_checks.yaml`）**：
+   ```yaml
+   checks:
+     entitlement_sync:
+       title: 后台配置 × 配置中心 × 用户端下发对账
+       compare_mode: match_expected
+       sources:
+         - system_key: admin
+           label: 管理后台
+           role: admin_ro
+           path: /api/entitlement/status
+           extract_path: data.enabled
+           expected_value: false
+         - system_key: config_center
+           label: 配置中心
+           role: config_ro
+           path: /api/rules/active
+           extract_path: data.enabled
+           expected_value: false
+   ```
 
 ## 5 步新业务零代码接入
 
