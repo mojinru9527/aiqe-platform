@@ -14,6 +14,7 @@ from app.core.exceptions import APIException
 from app.models.environment import Environment
 from app.models.qa_governance import QaReleaseVersion
 from app.qa_agent import governance_store, service
+from app.qa_agent.business.transactions import write_savepoint
 from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS
 from app.qa_agent.intake import MAX_ITEMS, stable_id
 from app.qa_agent.risk_policy import normalize_origin
@@ -200,7 +201,7 @@ def complete(db: Session, project_id: int, user_id: int, data: IntakeRequest) ->
         _reject("当前项目下未找到待补充的配置包", 404)
     try:
         params = _params(data, old)
-        with db.begin_nested():
+        with write_savepoint(db):
             version = _version(db, project_id, data)
             pack = service.upsert_pack(db, project_id, user_id, **params)
             test_url = next(data.urls[k] for k in ("web_url", "api_url", "h5_url", "admin_url") if data.urls.get(k))

@@ -523,3 +523,234 @@ def test_draft_maps_only_known_measures_despite_other_numbers_and_duplicate_desc
     assert len(draft["checks"]) == 1 and draft["checks"][0]["field"] == "accepted"
     assert draft["checks"][0]["reference"] == "main.declared"
     assert any("latency" in note for note in notes)
+
+
+def test_failed_report_commit_never_publishes_go_or_keeps_orphan_signals(workspace, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import sessionmaker
+
+    from app.core import db as database
+
+    db, scope, _, _, _, runtime, factory = workspace
+    baseline(db, scope)
+    original = runtime._persist_session
+
+    def fail_commit(*args, **kwargs):
+        original(*args, **kwargs)
+        if kwargs["status"] == "COMPLETED":
+            raise OperationalError("UPDATE private_table SET body=?", ("private-bound-value",), RuntimeError())
+
+    # Drive the same background failure handler, synchronously on the fixture connection.
+    monkeypatch.setattr(database, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    monkeypatch.setattr(runtime._executor, "submit", lambda fn: fn())
+    monkeypatch.setattr(runtime, "_persist_session", fail_commit)
+    queued = runtime.start_run(
+        db, project_id=1, pack_slug=scope.pack_slug, instruction="核对退回 QY-731",
+        user_id=3, version_id=scope.version_id, sync_mode=False, http_client_factory=factory,
+    )
+    snap = runtime.get_run_snapshot(db, project_id=1, run_id=queued["run_id"])
+    assert snap["status"] == "FAILED" and not snap["report"]
+    assert snap["steps"][0]["status"] == "PASS"
+    assert snap["events"][-1]["event_type"] == "run_failed"
+    assert not any(e["event_type"] == "run_completed" for e in snap["events"])
+    assert "private-bound-value" not in str(snap) and "private_table" not in str(snap)
+    assert not db.scalars(signals(scope)).all()
+    runtime.broker.clear_run(queued["run_id"])
+    archived = runtime.get_run_snapshot(db, project_id=1, run_id=queued["run_id"])
+    assert archived["events"] == snap["events"] and not archived["report"]
+
+
+def test_sqlite_wal_report_serializes_competitor_before_learning(workspace, monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.qa_agent.business import learning
+
+    db, scope, _, _, _, runtime, factory = workspace
+    baseline(db, scope)
+    db.commit()
+    path = tmp_path / "competing.db"
+    with closing(sqlite3.connect(path)) as dest:
+        db.connection().connection.driver_connection.backup(dest)
+        dest.execute("PRAGMA journal_mode=WAL")
+        dest.execute("CREATE TABLE competing(id INTEGER PRIMARY KEY)")
+    engine = create_engine("sqlite:///" + path.as_posix())
+    record = learning._record
+    attempts = []
+
+    def compete(*args, **kwargs):
+        # A second commit between current() and INSERT used to invalidate the
+        # SQLite read snapshot and fail both the savepoint and terminal UPDATE.
+        with closing(sqlite3.connect(path, timeout=0)) as other:
+            try:
+                other.execute("INSERT INTO competing DEFAULT VALUES")
+                other.commit()
+                attempts.append("wrote")
+            except sqlite3.OperationalError as exc:
+                attempts.append(exc.sqlite_errorcode)
+        return record(*args, **kwargs)
+
+    monkeypatch.setattr(learning, "_record", compete)
+    try:
+        with Session(engine) as worker:
+            response = runtime.start_run(
+                worker, project_id=1, pack_slug=scope.pack_slug, instruction="核对退回 QY-731",
+                user_id=3, version_id=scope.version_id, sync_mode=True, http_client_factory=factory,
+            )
+            assert attempts == [sqlite3.SQLITE_BUSY]
+            assert response["status"] == "COMPLETED"
+            assert response["report"]["learning"][0]["kind"] == "verified"
+            trace = runtime.broker.list_events(response["run_id"])
+            assert trace[-1]["event_type"] == "run_completed"
+            runtime.broker.clear_run(response["run_id"])
+            snap = runtime.get_run_snapshot(worker, project_id=1, run_id=response["run_id"])
+            assert snap["events"] == trace and snap["report"]["release_verdict"] == "GO"
+            assert len(worker.scalars(signals(scope)).all()) == 1
+        with closing(sqlite3.connect(path, timeout=0)) as other:
+            other.execute("INSERT INTO competing DEFAULT VALUES")
+            other.commit()
+    finally:
+        engine.dispose()
+
+
+def test_pending_proposal_and_review_follow_caller_rollback(workspace):
+    db, scope, *_ = workspace
+    db.commit()
+    proposed = propose(db, scope, Definition.model_validate(definition()), actor="author")
+    first_id = proposed.id
+    db.rollback()
+    assert not db.scalar(scoped(scope).filter_by(id=first_id))
+    next_row = propose(db, scope, Definition.model_validate(definition()), actor="author")
+    next_id = next_row.id
+    db.commit()
+    review(db, scope, next_id, action="approve", actor="reviewer")
+    assert current(db, scope, "cancel")
+    db.rollback()
+    assert current(db, scope, "cancel") is None
+    assert db.scalars(scoped(scope).filter_by(status="pending")).one().id == next_id
+
+
+
+def _movement_catalog(*, change: bool, variant: str = "") -> list[dict]:
+    def fields(names, prefix=""):
+        return [{"path": prefix + n, "type": "integer" if n == "points" else "string"} for n in names]
+
+    def path(key):
+        return [{"name": key, "in": "path", "required": True, "type": "string"}]
+
+    current = "debit_id" if change else "order_no"
+    result = [{
+        "method": "GET", "path": "/api/ledger/{member}", "summary": "积分冲正记录",
+        "params": path("member"), "fields": fields([current, "account_id", "event", "points", "at", "id"], "entries[]."),
+    }]
+    if change:
+        names = ["order_no", "debit_id"] + ([] if variant == "single" else ["account_id"])
+        if variant == "missing_identity":
+            names.remove("order_no")
+        debit = {
+            "method": "GET", "path": "/api/debits/{order_no}", "summary": "按原单查扣减单",
+            "params": path("order_no"), "fields": fields(names),
+        }
+        if variant == "amount":
+            debit["fields"] = fields(["order_no", "account_id", "points"])
+        if variant == "wrong_type":
+            debit["fields"][1]["type"] = "integer"
+        if variant == "account_only":
+            debit.update(path="/api/debits/{account_id}", params=path("account_id"))
+        if variant == "collection":
+            debit["fields"] = fields(names, "items[].")
+        result.append(debit)
+        if variant == "ambiguous":
+            result.append({**debit, "path": "/api/alternate/{order_no}"})
+    return result
+
+
+def _import_movement(db, scope, endpoints):
+    return complete(db, 1, 1, IntakeRequest(
+        slug="shop", mode="supplement", display_name="关联改版", version_id=scope.version_id,
+        urls={"api_url": "https://shop.example.test/api"}, endpoints=endpoints,
+    ))
+
+
+def _movement_rule():
+    original = definition()
+    joins = original["sources"][-1]["joins"]
+    joins["order_no"] = joins.pop("source_order")
+    return original
+
+
+@pytest.mark.parametrize("variant", ["single", "missing_identity", "amount", "wrong_type", "account_only", "collection", "ambiguous"])
+def test_relation_change_does_not_guess_an_intermediate_record(variant):
+    from app.qa_agent.business.drift import _adapt
+
+    before = {v["path"]: v for v in _movement_catalog(change=False)}
+    after = {v["path"]: v for v in _movement_catalog(change=True, variant=variant)}
+    raw = Definition.model_validate(_movement_rule()).model_dump(mode="json")
+    with pytest.raises(ValueError, match="no unique replacement"):
+        _adapt(raw, before, after)
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_missing_order_id_learns_a_reviewed_two_hop_relationship(workspace, ambiguous):
+    db, scope, run, payload, traffic, *_ = workspace
+    _import_movement(db, scope, _movement_catalog(change=False))
+    original = _movement_rule()
+    proposal = propose(db, scope, Definition.model_validate(original), actor="author")
+    first = review(db, scope, proposal.id, action="approve", actor="reviewer")
+    for event in payload["/api/ledger/M-52"]["entries"]:
+        event["order_no"] = event.pop("source_order")
+    prompt = "请核对退回 QY-731"
+    old = run(prompt)
+    assert old["report"]["release_verdict"] == "GO"
+    observed = payload["/api/ledger/M-52"]["entries"]
+    for event in observed:
+        event["debit_id"] = "D-731" if event.pop("order_no") == "QY-731" else "D-713"
+    debit = {"order_no": "QY-731", "account_id": "M-52", "debit_id": "D-731"}
+    payload["/api/debits/QY-731"] = debit
+    traffic.clear()
+    change = _import_movement(db, scope, _movement_catalog(change=True, variant="ambiguous" if ambiguous else ""))
+    assert len(change["learning"]) == 1
+    assert run(prompt)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not traffic
+    if ambiguous:
+        assert change["learning"][0]["kind"] == "contract"
+        assert not db.scalars(scoped(scope).filter_by(status="pending")).all()
+        return
+    pending = db.scalars(scoped(scope).filter_by(status="pending")).one()
+    assert pending.parent_id == first.id and pending.definition["checks"] == first.definition["checks"]
+    assert pending.provenance["bridges"][0]["key"] == "debit_id"
+    assert pending.definition["sources"][-2]["joins"] == {"order_no": "order.order_no", "account_id": "order.account_id"}
+    approved = review(db, scope, pending.id, action="approve", actor="lead")
+    assert len(approved.graph["edge_ids"]) == 5
+    actual = run(prompt)
+    assert actual["report"]["release_verdict"] == "GO"
+    assert len(traffic) == 4 and "/api/debits/QY-731" in traffic[2]
+    assert len(actual["session"]["planning_provenance"]["business_binding"]["edge_ids"]) == 5
+    assert recompute(db, 1, old["run_id"], use_current=False)["result"]["outcome"] == "PASS"
+    with pytest.raises(APIException):
+        recompute(db, 1, old["run_id"], use_current=True)
+    debit["account_id"] = "other"
+    assert run(prompt)["report"]["release_verdict"] == "NEEDS_INFO"
+    debit["account_id"] = "M-52"
+    observed.append({**observed[-1], "id": "e2"})
+    assert run(prompt)["report"]["release_verdict"] == "NO_GO"
+    review(db, scope, approved.id, action="revoke", actor="lead")
+    assert run(prompt)["report"]["release_verdict"] != "GO"
+
+
+
+def test_only_changed_operations_appear_in_review_without_document_digest_noise():
+    from app.qa_agent.business.drift import _adapt
+
+    raw = Definition.model_validate(_movement_rule()).model_dump(mode="json")
+    before = {v["path"]: v for v in _movement_catalog(change=False)}
+    after = {v["path"]: v for v in _movement_catalog(change=True)}
+    fields = [{"path": "order_no", "type": "string"}, {"path": "quantity", "type": "integer"}]
+    before["/api/orders/{number}"] = {"source_digest": "v1", "fields": fields}
+    after["/api/orders/{number}"] = {"source_digest": "v2", "fields": list(reversed(fields))}
+    delta = _adapt(raw, before, after)
+    assert delta["paths"] == ["/api/ledger/{member}"]
+    assert delta["bridges"][0]["path"] == "/api/debits/{order_no}"

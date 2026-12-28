@@ -155,12 +155,20 @@ def _predicates(text: str, fields: dict, *, context: str) -> tuple[dict, dict]:
     return conditions, equalities
 
 
-def _add_equalities(checks: list, source: str, expected: dict, many: bool) -> None:
+def check_label(key: str, fields: dict) -> str:
+    """Prefer a short, unambiguous caption. The actual path remains in the assertion."""
+    desc = str((fields.get(key) or {}).get("description") or "").strip()
+    if re.fullmatch(r"[\u4e00-\u9fff]{2,20}", desc) and sum(f.get("description") == desc for f in fields.values()) == 1:
+        return f"核对{desc}"
+    return f"核对 {key}"[:160]
+
+
+def _add_equalities(checks: list, source: str, expected: dict, many: bool, fields: dict) -> None:
     for key, val in expected.items():
         checks.append(
             {
                 "id": f"value_{len(checks)}",
-                "label": f"核对 {key}",
+                "label": check_label(key, fields),
                 "kind": "all_eq" if many else "eq",
                 "source": source,
                 "field": key,
@@ -200,7 +208,7 @@ def _build(
     checks: list[dict] = []
     notes = []
     applies, expected = _predicates(text, subject_fields, context="main")
-    _add_equalities(checks, "main", expected, many)
+    _add_equalities(checks, "main", expected, many, subject_fields)
     if not identity:
         notes.append("请确认详情响应中的对象编号字段")
     threshold = _single(sorted(seconds_in(text)))
@@ -234,7 +242,7 @@ def _build(
             src["auth_profile"] = "readonly_api"
         filters, expected = _predicates(text, fields, context="collection" if many else "related")
         src["filters"] = filters
-        _add_equalities(checks, alias, expected, many)
+        _add_equalities(checks, alias, expected, many, fields)
         if many:
             outer = [f["path"] for f in ep.get("fields", []) if "[]" not in f["path"]]
             next_key = _single([k for k in outer if _key(k) in ("nextcursor", "nextpagetoken")])
@@ -272,7 +280,7 @@ def _build(
                 checks.append(
                     {
                         "id": f"comparison_{len(checks)}",
-                        "label": f"核对 {key}",
+                        "label": check_label(key, fields),
                         "source": alias,
                         "field": key,
                         "kind": "sum" if many else "eq",

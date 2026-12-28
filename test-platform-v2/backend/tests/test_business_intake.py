@@ -229,3 +229,15 @@ def test_imported_field_meaning_survives_generated_titles_through_drafting():
     assert draft["applies"] == {"state": "READY"}
     assert [(c["kind"], c["field"], c["reference"]) for c in draft["checks"]] == [("sum", "accepted", "main.declared")]
     assert any("duration" in note for note in notes)
+
+
+def test_outer_rollback_removes_completed_intake(db_session):
+    db_session.commit()
+    cmd = onboarding.IntakeRequest(
+        slug="rollback", display_name="外部事务", urls={"api_url": "https://api.example.test/api"}
+    )
+    created = onboarding.complete(db_session, 1, 1, cmd)
+    assert created["version"]["id"]
+    db_session.rollback()
+    assert service.resolve_pack_for_project(db_session, 1, cmd.slug) is None
+    assert not db_session.query(QaReleaseVersion).filter_by(pack_slug=cmd.slug).count()

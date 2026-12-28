@@ -24,7 +24,7 @@ from threading import Event, Lock
 from typing import Any, Literal
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
@@ -291,6 +291,52 @@ class AgentRuntime:
             row.state = status
         db.flush()
 
+    @staticmethod
+    def _claim_active(db: Session, project_id: int, run_id: str, expected: str | None = None) -> bool:
+        """Serialize short writes for this run, including cancellation across workers.
+
+        The first write opens the outer transaction even on SQLite's legacy driver.
+        A read inside an outermost SAVEPOINT could otherwise fail to upgrade its
+        WAL snapshot, or commit a learning signal independently of the report.
+        """
+        record = QaOrchestrationSessionRecord
+        stmt = update(record).where(
+            record.project_id == project_id,
+            record.session_id == run_id,
+            record.state.not_in(_TERMINAL_STATUSES),
+        )
+        if expected is not None:
+            stmt = stmt.where(record.state == expected)
+        result = db.execute(stmt.values(state=record.state).execution_options(synchronize_session=False))
+        return getattr(result, "rowcount", 0) == 1
+
+    def _commit_terminal(
+        self,
+        db: Session,
+        project_id: int,
+        version_id: str | None,
+        session: OrchestrationSession,
+        ctrl: _RunControl,
+        status: Literal["COMPLETED", "FAILED"],
+        payload: dict[str, Any],
+        extra: dict[str, Any] | None = None,
+    ) -> None:
+        run_id = session.session_id
+
+        def persist(event: dict[str, Any]) -> None:
+            events = [*self._broker.list_events(run_id)[-119:], event]
+            self._persist_session(
+                db, project_id=project_id, session=session, status=status, version_id=version_id,
+                extra={**(extra or {}), "events": events},
+            )
+            db.commit()
+
+        self._broker.publish(
+            run_id, "run_completed" if status == "COMPLETED" else "run_failed",
+            _public_evidence(payload), persist=persist,
+        )
+        ctrl.status = status
+
     def _write_back_case_result(
         self,
         db: Session,
@@ -408,24 +454,21 @@ class AgentRuntime:
         artifacts: list[dict[str, Any]] = []
         trace_steps: list[RunTraceStep] = []
 
+        def cancelled() -> dict[str, Any]:
+            # The intervening request owns the durable cancellation and its
+            # event. Do not overwrite that history with the worker's stale copy.
+            db.rollback()
+            ctrl.status = "CANCELLED"
+            session.state = "CANCELLED"
+            return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
+
         for idx, goal in enumerate(session.sub_goals):
             active_step_idx[0] = idx
-            # Cooperative cancel check
             if ctrl.cancel_event.is_set():
-                ctrl.status = "CANCELLED"
-                session.state = "CANCELLED"
-                self._emit_and_buffer(run_id, "run_cancelled", {"reason": "用户手动终止执行", "completed_steps": len(sub_results)})
-                self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
-                return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
-
-            # Cooperative pause wait
+                return cancelled()
             while not ctrl.pause_event.is_set():
                 if ctrl.cancel_event.is_set():
-                    ctrl.status = "CANCELLED"
-                    session.state = "CANCELLED"
-                    self._emit_and_buffer(run_id, "run_cancelled", {"reason": "暂停期间被用户终止"})
-                    self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
-                    return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
+                    return cancelled()
                 time.sleep(0.05)
 
             # Drain mid-run steering instructions
@@ -529,18 +572,18 @@ class AgentRuntime:
             except Exception as exc:
                 res = {"outcome": "BLOCKED", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}", "teardown_verified": False}
 
-            # Re-check cooperative cancellation right after a long-running sub-goal finishes
-            # so a user cancel mid-step is NEVER overwritten with case write-back or COMPLETED.
-            if ctrl.cancel_event.is_set() or db.scalar(select(QaOrchestrationSessionRecord.state).where(
+            # An API request may cancel during remote IO. Serialize business
+            # findings and trace writes only after the collector has returned.
+            if ctrl.cancel_event.is_set():
+                return cancelled()
+            if goal.mode == "business_check":
+                if not self._claim_active(db, project_id, run_id):
+                    return cancelled()
+            elif db.scalar(select(QaOrchestrationSessionRecord.state).where(
                 QaOrchestrationSessionRecord.session_id == run_id,
                 QaOrchestrationSessionRecord.project_id == project_id,
             )) == "CANCELLED":
-                ctrl.status = "CANCELLED"
-                session.state = "CANCELLED"
-                self._emit_and_buffer(run_id, "run_cancelled", {"reason": "任务在步骤执行期间被用户终止", "completed_steps": len(sub_results)})
-                self._persist_session(db, project_id=project_id, session=session, status="CANCELLED", version_id=version_id)
-                db.commit()
-                return self._build_run_response(session, "CANCELLED", artifacts, sub_results, findings)
+                return cancelled()
 
             duration_ms = int(res.get("duration_ms") or (time.perf_counter() - t0) * 1000)
             outcome = str(res.get("outcome") or "BLOCKED")
@@ -741,31 +784,24 @@ class AgentRuntime:
         }
         from app.qa_agent.business.learning import observe
 
+        if not self._claim_active(db, project_id, run_id):
+            db.rollback()
+            row = self._load_session_row(db, project_id, run_id)
+            ctrl.status = row.state
+            if row.state == "CANCELLED":
+                session.state = "CANCELLED"
+            return self._build_run_response(session, row.state, artifacts, sub_results, findings)
         report["learning"] = observe(db, project_id, version_id, session, report)
         report["report_proof"] = stable_digest(report)
         session.report = report
         session.state = "REPORT"
         final_status = "COMPLETED"
-        ctrl.status = final_status
-        self._emit_and_buffer(
-            run_id,
-            "run_completed",
-            {
-                "status": final_status,
-                "release_verdict": verdict,
-                "summary": report["summary"],
-                "findings_count": len(findings),
-            },
+        self._commit_terminal(
+            db, project_id, version_id, session, ctrl, "COMPLETED",
+            {"status": final_status, "release_verdict": verdict,
+             "summary": report["summary"], "findings_count": len(findings)},
+            {"revision_id": revision_id, "artifacts": artifacts},
         )
-        self._persist_session(
-            db,
-            project_id=project_id,
-            session=session,
-            status=final_status,
-            version_id=version_id,
-            extra={"revision_id": revision_id, "artifacts": artifacts},
-        )
-        db.commit()
         return self._build_run_response(session, final_status, artifacts, sub_results, findings)
 
     @staticmethod
@@ -1022,6 +1058,9 @@ class AgentRuntime:
 
             wdb = SessionLocal()
             try:
+                if not self._claim_active(wdb, project_id, run_id):
+                    wdb.rollback()
+                    return
                 self._run_sub_goals_and_finalize(
                     wdb,
                     project_id=project_id,
@@ -1037,19 +1076,22 @@ class AgentRuntime:
                     browser_visitor=browser_visitor,
                 )
             except Exception as exc:
-                ctrl.status = "FAILED"
-                self._emit_and_buffer(
-                    run_id,
-                    "run_failed",
-                    {"error": f"{type(exc).__name__}: {str(exc)[:240]}"},
-                )
+                wdb.rollback()
+                # A failed transaction may contain SQL and bound values. Never
+                # expose it or the uncommitted verdict in events or history.
+                failure = {"error": f"任务未能正常结束，请复核步骤并重试（{type(exc).__name__}）"}
+                session.report = None
+                session.state = "TRIAGE"
                 try:
+                    if self._claim_active(wdb, project_id, run_id):
+                        self._commit_terminal(wdb, project_id, version_id, session, ctrl, "FAILED", failure)
+                except Exception as terminal_error:
                     wdb.rollback()
-                    self._persist_session(wdb, project_id=project_id, session=session, status="FAILED", version_id=version_id)
-                    wdb.commit()
-                except Exception as exc:
-                    wdb.rollback()
-                    logging.getLogger(__name__).warning("Failed to persist terminal run state: %s", type(exc).__name__)
+                    ctrl.status = "FAILED"
+                    self._emit_and_buffer(run_id, "run_failed", failure)
+                    logging.getLogger(__name__).warning(
+                        "Failed to persist terminal run state: %s", type(terminal_error).__name__
+                    )
             finally:
                 wdb.close()
 
@@ -1087,6 +1129,12 @@ class AgentRuntime:
         if row.state in _TERMINAL_STATUSES:
             raise APIException(code=409, msg="RUN_TERMINAL: 任务已结束", http_status=409)
 
+        if action in ("confirm", "clarify") and row.state not in ("AWAITING_CLARIFICATION", "AWAITING_CONFIRM"):
+            raise APIException(code=409, msg="任务当前不需要补充或确认", http_status=409)
+        if not self._claim_active(db, project_id, run_id, row.state):
+            db.rollback()
+            raise APIException(code=409, msg="RUN_CHANGED: 任务状态已变化，请刷新后重试", http_status=409)
+
         if action == "pause":
             ctrl.pause_event.clear()
             ctrl.status = "PAUSED"
@@ -1108,15 +1156,19 @@ class AgentRuntime:
             return {"run_id": run_id, "status": "RUNNING", "action": action}
 
         if action == "cancel":
+            def persist_cancel(event: dict[str, Any]) -> None:
+                row.state = "CANCELLED"
+                data.update(state="CANCELLED", runtime_status="CANCELLED",
+                            events=[*self._broker.list_events(run_id)[-119:], event])
+                row.session_json = data
+                db.commit()
+
+            self._broker.publish(
+                run_id, "run_cancelled", {"reason": str(body.get("reason") or "用户手动终止")}, persist=persist_cancel,
+            )
             ctrl.cancel_event.set()
             ctrl.pause_event.set()
             ctrl.status = "CANCELLED"
-            row.state = "CANCELLED"
-            data["runtime_status"] = "CANCELLED"
-            data["state"] = "CANCELLED"
-            row.session_json = data
-            self._emit_and_buffer(run_id, "run_cancelled", {"reason": str(body.get("reason") or "用户手动终止")})
-            db.commit()
             return {"run_id": run_id, "status": "CANCELLED", "action": action}
 
         if action == "steer":
@@ -1722,10 +1774,10 @@ class AgentRuntime:
         report["report_proof"] = stable_digest(report)
         session.report = report
         session.state = "REPORT"
-        ctrl.status = "COMPLETED"
-        self._emit_and_buffer(run_id, "run_completed", {"status": "COMPLETED", "release_verdict": verdict, "summary": report["summary"]})
-        self._persist_session(db, project_id=project_id, session=session, status="COMPLETED", version_id=version_id)
-        db.commit()
+        self._commit_terminal(
+            db, project_id, version_id, session, ctrl, "COMPLETED",
+            {"status": "COMPLETED", "release_verdict": verdict, "summary": report["summary"]},
+        )
         return self._build_run_response(session, "COMPLETED", [], report["sub_goal_results"], findings)
 
     def search_knowledge(

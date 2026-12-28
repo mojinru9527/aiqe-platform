@@ -16,6 +16,7 @@ from app.models.knowledge import KnowledgeChunk, KnowledgeEntity, KnowledgeRelat
 from app.models.qa_governance import QaOrchestrationSessionRecord, QaReleaseVersion
 from app.qa_agent.business.contracts import Definition, FrozenPlan
 from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+from app.qa_agent.business.transactions import write_savepoint
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope, assert_version
 from app.qa_agent.pack_loader import stable_digest
 from app.qa_agent.schema import ProjectPackConfig
@@ -67,6 +68,18 @@ def catalog(pack: ProjectPackConfig) -> dict[str, dict]:
     return result
 
 
+def operation_binding(endpoint: dict | None) -> dict:
+    """Fields used to validate and compare this operation, independent of its document hash."""
+    if not endpoint:
+        return {}
+    return {
+        "operation": endpoint.get("operation_id"),
+        "auth": endpoint.get("auth_required"),
+        "params": {p["name"]: p for p in endpoint.get("params", ()) if isinstance(p, dict) and p.get("name")},
+        "fields": sorted(endpoint.get("fields") or [], key=lambda f: f["path"]),
+    }
+
+
 def dependency_digest(
     db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, rule: Definition, *, pinned: bool = False
 ) -> str:
@@ -96,21 +109,13 @@ def dependency_digest(
             profile = pack.auth_profiles.get(src.auth_profile)
             if not profile or profile.kind != "bearer" or scope.environment not in profile.environments:
                 invalid(f"只读角色 {src.auth_profile} 未配置", 422)
-        params = {p["name"]: p for p in ep.get("params", ()) if isinstance(p, dict) and p.get("name")}
+        binding = operation_binding(ep)
+        params = binding["params"]
         supplied = set(src.bindings) | ({src.cursor_param} if src.cursor_param else set())
         if not supplied <= params.keys() or any(p.get("required") and k not in supplied for k, p in params.items()):
             invalid(f"{src.name} 的参数与契约不符", 422)
         # A document reorder or a change to an unrelated operation must not retire this rule.
-        contracted.append(
-            {
-                "base": base,
-                "path": src.path,
-                "operation": ep.get("operation_id"),
-                "auth": ep.get("auth_required"),
-                "params": params,
-                "fields": sorted(ep.get("fields") or [], key=lambda f: f["path"]),
-            }
-        )
+        contracted.append({"base": base, "path": src.path, **binding})
     documents = {}
     if rule.document_ids:
         live = load_effective_knowledge_rules(
@@ -376,7 +381,7 @@ def propose(
         provenance={**(context or {}), "origin": origin, "binding_digest": digest},
     )
     try:
-        with db.begin_nested():
+        with write_savepoint(db):
             db.add(row)
             db.flush()
             write_audit(
@@ -539,7 +544,7 @@ def review(
     if row.status != required:
         invalid("审批状态已变化")
     try:
-        with db.begin_nested():
+        with write_savepoint(db):
             claimed = db.execute(
                 update(Revision)
                 .where(Revision.id == row.id, Revision.status == required)

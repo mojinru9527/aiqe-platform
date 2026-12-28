@@ -18,6 +18,7 @@ from app.qa_agent.business.contracts import Definition, PRIVATE
 from app.qa_agent.business.drafting import seconds_in
 from app.qa_agent.business.planning import _CHANNELS, _ids, _matches, _NEGATION, _SPECIAL
 from app.qa_agent.business.registry import current, invalid, propose, revision, scoped
+from app.qa_agent.business.transactions import write_savepoint
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 from app.qa_agent.pack_loader import stable_digest
 
@@ -360,7 +361,7 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
 def observe(db: Session, project_id: int, version_id: str | None, session: Any, report: dict) -> list[dict]:
     """Isolate optional learning from the test verdict, including DB failures."""
     try:
-        with db.begin_nested():
+        with write_savepoint(db):
             return _observe(
                 db, KnowledgeScope(project_id, report["pack_slug"], version_id, session.environment), session, report
             )
