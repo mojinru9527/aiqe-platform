@@ -299,7 +299,7 @@ def _capture_alias(db: Session, scope: KnowledgeScope, run_id: str, query: str) 
         r"^(?:[\s，,：:]+|请问|帮我|请|只读|测试|核验|查看|验证|检查|核对|查一下|查|看看|看|一下|这单|的)+", "", term
     )
     term = re.sub(r"(?:[\s，,?。？!！]+|了吗|吗|呢|是否正常|是否正确|是否符合规则)+$", "", term)
-    if not _safe_term(term) or term in rule.aliases or term == row.title or term == row.rule_key:
+    if not _safe_term(term) or _matches(row, query) or re.search("同时|另外|顺便|附带|还要|以及|并且|额外", term):
         return None
     if not re.search(r"[\u4e00-\u9fff]", term):
         return None
@@ -348,9 +348,9 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
         for text in (evidence.get("summary") or {}).get("learning_suggestions") or []:
             if isinstance(text, str) and not PRIVATE.search(text):
                 events.append(_record(db, scope, run_id, "model", text, row=row))
-    if report["release_verdict"] == "NEEDS_INFO" and (
-        not binding or any("尚未绑定" in reason for reason in binding.get("missing", []))
-    ):
+    # A bound rule with an unmapped clause has an additional obligation. Treat
+    # that gap as evidence for review, never as a synonym for the existing rule.
+    if report["release_verdict"] == "NEEDS_INFO" and not binding:
         cand = _capture_alias(db, scope, run_id, session.instruction)
         if cand:
             events.append(cand)

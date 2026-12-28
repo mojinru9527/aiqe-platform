@@ -40,6 +40,17 @@ def test_repeated_phrases_are_reviewable_and_do_not_activate_automatically(works
     assert len(db.scalars(signals(scope)).all()) == 2
 
 
+def test_unknown_obligation_is_not_learned_as_a_synonym(workspace):
+    db, scope, run, _, _, *_ = workspace
+    row = baseline(db, scope)
+    for query in ("请检查 QY-731 取消订单并核对运费", "请检查 QY-731 回补同时核验物流"):
+        snap = run(query)
+        assert snap["report"]["release_verdict"] == "NEEDS_INFO"
+        assert not any(event["kind"] == "expression" for event in snap["report"]["learning"])
+    assert current(db, scope, "cancel").id == row.id
+    assert not db.scalars(scoped(scope).filter_by(status="pending")).first()
+
+
 def test_import_diff_impact_rollback_lineage(workspace):
     db, scope, run, payload, _, *_ = workspace
     payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(59)

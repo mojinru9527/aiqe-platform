@@ -88,7 +88,7 @@ def _fields(doc: dict, schema: Any, prefix: str = "", seen: tuple[int, ...] = ()
         yield {
             "path": path,
             "type": str(field.get("type") or "unknown"),
-            "description": str(field.get("title") or field.get("description") or "")[:240],
+            "description": (str(field.get("description") or "").strip() or str(field.get("title") or ""))[:240],
             "format": str(field.get("format") or "")[:64],
         }
         yield from _fields(doc, field, path, trace)

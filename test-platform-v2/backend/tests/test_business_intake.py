@@ -154,7 +154,8 @@ def test_observed_requests_are_template_only_scoped_hints_not_approved_rules(db_
 
     raw = parse_onboarding_document(content=json.dumps(spec([8])))
     cmd = onboarding.IntakeRequest(
-        slug="hints", display_name="发现接口",
+        slug="hints",
+        display_name="发现接口",
         urls={"web_url": "https://example.test/web", "api_url": "https://api.example.test/api"},
         endpoints=raw["endpoints"],
         xhr_hints=[
@@ -174,3 +175,57 @@ def test_observed_requests_are_template_only_scoped_hints_not_approved_rules(db_
     assert only["endpoint"] == "/api/8/{key}" and only["review_status"] == "pending" and only["count"] == 1
     assert all(term not in str(only) for term in ("actual-id", "private", "profile", "another"))
     assert not workspace(db_session, KnowledgeScope(1, "hints"))["signals"]
+
+
+def test_imported_field_meaning_survives_generated_titles_through_drafting():
+    """FastAPI generates a title even when a PRD uses the field's Chinese description."""
+    from app.qa_agent.business.drafting import _build
+
+    def operation(props):
+        schema = {"type": "object", "properties": props}
+        return {"get": {"responses": {"200": {"content": {"application/json": {"schema": schema}}}}}}
+
+    identifier = {"type": "string", "title": "业务号", "description": "   "}
+    doc = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/note/{noteId}": operation(
+                {
+                    "noteId": identifier,
+                    "state": {"type": "string", "title": "State", "description": "单据状态"},
+                    "declared": {"type": "integer", "title": "Declared", "description": "计划数量"},
+                }
+            ),
+            "/scan/{noteId}": operation(
+                {
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "noteId": identifier,
+                                "accepted": {"type": "integer", "title": "Accepted", "description": "扫码数量"},
+                                "duration": {"type": "integer", "title": "Duration", "description": "接口耗时"},
+                            },
+                        },
+                    },
+                }
+            ),
+        },
+    }
+    parsed = parse_onboarding_document(content=json.dumps(doc))
+    apis = {ep["path"]: ep for ep in parsed["endpoints"]}
+    assert apis["/note/{noteId}"]["fields"][0]["description"] == "业务号"
+    draft, notes = _build(
+        apis,
+        "/note/{noteId}",
+        "只对单据状态为 READY 的单据，扫码数量合计要等于计划数量",
+        "签收",
+        ["扫码收货"],
+        "单据",
+        "",
+        [],
+    )
+    assert draft["applies"] == {"state": "READY"}
+    assert [(c["kind"], c["field"], c["reference"]) for c in draft["checks"]] == [("sum", "accepted", "main.declared")]
+    assert any("duration" in note for note in notes)
