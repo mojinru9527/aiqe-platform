@@ -98,3 +98,39 @@ def test_corrupted_or_ambiguous_artifacts_are_not_served(tmp_path, db_session, m
     db_session.commit()
     with pytest.raises(APIException, match="ARTIFACT_INTEGRITY"):
         rt.get_run_artifact_file(db_session, project_id=1, run_id="run", artifact_id=b["id"])
+
+
+@pytest.mark.parametrize(("question", "expected", "hosts"), [
+    ("检查首页连通性", "PASS", ["app.example.test"]),
+    ("检查首页安全头", "FAIL", ["app.example.test"]),
+    ("检查API连通性", "FAIL", ["api.example.test"]),
+    ("检查首页和接口连通性", "FAIL", ["api.example.test", "app.example.test"]),
+    ("检查首页是否泄露敏感信息", "BLOCKED", []),
+    ("检查首页连通性并核验退款", "BLOCKED", []),
+])
+def test_entrance_and_requested_obligations_are_explicit(question, expected, hosts, pack, db_session, monkeypatch):
+    calls = []
+
+    def fetch(req):
+        calls.append(req.url.host)
+        return httpx.Response(200 if req.url.host == "app.example.test" else 503, text="OK")
+
+    monkeypatch.setattr(ai_client, "resolve_config", lambda *_a, **_kw: None)
+    run = build_react_runner(db_session, 1, run_id="scope",
+                             http_client_factory=lambda _: httpx.Client(transport=httpx.MockTransport(fetch)))
+    goal = SubGoalSpec(sub_goal_id="a", title=question, mode="react_subgoal", target_ref="react:bounded_readonly")
+    out = asyncio.run(run(pack, goal))
+    assert calls == hosts, out
+    assert out["outcome"] == expected, out
+    if expected == "PASS":
+        assert len(out["assertions"]) == 1
+
+
+def test_missing_requested_site_cannot_fall_back_to_the_api(pack):
+    from app.qa_agent.engine.probes import probe
+
+    pack = pack.model_copy(deep=True)
+    pack.environments["test"].web_url = ""
+    result = probe(pack, "test", "首页连通性", lambda _: pytest.fail("must not probe API"), lambda *_a: None, False)
+    assert result["outcome"] == "BLOCKED"
+    assert "web_url" in result["reason"]

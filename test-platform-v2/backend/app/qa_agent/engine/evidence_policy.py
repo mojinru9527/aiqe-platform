@@ -12,14 +12,14 @@ _PROBE_WORDS = re.compile(
     r"当前|目标|项目|网站|站点|服务|网页|页面|首页|主页|入口|根地址|接口|环境|地址|响应|健康|"
     r"可用性?|连通性?|可达性?|通不通|能否打开|能打开|是否|正常|成功|状态码|状态|安全头|响应头|"
     r"冒烟|基线|巡检|探活|排查|安全|有无|缺失|耗时|泄露|信息|敏感|及|和|并|与|的|"
-    r"\b(?:https?|web|api|pc|check|test|health|healthcheck|smoke|probe|ping|homepage|home|page|"
-    r"reachability|connectivity|headers?|status|security|and|root|nosniff|hsts|x-content-type-options)\b|"
+    r"(?<![a-z])(?:https?|web|api|pc|check|test|health|healthcheck|smoke|probe|ping|homepage|home|page|"
+    r"reachability|connectivity|headers?|status|security|and|root|nosniff|hsts|x-content-type-options)(?![a-z])|"
     r"[\s。，、！？,.?!/，+·：:()（）-]+",
     re.IGNORECASE,
 )
 _PROBE_TARGET = re.compile(
-    r"首页|主页|入口|根地址|连通|可达|探活|健康|冒烟|可用性|响应头|安全头|"
-    r"\b(?:health(?:check)?|smoke|ping|home(?:page)?|reachability|connectivity|headers?|nosniff|hsts)\b",
+    r"首页|主页|入口|根地址|连通|可达|探活|健康|冒烟|通不通|可用性?|响应头|安全头|"
+    r"(?<![a-z])(?:health(?:check)?|smoke|ping|home(?:page)?|reachability|connectivity|headers?|nosniff|hsts)(?![a-z])",
     re.IGNORECASE,
 )
 

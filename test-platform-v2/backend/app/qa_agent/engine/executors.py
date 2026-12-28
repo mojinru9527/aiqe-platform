@@ -120,6 +120,16 @@ def build_react_runner(
         )
         instruction = str(getattr(goal, "instruction_excerpt", "") or getattr(goal, "title", ""))
         original = str(getattr(goal, "original_instruction", "") or instruction)
+        from app.qa_agent.engine.llm_brain import _safe_resolve_ai_config
+        from app.qa_agent.engine.probes import probe
+
+        target = str(getattr(goal, "target_ref", "") or "")
+        if (not target.startswith("case:") and not required and is_probe(original)
+                and (getattr(goal, "client_targets", None) or ["desktop_chromium"]) == ["desktop_chromium"]):
+            return await asyncio.to_thread(
+                probe, pack, environment, original, http_client_factory,
+                lambda name, payload: _emit(on_event, name, payload), _safe_resolve_ai_config(db, project_id) is None,
+            )
         if required:
             instruction += "。必须分别使用已授权角色执行并验证：" + ", ".join(required)
         sub_run_id = f"{run_id}-{getattr(goal, 'sub_goal_id', 'sg')}"[:64]
@@ -174,105 +184,20 @@ def build_react_runner(
         duration_ms = int((time.perf_counter() - t0) * 1000)
         outcome = res.outcome if res.outcome in ("PASS", "FAIL", "BLOCKED") else "BLOCKED"
         summary = res.summary if isinstance(res.summary, dict) else {}
-        target_ref = str(getattr(goal, "target_ref", "") or "")
-
-        # Day-0 deterministic baseline fallback ONLY for general smoke goals when no LLM is configured.
-        # NEVER impersonate a targeted business eval case (`case:*`) with a homepage ping!
-        if outcome == "BLOCKED" and db is not None:
-            from app.qa_agent.engine.llm_brain import _safe_resolve_ai_config
-
-            if _safe_resolve_ai_config(db, project_id) is None:
-                if target_ref.startswith("case:") or required or not is_probe(original):
-                    return {
-                        "outcome": "BLOCKED",
-                        "reason": "未找到可执行的项目规则，且当前项目尚未配置可用 AI 模型。请在项目知识库确认业务关联、取数来源和预期。首页探测不能证明业务通过。",
-                        "assertions": [],
-                        "teardown_verified": True,
-                        "duration_ms": duration_ms,
-                        "summary": {"mode": "blocked_no_llm_for_business_case"},
-                        "cases": res.cases,
-                        "artifacts": res.artifacts,
-                        "react_trace": [],
-                        "screenshot_path": "",
-                        "evidence_refs": [],
-                    }
-                env_cfg = pack.environments.get(environment) or next(iter(pack.environments.values()), None)
-                probe_urls = [
-                    (label, url)
-                    for label, url in (
-                        ("web_url", getattr(env_cfg, "web_url", "") if env_cfg else ""),
-                        ("api_url", getattr(env_cfg, "api_url", "") if env_cfg else ""),
-                    )
-                    if url
-                ]
-                if probe_urls:
-                    guard = build_guard_from_pack(pack, environment)
-                    client_factory = http_client_factory or (
-                        lambda t: httpx.Client(timeout=t, trust_env=False, verify=True)
-                    )
-                    assertions: list[dict[str, Any]] = []
-                    any_ok = False
-                    any_fail = False
-                    any_blocked = False
-                    last_http_status = 0
-                    notes: list[str] = []
-                    p0 = time.perf_counter()
-                    for label, target in probe_urls:
-                        if guard.allowed_origins:
-                            ok_guard, guard_err = guard.check_url(target)
-                            if not ok_guard:
-                                assertions.append({"label": f"[{label}] 边界校验 {target}", "expected": "允许白名单内", "actual": guard_err, "passed": False})
-                                any_blocked = True
-                                notes.append(f"{label}: 边界拦截 ({guard_err})")
-                                continue
-                        t_req = time.perf_counter()
-                        try:
-                            with client_factory(8) as client:
-                                resp = client.get(target, follow_redirects=False)
-                            lat_ms = int((time.perf_counter() - t_req) * 1000)
-                            last_http_status = resp.status_code
-                            ok_status = 200 <= resp.status_code < 400
-                            hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                            has_nosniff = "nosniff" in hdrs.get("x-content-type-options", "").lower()
-                            is_https = target.lower().startswith("https://")
-                            has_hsts = (not is_https) or bool(hdrs.get("strict-transport-security"))
-                            leak_hit = any(tok in (resp.text or "")[:8000] for tok in ("Traceback (most recent call last)", "SQLAlchemyError"))
-                            _emit(
-                                on_event,
-                                "network_captured",
-                                {"method": "GET", "status": resp.status_code, "url": target, "duration_ms": lat_ms},
-                            )
-                            assertions.append({"label": f"[{label}] 可达性 {target}", "expected": "HTTP 200-399", "actual": f"HTTP {resp.status_code} ({lat_ms}ms)", "passed": ok_status})
-                            assertions.append({"label": f"[{label}] 安全头 X-Content-Type-Options", "expected": "nosniff", "actual": hdrs.get("x-content-type-options", "缺失"), "passed": has_nosniff})
-                            assertions.append({"label": f"[{label}] 安全头 Strict-Transport-Security", "expected": "已配置" if is_https else "HTTP豁免", "actual": "已配置" if bool(hdrs.get("strict-transport-security")) else ("HTTP豁免" if not is_https else "缺失"), "passed": has_hsts})
-                            assertions.append({"label": f"[{label}] 无敏感堆栈泄露", "expected": "无", "actual": "检测到堆栈" if leak_hit else "未发现", "passed": not leak_hit})
-                            if ok_status and has_nosniff and has_hsts and not leak_hit:
-                                any_ok = True
-                            else:
-                                any_fail = True
-                            notes.append(f"{label}: HTTP {resp.status_code} ({lat_ms}ms)")
-                        except Exception as exc:
-                            lat_ms = int((time.perf_counter() - t_req) * 1000)
-                            any_blocked = True
-                            assertions.append({"label": f"[{label}] 可达性 {target}", "expected": "HTTP 200-399", "actual": f"{type(exc).__name__}: {str(exc)[:100]}", "passed": False})
-                            notes.append(f"{label}: 连接失败 ({type(exc).__name__})")
-                    failed_asserts = [a["label"] for a in assertions if not a["passed"]]
-                    fail_note = f"（未通过断言 {len(failed_asserts)} 项：{', '.join(failed_asserts[:3])}）" if failed_asserts else ""
-                    guidance = "当前项目尚未配置 AI 模型，已执行确定性基线与安全响应头巡检；前往「项目设置 → AI 模型」配置或沿用模型后可启用深度 ReAct 探索。"
-                    return {
-                        "outcome": "FAIL" if any_fail else ("PASS" if any_ok and not any_blocked else "BLOCKED"),
-                        "reason": f"{'；'.join(notes)}{fail_note}。{guidance}",
-                        "http_status": last_http_status,
-                        "assertions": assertions,
-                        "teardown_verified": True,
-                        "duration_ms": int((time.perf_counter() - p0) * 1000),
-                        "summary": {"mode": "deterministic_baseline", "notes": notes, "failed_assertions": len(failed_asserts)},
-                        "cases": res.cases,
-                        "artifacts": res.artifacts,
-                        "react_trace": [],
-                        "screenshot_path": "",
-                        "evidence_refs": [],
-                    }
+        if outcome == "BLOCKED" and _safe_resolve_ai_config(db, project_id) is None:
+            return {
+                "outcome": "BLOCKED",
+                "reason": "未找到可执行的项目规则，且当前项目尚未配置可用 AI 模型。请在项目知识库确认业务关联、取数来源和预期。首页探测不能证明业务通过。",
+                "assertions": [],
+                "teardown_verified": True,
+                "duration_ms": duration_ms,
+                "summary": {"mode": "blocked_no_llm_for_business_case"},
+                "cases": res.cases,
+                "artifacts": res.artifacts,
+                "react_trace": [],
+                "screenshot_path": "",
+                "evidence_refs": [],
+            }
 
         first_art_png = next(
             (a for a in res.artifacts if str(a.get("mime_type") or "").startswith("image/")),

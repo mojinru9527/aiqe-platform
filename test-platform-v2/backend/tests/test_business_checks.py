@@ -548,3 +548,24 @@ def test_replaced_program_blocks_stale_suite_and_classifies_dependencies(workspa
     assert rerun()["outcome"] == "BLOCKED"
     assert len(traffic) == before
     assert not rt.get_run_snapshot(db, project_id=1, run_id=snap["run_id"])["can_crystallize"]
+
+
+def test_requested_surfaces_do_not_split_a_specific_page_into_two_channels():
+    from app.qa_agent.business.planning import _channels, _unmapped
+    from app.qa_agent.business.contracts import Source
+
+    config = Definition.model_validate(definition())
+    api = config.sources[0]
+    h5 = Source(name="mobile", path="/view", channel="h5", selectors={"sku": "#code"})
+    admin = Source(name="backoffice", path="/view", channel="admin", selectors={"sku": "#code"})
+    mobile = config.model_copy(update={"sources": [api, h5]})
+    both = config.model_copy(update={"sources": [api, h5, admin]})
+    for term in ("移动网页", "H5 页面", "手机端页面"):
+        assert not _channels("核对" + term, mobile, [])
+    assert _channels("跨端检查", mobile, [])
+    assert _channels("检查移动网页和PC页面", both, [])
+    assert _channels("全端检查", both, [])
+    for query in ("跨端核对移动网页和管理后台页面", "核验H5与管理端全端一致"):
+        assert not _channels(query, both, [])
+        assert not _unmapped(query, both, "QY-731", [], False)
+    assert _unmapped("核对移动网页和管理端以及积分", both, "QY-731", [], False)

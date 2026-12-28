@@ -1222,6 +1222,24 @@ def run_react_qa_session(
         observation = detail.get("observation") or {}
         return _requests_suite(original, str(observation.get("suite_id") or ""))
 
+    def page_incident(case):
+        # A failed page assertion can refute a request to check the page for faults.
+        # It cannot establish that an unrelated account, inventory or order check failed.
+        detail = case["detail"]
+        if detail["action"] not in ("inspect_live_page", "browser_execute_flow"):
+            return False
+        if not re.search(r"(?:首页|主页|页面)[^，。；,;]{0,18}(?:异常|报错|故障|白屏|加载失败)", original):
+            return False
+        observation = detail.get("observation") or {}
+        url = str(observation.get("url") or "")
+        if not url or not web_base or normalize_origin(url) != normalize_origin(web_base):
+            return False
+        if re.search(r"首页|主页", original) and urlsplit(url).path.rstrip("/") != urlsplit(web_base).path.rstrip("/"):
+            return False
+        return bool(
+            observation.get("screenshot_artifact_id") or observation.get("text_excerpt")
+        ) and not ({"PC", "Android", "iOS", "H5"} & set(missing))
+
     transport = transport_question(original)
     verified_scope = transport or legacy_membership or any(
         c["outcome"] == "PASS" and requested_suite(c) for c in cases
@@ -1229,7 +1247,7 @@ def run_react_qa_session(
     proven_failure = any(
         c["outcome"] == "FAIL" and (
             requested_suite(c) or (
-                (transport or legacy_membership) and any(a.get("passed") is False for a in c["assertions"])
+                (transport or legacy_membership or page_incident(c)) and any(a.get("passed") is False for a in c["assertions"])
             )
         )
         for c in cases

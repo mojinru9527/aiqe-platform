@@ -22,8 +22,8 @@ _IDENTIFIER = re.compile(
 )
 _CHANNELS = {
     "web": r"(?i)网页|页面|桌面端|电脑端|(?<![a-z])(?:pc|web)(?![a-z])",
-    "h5": r"(?i)h5|移动网页|移动端|手机端",
-    "admin": r"(?i)管理后台|运营后台|后台|管理端|admin",
+    "h5": r"(?i)(?:h5|移动端|手机端|移动网页)(?:\s*(?:页面|网页))?",
+    "admin": r"(?i)(?:管理后台|运营后台|后台|管理端|admin)(?:\s*(?:页面|网页))?",
     "api": r"(?i)接口|(?<![a-z])api(?![a-z])",
     "android": r"(?i)安卓|android|真机",
     "ios": r"(?i)iphone|ios\b",
@@ -51,9 +51,13 @@ def _ids(rule: Definition, query: str) -> list[str]:
 
 def _channels(query: str, rule: Definition, targets: list[str]) -> list[str]:
     bound = {s.channel for s in rule.sources}
-    needs = {channel for channel, pattern in _CHANNELS.items() if re.search(pattern, query)}
-    if re.search("跨端|多端|全端", query) and not needs.intersection({"web", "h5", "admin", "ios", "android"}):
-        needs.update(("web", "h5"))
+    # "移动网页" and "后台页面" describe one specific surface, not an additional desktop check.
+    needs = set()
+    rest = query
+    for channel in ("h5", "admin", "web", "api", "android", "ios"):
+        rest, count = re.subn(_CHANNELS[channel], "", rest)
+        if count:
+            needs.add(channel)
     for device in targets:
         if device == "desktop_chromium" and len(targets) == 1:
             continue
@@ -63,7 +67,12 @@ def _channels(query: str, rule: Definition, targets: list[str]) -> list[str]:
             needs.add("h5")
         else:
             needs.add(device.lower())
-    return [f"缺少 {channel} 实测来源" for channel in sorted(needs - bound)]
+    missing = [f"缺少 {channel} 实测来源" for channel in sorted(needs - bound)]
+    if re.search("跨端|多端|全端", query) and len(bound - {"api"}) < 2:
+        missing.append("跨端核验至少需要两个不同页面端的实测来源")
+    if "全端" in query and not bound - {"api"} <= needs:
+        missing.append("请明确全端检查所需的页面端")
+    return missing
 
 
 def _literal_fields(ep: dict, text: str) -> tuple[str, str] | None:
@@ -184,8 +193,9 @@ def _unmapped(query: str, rule: Definition, subject: str, aliases: list[str], li
     ):
         if word:
             text = re.sub(re.escape(word), "", text, flags=re.I)
-    for pattern in _CHANNELS.values():
-        text = re.sub(pattern, "", text)
+    for channel in ("h5", "admin", "web", "api", "android", "ios"):
+        text = re.sub(_CHANNELS[channel], "", text)
+    text = re.sub("跨端|多端|全端", "", text)
     if literal:
         text = _NUMBER.sub("", text)
         text = _QTY.sub("", text)
