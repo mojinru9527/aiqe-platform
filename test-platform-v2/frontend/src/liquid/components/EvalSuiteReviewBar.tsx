@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { CheckCircle2, Play } from 'lucide-react'
 import type { EvalSuiteRevisionData } from '../api'
 import { GlassBadge, GlassButton } from '../primitives'
@@ -46,6 +47,7 @@ export function EvalSuiteReviewBar({
   onFreezeReview,
   onExecuteSuite,
 }: Props) {
+  const { execute } = useProjectActions()
   const rounds = revision.rounds_summary || []
   const activeCases = revision.cases.filter((c) => c.diff_status !== 'DEPRECATED')
   const reusableCount = activeCases.filter((c) => c.status === 'PASS' || c.status === 'MANUAL_PASS').length
@@ -66,16 +68,16 @@ export function EvalSuiteReviewBar({
     <div className="space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--lg-border-outer)' }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {revision.review_status !== 'REVIEWED_FROZEN' && (
+          {execute && revision.review_status !== 'REVIEWED_FROZEN' && (
             <GlassButton variant="success" size="sm" disabled={loading} onClick={onFreezeReview}>
               <CheckCircle2 className="size-3.5" aria-hidden="true" />
               <span>评审通过并冻结基线</span>
             </GlassButton>
           )}
-          <GlassButton variant="primary" size="sm" disabled={executing || willRunCount === 0} onClick={onExecuteSuite}>
+          {execute && <GlassButton variant="primary" size="sm" disabled={executing || willRunCount === 0} onClick={onExecuteSuite}>
             <Play className="size-3.5" aria-hidden="true" />
             <span>{execLabel}</span>
-          </GlassButton>
+          </GlassButton>}
           {rounds.map((r) => (
             <GlassBadge key={r.round_no} tone={r.failed > 0 ? 'danger' : (r.needs_verify ?? 0) > 0 ? 'warning' : 'success'}>
               R{r.round_no}: 实跑 {r.executed_count}

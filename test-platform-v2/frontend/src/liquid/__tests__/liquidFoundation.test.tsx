@@ -1,3 +1,4 @@
+import { ProjectAccess } from '../projectAccess'
 import fs from 'node:fs'
 import path from 'node:path'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -93,7 +94,11 @@ function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={['/v3/version']}>{ui}</MemoryRouter>
+      <MemoryRouter initialEntries={['/v3/version']}>
+        <ProjectAccess.Provider value={{ execute: true, review: true, onboard: true, private_targets: true }}>
+          {ui}
+        </ProjectAccess.Provider>
+      </MemoryRouter>
     </QueryClientProvider>
   )
 }

@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Plus, Sparkles } from 'lucide-react'
@@ -21,6 +22,7 @@ interface CandidateItem {
 }
 
 export function KnowledgeFlywheelCard({ sessionId, versionId, onApplied }: Props) {
+  const { execute } = useProjectActions()
   const [items, setItems] = useState<CandidateItem[]>([])
   const [customTitle, setCustomTitle] = useState('')
   const [customType, setCustomType] = useState<'rule' | 'automation' | 'element'>('rule')
@@ -105,7 +107,7 @@ export function KnowledgeFlywheelCard({ sessionId, versionId, onApplied }: Props
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-sm font-bold">
           <Sparkles className="size-4" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
-          <span>评测成果一键反哺知识库（越测越懂你的项目）</span>
+          <span>评测成果一键反哺知识库</span>
         </div>
         {doneCount !== null && <GlassBadge tone="success">已入库 {doneCount} 条</GlassBadge>}
       </div>
@@ -114,14 +116,14 @@ export function KnowledgeFlywheelCard({ sessionId, versionId, onApplied }: Props
         <div className="glass-sub rounded-2xl p-3 text-center lg-muted">正在从当前评测会话提取真实反哺候选项…</div>
       ) : items.length === 0 ? (
         <div className="glass-sub rounded-2xl p-3 text-center lg-muted">
-          当前会话暂无自动提取条目，可运行评测后自动生成，或在下方手动添加一条项目规则。
+          当前会话暂无自动提取条目。
         </div>
       ) : (
         <div className="space-y-2">
           {items.map((item) => (
             <label key={item.id} className="glass-sub flex cursor-pointer items-center justify-between gap-2 rounded-2xl px-3 py-2">
               <div className="flex items-center gap-2">
-                <input type="checkbox" checked={item.checked} onChange={() => toggle(item.id)} />
+                <input type="checkbox" disabled={!execute} checked={item.checked} onChange={() => toggle(item.id)} />
                 <div>
                   <div className="font-medium">{item.title}</div>
                   {item.detail && <div className="lg-muted">{item.detail}</div>}
@@ -133,7 +135,7 @@ export function KnowledgeFlywheelCard({ sessionId, versionId, onApplied }: Props
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2">
+      {execute && <><div className="flex flex-wrap gap-2">
         <select
           aria-label="自定义反哺类型"
           value={customType}
@@ -145,25 +147,25 @@ export function KnowledgeFlywheelCard({ sessionId, versionId, onApplied }: Props
           <option value="element">element</option>
         </select>
         <input
-          aria-label="补充反哺规则"
-          placeholder="手动补充一条经验规则或回归断言…"
+          aria-label="补充反哺规则" disabled={!sessionId}
+          placeholder={sessionId ? "手动补充一条经验规则或回归断言…" : "请先选择一个测试会话"}
           value={customTitle}
           onChange={(e) => setCustomTitle(e.target.value)}
           className="glass-sub min-w-[200px] flex-1 rounded-full px-3 py-1.5 text-xs focus:outline-none"
         />
-        <GlassButton size="sm" onClick={handleAddCustom}>
+        <GlassButton size="sm" disabled={!sessionId || !customTitle.trim()} onClick={handleAddCustom}>
           <Plus className="size-3.5" aria-hidden="true" />
           <span>添加</span>
         </GlassButton>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5" style={{ borderColor: 'var(--lg-border-outer)' }}>
-        <span className="lg-muted">安全承诺：元素自愈仅更新知识库与审批队列，绝不自动改磁盘代码。</span>
-        <GlassButton variant="primary" size="sm" disabled={submitting || items.length === 0} onClick={() => void handleCommit()}>
+        <span className="lg-muted">这些条目作为项目经验保存。要改变业务判定，请在项目知识库中提交规则并评审。</span>
+        <GlassButton variant="primary" size="sm" disabled={!sessionId || submitting || !items.some(item => item.checked)} onClick={() => void handleCommit()}>
           <Sparkles className="size-3.5" aria-hidden="true" />
           <span>{submitting ? '入库中…' : '一键反哺入库'}</span>
         </GlassButton>
-      </div>
+      </div></>}
     </GlassPanel>
   )
 }

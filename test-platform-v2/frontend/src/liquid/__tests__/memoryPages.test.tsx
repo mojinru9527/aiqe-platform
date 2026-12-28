@@ -1,3 +1,4 @@
+import { ProjectAccess } from '../projectAccess'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
@@ -157,7 +158,11 @@ function wrap(ui: React.ReactElement) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return (
     <QueryClientProvider client={qc}>
-      <MemoryRouter>{ui}</MemoryRouter>
+      <MemoryRouter>
+        <ProjectAccess.Provider value={{ execute: true, review: true, onboard: true, private_targets: true }}>
+          {ui}
+        </ProjectAccess.Provider>
+      </MemoryRouter>
     </QueryClientProvider>
   )
 }

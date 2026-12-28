@@ -1,3 +1,4 @@
+import { ProjectAccess } from '../projectAccess'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
@@ -48,10 +49,14 @@ const data: BusinessData = {
   ...scope, revisions: [live], documents: [], signals: [], impacts: {}, roles: [],
   endpoints: [{ path: '/receipt/{ref}', params: [{ name: 'ref', in: 'path', required: true }] }],
 }
-function setup() {
+function setup(overrides = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return function Wrapper({ children }: { children: React.ReactNode }) {
-    return <QueryClientProvider client={client}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider>
+    return <QueryClientProvider client={client}><MemoryRouter>
+      <ProjectAccess.Provider value={{ execute: true, review: true, onboard: true, private_targets: true, ...overrides }}>
+        {children}
+      </ProjectAccess.Provider>
+    </MemoryRouter></QueryClientProvider>
   }
 }
 
@@ -240,5 +245,41 @@ describe('业务知识在测试中的使用边界', () => {
     expect(screen.getByAltText('H5 页面证据').getAttribute('src')).toContain('run-22/artifacts/m')
     expect(screen.getByAltText('管理后台 页面证据').getAttribute('src')).toContain('run-22/artifacts/a')
     expect(screen.getAllByText(/SHA-256/)).toHaveLength(2)
+  })
+})
+
+describe('当前项目中的学习权限', () => {
+  it('只读成员仍能查看关系和证据，不出现修改或审批按钮', async () => {
+    vi.mocked(businessWorkspace).mockResolvedValue(data)
+    render(<BusinessKnowledge scope={scope} />, { wrapper: setup({ execute: false, review: false, onboard: false }) })
+    expect(await screen.findByText(live.title)).toBeTruthy()
+    expect(screen.getByText(/只读成员/)).toBeTruthy()
+    expect(screen.getByText(/复核 1 个数据来源/)).toBeTruthy()
+    for (const name of ['从其他版本引入', '建立业务检查', '编辑草案', '提交纠错', '撤销规则']) {
+      expect(screen.queryByRole('button', { name })).toBeNull()
+    }
+  })
+
+  it('测试员可以纠错、起草和试算，不能审批自己的提议', async () => {
+    vi.mocked(businessWorkspace).mockResolvedValue({
+      ...data, revisions: [live, pending], impacts: { transfer: { run_count: 1, run_ids: ['run-1'], suite_ids: [] } },
+    })
+    render(<BusinessKnowledge scope={scope} />, { wrapper: setup({ review: false, onboard: false }) })
+    expect(await screen.findByText(/你可以起草或提交纠错/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '建立业务检查' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '用历史证据试算候选' })).toBeTruthy()
+    for (const name of ['批准生效', '驳回']) expect(screen.queryByRole('button', { name })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '生效规则 1' }))
+    expect(screen.getByRole('button', { name: '提交纠错' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '撤销规则' })).toBeNull()
+  })
+
+  it('只有知识管理权限的成员可以评审，不据此获取任务执行权限', async () => {
+    vi.mocked(businessWorkspace).mockResolvedValue({ ...data, revisions: [pending] })
+    render(<BusinessKnowledge scope={scope} />, { wrapper: setup({ execute: false, review: true, onboard: false }) })
+    expect(await screen.findByRole('button', { name: '批准生效' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '驳回' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '建立业务检查' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '编辑草案' })).toBeNull()
   })
 })

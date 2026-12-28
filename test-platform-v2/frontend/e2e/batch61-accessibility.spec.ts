@@ -58,6 +58,7 @@ async function installFixture(page: Page, login: boolean) {
     const path = new URL(req.url()).pathname.replace(/^\/api\/v1/, '')
     const replies: Record<string, unknown> = {
       '/auth/me': { ...auth, current_project_id: 61 },
+      '/qa-agent/business/access': { user_id: 61, project_id: 61, execute: true, review: true, onboard: true, private_targets: true },
       '/qa-agent/packs': [pack], ['/qa-agent/packs/' + pack.slug]: pack, '/environments': [],
       '/qa-agent/versions': { total: 2, items: [version, { ...version, id: 'v0', version_code: '0.9' }] },
       '/qa-agent/defect-ledger': { total: 1, items: [defect] },

@@ -2,12 +2,12 @@ import { useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useAuthStore } from '@/stores/auth'
 import { listReleaseVersions } from '../api'
-import { useLiquidStore } from '../store'
+import { selectVersion, useLiquidStore, versionKey } from '../store'
 
 export function VersionScope() {
   const project = useAuthStore(s => s.currentProjectId)
-  const { activePackSlug, activeVersionId, setActiveVersionId, setActiveRunId, onboardingOpen } = useLiquidStore()
-  const key = 'aiqe-version/' + project + '/' + activePackSlug
+  const { activeScope, activePackSlug, activeVersionId, setActiveVersionId, setActiveRunId, onboardingOpen } = useLiquidStore()
+  const key = versionKey(activeScope, activePackSlug)
   const { data, isFetching, isError } = useQuery({
     queryKey: ['liquid-versions', project ?? 0, activePackSlug],
     queryFn: () => listReleaseVersions(activePackSlug),
@@ -16,9 +16,7 @@ export function VersionScope() {
   })
   useEffect(() => {
     if (isFetching || !data?.items || onboardingOpen) return
-    let previous = ''
-    try { previous = sessionStorage.getItem(key) ?? '' } catch { /* storage unavailable */ }
-    const selected = data.items.find(v => v.id === activeVersionId) ?? data.items.find(v => v.id === previous) ?? data.items[0]
+    const selected = selectVersion(data.items, activeVersionId, key)
     const id = selected?.id ?? ''
     if (id !== activeVersionId) setActiveVersionId(id)
     try { sessionStorage.setItem(key, id) } catch { /* storage unavailable */ }

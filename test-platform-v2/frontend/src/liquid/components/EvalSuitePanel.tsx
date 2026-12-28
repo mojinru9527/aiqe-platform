@@ -1,5 +1,6 @@
+import { useProjectActions } from '../projectAccess'
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useOpenCreatedRun } from '../useOpenCreatedRun'
 import { FileUp, GitCompare, Radar, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -26,8 +27,9 @@ interface Props {
 }
 
 export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionChange, onExecuted }: Props) {
-  const navigate = useNavigate()
-  const { activePackSlug, activeEnvName, setActiveRunId } = useLiquidStore()
+  const { execute } = useProjectActions()
+  const openCreatedRun = useOpenCreatedRun()
+  const { activePackSlug, activeEnvName } = useLiquidStore()
   const [reqText, setReqText] = useState('')
   const [changedFiles, setChangedFiles] = useState('')
   const [execMode, setExecMode] = useState<'incremental' | 'full'>('incremental')
@@ -169,7 +171,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
   const handleDispatchAgent = (cid: string) => {
     if (!revision?.revision_id) return
     void createUnifiedRun({ pack_slug: activePackSlug, revision_id: revision.revision_id, case_ids: [cid], environment: activeEnvName || 'test', version_id: versionId || undefined })
-      .then((run) => { setActiveRunId(run.run_id); navigate('/v3/workspace') })
+      .then((run) => openCreatedRun(run.run_id))
       .catch((err: Error) => toast.error(err.message || '派发 Agent 实测失败'))
   }
 
@@ -193,7 +195,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      {execute && <><div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <label className="block space-y-1">
           <div className="flex items-center justify-between gap-2">
             <span className="font-medium">本版本需求条目（支持直接导入 PRD / OpenAPI 文档）</span>
@@ -224,7 +226,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
           {revision && <GlassButton size="sm" disabled={loading} onClick={() => void handleIncrementalDiff()}><GitCompare className="size-3.5" aria-hidden="true" /><span>生成 Rev {revision.revision + 1} 增量 Diff</span></GlassButton>}
           <GlassButton variant="primary" size="sm" disabled={loading} onClick={() => void handleGenerate()}><Sparkles className="size-3.5" aria-hidden="true" /><span>{loading ? '生成中…' : '生成结构化评测集'}</span></GlassButton>
         </div>
-      </div>
+      </div></>}
 
       {revision && revision.generation_mode !== 'LLM_FIRST' && revision.degraded_reason && (
         <div className="rounded-xl px-3 py-2 text-xs" style={{ background: 'var(--lg-surface-subtle)', color: 'var(--lg-warning)' }}>
@@ -237,7 +239,7 @@ export function EvalSuitePanel({ versionId, versionCode, revision, onRevisionCha
           <EvalSuiteReviewBar revision={revision} execMode={execMode} loading={loading} executing={executing} dimensions={dimensions} dimensionFilter={dimensionFilter} onDimensionChange={setDimensionFilter} onFreezeReview={() => void handleFreezeReview()} onExecuteSuite={() => void handleExecuteSuite()} />
           <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
             {visibleCases.map((item) => (
-              <EvalCaseRowItem key={item.case_id} item={item} canEdit={revision.review_status !== 'REVIEWED_FROZEN'} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={(cid) => handleExecuteSuite(cid)} onManualVerify={handleManualVerify} onDispatchAgent={revision.revision_id ? handleDispatchAgent : undefined} />
+              <EvalCaseRowItem key={item.case_id} item={item} canEdit={execute && revision.review_status !== 'REVIEWED_FROZEN'} saving={savingCase || executing} onSaveCase={handleSaveCase} onRerunCase={execute ? handleExecuteSuite : undefined} onManualVerify={execute ? handleManualVerify : undefined} onDispatchAgent={execute && revision.revision_id ? handleDispatchAgent : undefined} />
             ))}
           </div>
         </div>

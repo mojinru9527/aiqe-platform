@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useMemo, useState } from 'react'
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -36,6 +37,7 @@ export function KnowledgeRulesPanel({
   const { activeVersionId, activeEnvName } = useLiquidStore()
   const [keyword, setKeyword] = useState('')
   const [sourceFilter, setSourceFilter] = useState<'全部' | '评测反哺' | '人工新增' | '认知校对' | '初始导入'>('全部')
+  const { execute, review } = useProjectActions()
   const [adding, setAdding] = useState(false)
   const [newTitle, setNewTitle] = useState('')
   const [newDetail, setNewDetail] = useState('')
@@ -98,14 +100,14 @@ export function KnowledgeRulesPanel({
         <span className="whitespace-nowrap text-sm font-bold">业务规则与评测反哺</span>
         <div className="flex shrink-0 items-center gap-1.5">
           <GlassBadge tone="accent" className="shrink-0 whitespace-nowrap">{loading && rules.length === 0 ? '加载中' : `${filtered.length}/${rules.length} 条`}</GlassBadge>
-          <GlassButton size="sm" className="shrink-0 whitespace-nowrap" onClick={() => setAdding((v) => !v)} title="新增规则">
+          {execute && <GlassButton size="sm" className="shrink-0 whitespace-nowrap" onClick={() => setAdding((v) => !v)} title="新增规则">
             <Plus className="size-3" aria-hidden="true" />
             <span>{adding ? '收起' : '新增'}</span>
-          </GlassButton>
+          </GlassButton>}
         </div>
       </div>
 
-      {adding && (
+      {execute && adding && (
         <div className="glass-sub space-y-2 rounded-2xl p-3">
           <input
             aria-label="新规则标题"
@@ -182,7 +184,7 @@ export function KnowledgeRulesPanel({
                 <span className="min-w-0 break-words">{r.title}</span>
                 <div className="flex shrink-0 items-center gap-1">
                   <GlassBadge tone={r.tone} className="whitespace-nowrap">{r.sourceLabel}</GlassBadge>
-                  {r.deletable && (
+                  {review && r.deletable && (
                     <button
                       type="button"
                       aria-label={`删除规则-${r.title}`}

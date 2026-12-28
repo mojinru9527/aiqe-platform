@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useNavigate } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
@@ -32,7 +33,9 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
   const project = useAuthStore((s) => s.projects?.find((p) => p.id === s.currentProjectId))
   const testEnv = initialPack?.environments?.test
   const prodEnv = Object.values(initialPack?.environments || {}).find((e) => e.is_production)
-  const [allowPrivate, setAllowPrivate] = useState(Boolean(initialPack?.target_boundary?.allow_private_cidrs?.length))
+  const { private_targets: canAllowPrivate } = useProjectActions()
+  const [privateRequested, setAllowPrivate] = useState(Boolean(initialPack?.target_boundary?.allow_private_cidrs?.length))
+  const allowPrivate = canAllowPrivate && privateRequested
   const [generated] = useState(() => slugifyPackName(''))
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [form, setForm] = useState({
@@ -106,6 +109,11 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
 
   const handleFinish = async () => {
     if (!preflightRes?.ok || finishing) return
+    const { user, currentProjectId } = useAuthStore.getState()
+    const stillCurrent = () => {
+      const now = useAuthStore.getState()
+      return now.user?.id === user?.id && now.currentProjectId === currentProjectId
+    }
     const slug = form.packSlugInput.trim() || (/[a-z0-9]{2}/i.test(form.projectName) ? slugifyPackName(form.projectName) : generated)
     const material = new Map(doc?.rules.map((r) => [r.id, r]))
     setFinishing(true)
@@ -124,8 +132,10 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
             detail: origin?.title === text ? origin.detail || text : text }
         }),
       })
+      if (!stillCurrent()) return
       await Promise.all(['liquid-qa-packs', 'liquid-versions', 'liquid-environments', 'liquid-pack-detail']
         .map((key) => queryClient.invalidateQueries({ queryKey: [key] })))
+      if (!stillCurrent()) return
       setActivePackSlug(slug)
       setActiveVersionId(version.id)
       toast.success(`已保存 ${slug} · ${version.version_code}，共 ${counts.endpoints} 个接口、${counts.rules} 条资料`)

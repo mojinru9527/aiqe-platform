@@ -1,15 +1,17 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { GitCompare, Play, Terminal } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { useOpenCreatedRun } from '../useOpenCreatedRun'
 import { toast } from 'sonner'
 import { getPackExtensions, runCrossSystemCheck, runPackProbe } from '../apiRuns'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
 export function PackExtensionsCard() {
-  const navigate = useNavigate()
-  const { activePackSlug, activeEnvName, activeVersionId, setActiveRunId } = useLiquidStore()
+  const { execute } = useProjectActions()
+  const openCreatedRun = useOpenCreatedRun()
+  const { activePackSlug, activeEnvName, activeVersionId } = useLiquidStore()
   const [busyId, setBusyId] = useState('')
 
   const { data, isLoading } = useQuery({
@@ -33,8 +35,7 @@ export function PackExtensionsCard() {
         environment: activeEnvName || 'test',
         version_id: activeVersionId || undefined,
       })
-      setActiveRunId(run.run_id)
-      navigate('/v3/workspace')
+      openCreatedRun(run.run_id)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '运行自定义探针失败')
     } finally {
@@ -51,8 +52,7 @@ export function PackExtensionsCard() {
         environment: activeEnvName || 'test',
         version_id: activeVersionId || undefined,
       })
-      setActiveRunId(run.run_id)
-      navigate('/v3/workspace')
+      openCreatedRun(run.run_id)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发起跨系统对账失败')
     } finally {
@@ -100,10 +100,10 @@ export function PackExtensionsCard() {
                   </div>
                   <div className="lg-muted font-mono">{p.probe_id}</div>
                 </div>
-                <GlassButton size="sm" disabled={busyId === `probe:${p.probe_id}`} onClick={() => void launchProbe(p.probe_id)}>
+                {execute && <GlassButton size="sm" disabled={busyId === `probe:${p.probe_id}`} onClick={() => void launchProbe(p.probe_id)}>
                   <Play className="size-3" aria-hidden="true" />
                   <span>运行</span>
-                </GlassButton>
+                </GlassButton>}
               </div>
             ))
           )}
@@ -124,9 +124,9 @@ export function PackExtensionsCard() {
                   </div>
                   <div className="lg-muted truncate">{c.systems.join(' × ')}</div>
                 </div>
-                <GlassButton size="sm" disabled={busyId === `check:${c.check_id}`} onClick={() => void launchCheck(c.check_id)}>
+                {execute && <GlassButton size="sm" disabled={busyId === `check:${c.check_id}`} onClick={() => void launchCheck(c.check_id)}>
                   <span>对账</span>
-                </GlassButton>
+                </GlassButton>}
               </div>
             ))
           )}

@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BookOpenCheck, Plus } from 'lucide-react'
@@ -17,6 +18,7 @@ const kinds: Record<string, string> = {
 }
 
 export function BusinessKnowledge({ scope }: { scope: Scope }) {
+  const { execute, review, onboard } = useProjectActions()
   const project = useAuthStore(s => s.currentProjectId)
   const queryClient = useQueryClient()
   const [importing, setImporting] = useState(false)
@@ -66,17 +68,20 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
         </h2>
         <p className="lg-muted">关联需求、对象和证据来源。只有已批准且依赖有效的规则可用于自然语言测试。</p>
       </div>
-      {!editing && data && scope.version_id && <GlassButton size="sm" className="sm:ml-auto" aria-expanded={importing}
+      {execute && !editing && data && scope.version_id && <GlassButton size="sm" className="sm:ml-auto" aria-expanded={importing}
         onClick={() => setImporting(!importing)}>{importing ? '收起版本引入' : '从其他版本引入'}</GlassButton>}
-      {!editing && data && <GlassButton size="sm" variant="primary" disabled={!data.endpoints.length} onClick={() => setEditing({})}>
+      {execute && !editing && data && <GlassButton size="sm" variant="primary" disabled={!data.endpoints.length} onClick={() => setEditing({})}>
         <Plus size={14} aria-hidden="true" />建立业务检查
       </GlassButton>}
     </div>
     {scope.environment !== 'test' ? <p>请切换到测试环境以编辑或执行只读检查。</p>
       : query.isLoading ? <p>正在读取当前版本的知识…</p> : query.error ? <p role="alert">
         {query.error.message} <GlassButton size="sm" onClick={reload}>重试</GlassButton></p> : null}
-    {data && !editing && <>
-      {importing && <BusinessImport scope={scope} saved={saved} />}
+    {data && !review && <p className="lg-muted">{execute
+      ? '你可以起草或提交纠错。批准、驳回和撤销需由项目负责人或有知识管理权限的成员处理。'
+      : '你在本项目是只读成员，可查看关系、任务观察和历史证据，无法修改或审批。'}</p>}
+    {data && (!editing || !execute) && <>
+      {execute && importing && <BusinessImport scope={scope} saved={saved} />}
       <div className="flex flex-wrap gap-2">
         {(Object.keys(tabs) as Tab[]).filter(t => t !== 'stale' || sections.stale.length).map(t => <GlassButton key={t} size="sm" aria-pressed={selected === t}
           variant={selected === t ? 'primary' : 'pill'} onClick={() => setTab(t)}>{tabs[t]} {sections[t].length}</GlassButton>)}
@@ -85,8 +90,8 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
         有 {sections.stale.length} 条已批准规则的依赖发生变化，复核前相关任务无法通过。
       </p>}
       {!sections[selected].length && <p className="lg-muted">
-        {!data.endpoints.length ? '先从补充导入添加只读接口契约。' : selected === 'approved' ?
-          '选择详情接口和需求生成草案。提交后，到候选评审核对并批准。' : '该范围暂无记录。'}
+        {!data.endpoints.length ? (onboard ? '先从补充导入添加只读接口契约。' : '请项目负责人补充只读接口契约。') : selected === 'approved' && execute ?
+          '选择详情接口和需求生成草案。提交后，请有评审权限的成员核对并批准。' : '该范围暂无记录。'}
       </p>}
       {selected === 'signals' ? sections.signals.map(obs => {
         const source = rows.find(r => r.id === obs.revision && r.status === 'approved')
@@ -95,9 +100,9 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
           <div className="flex flex-wrap items-center gap-2">
             {obs.run_ids.map(id => <HistoryLink key={id} id={id} />)}
             {obs.review_status === 'dismissed' ? '已忽略' : <>
-              {(source || !obs.revision) && obs.kind !== 'verified' && <GlassButton size="sm"
+              {execute && (source || !obs.revision) && obs.kind !== 'verified' && <GlassButton size="sm"
                 onClick={() => setEditing({ source, observation: obs })}>据此起草</GlassButton>}
-              {obs.review_status === 'pending' && <GlassButton size="sm" disabled={dismiss.isPending}
+              {review && obs.review_status === 'pending' && <GlassButton size="sm" disabled={dismiss.isPending}
                 onClick={() => dismiss.mutate(obs.id)}>忽略观察</GlassButton>}
             </>}
           </div>
@@ -105,6 +110,6 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
       }) : sections[selected].map(row => <BusinessReview key={row.id} row={row} scope={scope}
         impact={data.impacts[row.rule_key]} edit={() => setEditing({ source: row })} saved={saved} />)}
     </>}
-    {data && editing && <BusinessEditor scope={scope} data={data} editing={editing} close={() => setEditing(undefined)} saved={saved} />}
+    {execute && data && editing && <BusinessEditor scope={scope} data={data} editing={editing} close={() => setEditing(undefined)} saved={saved} />}
   </GlassPanel>
 }

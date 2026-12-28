@@ -1,6 +1,7 @@
+import { useProjectActions } from '../projectAccess'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Calendar, CheckCircle2, Download, Play, ShieldAlert, Sparkles } from 'lucide-react'
-import { useNavigate } from 'react-router'
+import { useOpenCreatedRun } from '../useOpenCreatedRun'
 import { toast } from 'sonner'
 import { listDefectLedger, listReleaseVersions, type ReleaseVersionItem } from '../api'
 import { updateDefectStatus } from '../apiKnowledge'
@@ -19,9 +20,10 @@ const STATUS_TONE: Record<string, 'neutral' | 'success' | 'warning' | 'danger'> 
 }
 
 export default function ReleasesArchivePage() {
-  const navigate = useNavigate()
+  const { execute } = useProjectActions()
+  const openCreatedRun = useOpenCreatedRun()
   const qc = useQueryClient()
-  const { activePackSlug, activeEnvName, activeVersionId, setActiveRunId } = useLiquidStore()
+  const { activePackSlug, activeEnvName, activeVersionId } = useLiquidStore()
   const project = useAuthStore(s => s.currentProjectId)
 
   const { data: versionsData } = useQuery({
@@ -53,8 +55,7 @@ export default function ReleasesArchivePage() {
         version_id: activeVersionId || undefined,
         instruction: `复测历史缺陷：${title}${rootCause ? `（关注：${rootCause.slice(0, 80)}）` : ''}`,
       })
-      setActiveRunId(created.run_id)
-      navigate('/v3/workspace')
+      openCreatedRun(created.run_id)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发起复测失败')
     }
@@ -94,7 +95,7 @@ export default function ReleasesArchivePage() {
     toast.success(`已导出 ${ver.version_code} 验收报告`)
   }
 
-  const renderActions = (d: DefectLedgerEntry) => d.business_retest ? <BusinessRetest defect={d} /> : (
+  const renderActions = (d: DefectLedgerEntry) => d.business_retest ? <BusinessRetest defect={d} /> : execute && (
     <div className="flex flex-wrap gap-1.5 pt-1">
       <GlassButton size="sm" onClick={() => void retestDefect(d.title, d.root_cause || '')}>
         <Play className="size-3" aria-hidden="true" /><span>Agent 复测</span>
@@ -116,7 +117,7 @@ export default function ReleasesArchivePage() {
             <Calendar className="size-5" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
             <h1 className="text-lg font-bold">版本验收档案 & 跨版本缺陷质量账本</h1>
           </div>
-          <p className="lg-muted">完整留档签发审计、知识反哺与跨版本缺陷状态（支持直接发起 Agent 复测或归类环境阻塞）。</p>
+          <p className="lg-muted">查看签发记录、历史反例与跨版本缺陷状态。</p>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <GlassBadge tone="success">已修复 {verifiedFixed.length}</GlassBadge>
@@ -205,9 +206,9 @@ export default function ReleasesArchivePage() {
             {envBlocked.map((d) => (
               <div key={d.fingerprint} className="glass-sub flex items-center justify-between gap-2 rounded-2xl p-3">
                 <span className="min-w-0 truncate">{d.title}</span>
-                <GlassButton size="sm" className="shrink-0 whitespace-nowrap" disabled={statusMutation.isPending} onClick={() => statusMutation.mutate({ fp: d.fingerprint, status: 'OPEN' })}>
+                {execute && <GlassButton size="sm" className="shrink-0 whitespace-nowrap" disabled={statusMutation.isPending} onClick={() => statusMutation.mutate({ fp: d.fingerprint, status: 'OPEN' })}>
                   恢复待查
-                </GlassButton>
+                </GlassButton>}
               </div>
             ))}
           </div>

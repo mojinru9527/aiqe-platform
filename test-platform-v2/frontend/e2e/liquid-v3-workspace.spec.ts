@@ -69,6 +69,10 @@ test.describe('Liquid Glass v3 Senior QA Workspace', () => {
       }),
     )
 
+    await page.route('**/api/v1/qa-agent/business/access', route =>
+      route.fulfill({ json: { code: 0, data: {
+        user_id: 1, project_id: 1, execute: true, review: true, onboard: true, private_targets: true,
+      } } }))
     await page.route('**/api/v1/qa-agent/packs', (route) =>
       route.fulfill({
         json: {

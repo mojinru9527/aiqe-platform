@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Link } from 'react-router'
@@ -78,11 +79,13 @@ function Change({ item }: { item: NonNullable<Revision['changes']>[number] }) {
 export function Correction({ scope, revision, run, saved }: {
   scope: Scope; revision: string; run?: string; saved?: (v: Revision) => void
 }) {
+  const { execute } = useProjectActions()
   const [text, setText] = useState('')
   const send = useMutation({
     mutationFn: () => amendBusiness({ ...scope, revision_id: revision, run_id: run, text }),
     onSuccess: row => { setText(''); saved?.(row) },
   })
+  if (!execute) return null
   return <div className="space-y-1">
     <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
       <TextField label="规则纠错" value={text} onChange={setText} placeholder="增加别名 还书退押，或 时限改为45秒" />
@@ -96,6 +99,7 @@ export function Correction({ scope, revision, run, saved }: {
 export function BusinessReview({ row, scope, impact, edit, saved }: {
   row: Revision; scope: Scope; impact?: Impact; edit: () => void; saved: (row: Revision) => void
 }) {
+  const { execute, review } = useProjectActions()
   const trial = useMutation({ mutationFn: () => simulateCandidate(row.id, scope) })
   const [note, setNote] = useState('')
   const [action, setAction] = useState<ReviewAction>()
@@ -113,7 +117,7 @@ export function BusinessReview({ row, scope, impact, edit, saved }: {
       </GlassBadge>
       <strong className="text-sm">{row.title}</strong>
       <span className="lg-muted">{origins[p.origin] || p.origin} · {row.author} · {row.id.slice(0, 8)}</span>
-      {(row.status === 'approved' || row.status === 'pending') &&
+      {execute && (row.status === 'approved' || row.status === 'pending') &&
         <GlassButton className="sm:ml-auto" size="sm" onClick={edit}>编辑草案</GlassButton>}
     </header>
     {row.issue && <p role="alert">{row.issue}</p>}
@@ -165,11 +169,11 @@ export function BusinessReview({ row, scope, impact, edit, saved }: {
       </div>}
     </>}
     {row.status === 'approved' && !row.issue && <Correction scope={scope} revision={row.id} saved={saved} />}
-    {!action && <div className="flex flex-wrap gap-2">
+    {review && !action && <div className="flex flex-wrap gap-2">
       {choices.map(k => <GlassButton key={k} size="sm" disabled={k === 'approve' && !!row.issue}
         variant={k === 'approve' ? 'primary' : 'pill'} onClick={() => setAction(k)}>{actions[k]}</GlassButton>)}
     </div>}
-    {action && <div className="space-y-2">
+    {review && action && <div className="space-y-2">
       <TextField label="评审意见（可选）" value={note} onChange={setNote} />
       <div className="flex flex-wrap gap-2">
         <GlassButton size="sm" variant={action === 'approve' ? 'primary' : 'danger'} disabled={save.isPending}

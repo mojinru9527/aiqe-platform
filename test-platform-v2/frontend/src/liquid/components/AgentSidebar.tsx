@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useQuery } from '@tanstack/react-query'
 import { PanelLeft, Plus } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router'
@@ -22,6 +23,7 @@ function statusDotColor(run: Pick<UnifiedRunSummary, 'status' | 'release_verdict
 export function AgentSidebar({ packs, packsLoading = false, dismiss }: {
   packs: QaPackSummary[]; packsLoading?: boolean; dismiss?: () => void
 }) {
+  const { execute, onboard } = useProjectActions()
   const navigate = useNavigate()
   const location = useLocation()
   const {
@@ -129,9 +131,9 @@ export function AgentSidebar({ packs, packsLoading = false, dismiss }: {
           </select>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          <button type="button" onClick={() => (onboardingOpen ? setOnboardingOpen(false) : openOnboarding('new'))} title="导入新项目" aria-label="导入新项目" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
+          {onboard && <button type="button" onClick={() => (onboardingOpen ? setOnboardingOpen(false) : openOnboarding('new'))} title="导入新项目" aria-label="导入新项目" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
             <Plus className="size-4" aria-hidden="true" />
-          </button>
+          </button>}
           <button type="button" onClick={dismiss ?? toggleSidebar} title="收起侧栏" aria-label="收起侧栏" className="flex size-7 items-center justify-center rounded-md" style={{ color: 'var(--lg-muted)' }}>
             <PanelLeft className="size-4" aria-hidden="true" />
           </button>
@@ -139,17 +141,17 @@ export function AgentSidebar({ packs, packsLoading = false, dismiss }: {
       </div>
 
       <VersionScope />
-      <div className="px-2.5 pb-2">
+      {execute && <div className="px-2.5 pb-2">
         <button type="button" onClick={handleNewMission} className="glass-sub flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium" style={{ color: 'var(--lg-text)' }}>
           <Plus className="size-3.5" style={{ color: 'var(--lg-muted)' }} aria-hidden="true" />
           <span>新建测试</span>
         </button>
-      </div>
+      </div>}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1">
         <div className="lg-muted px-2 pb-1 text-xs font-medium">最近测试任务</div>
         {runs.length === 0 ? (
-          <div className="lg-muted px-2 py-3 text-xs opacity-75">暂无任务，发送一句指令开始</div>
+          <div className="lg-muted px-2 py-3 text-xs opacity-75">{execute ? '暂无任务，发送一句指令开始' : '暂无可查看的任务'}</div>
         ) : (
           <div className="space-y-0.5">
             {runs.map((run) => {

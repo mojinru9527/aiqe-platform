@@ -1,9 +1,11 @@
+import { ProjectAccess } from '../projectAccess'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import api from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createReleaseVersion, listOrchestrateSessions, listReleaseVersions } from '../api'
 import VersionWorkspacePage from '../pages/VersionWorkspacePage'
 import { useLiquidStore } from '../store'
 
@@ -342,7 +344,9 @@ function renderPage() {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={['/v3/version']}>
-        <VersionWorkspacePage />
+        <ProjectAccess.Provider value={{ execute: true, review: true, onboard: true, private_targets: true }}>
+          <VersionWorkspacePage />
+        </ProjectAccess.Provider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -370,6 +374,58 @@ describe('PR-D FE-2 Version Testing Workspace', () => {
       activeVersionId: 'ver-1',
       prodWriteModes: {},
     })
+  })
+
+  it('切换到没有历史任务的新版本时清空旧会话、观察和未提交的输入', async () => {
+    const base = await listReleaseVersions('demo-webapp')
+    const second = { ...base.items[0], id: 'ver-2', version_code: 'v2.7.0' }
+    vi.mocked(listReleaseVersions).mockResolvedValue({ total: 2, items: [...base.items, second] })
+    const first = await listOrchestrateSessions()
+    vi.mocked(listOrchestrateSessions).mockImplementation(async params =>
+      params?.version_id === 'ver-2' ? { total: 0, items: [] } : first)
+    try {
+      renderPage()
+      await screen.findByText(/沉淀回归断言/)
+      fireEvent.change(screen.getByLabelText('补充反哺规则'), { target: { value: '旧版未提交的内容' } })
+      fireEvent.change(screen.getByLabelText('选择测试版本'), { target: { value: 'ver-2' } })
+      await screen.findByText('暂无历史会话')
+      await waitFor(() => expect(screen.queryByText(/沉淀回归断言/)).toBeNull())
+      expect((screen.getByLabelText('补充反哺规则') as HTMLInputElement).value).toBe('')
+      expect(screen.queryByText('MISSING_OPTIMISTIC_LOCK')).toBeNull()
+    } finally {
+      vi.mocked(listReleaseVersions).mockResolvedValue(base)
+      vi.mocked(listOrchestrateSessions).mockResolvedValue(first)
+    }
+  })
+
+  it('创建新版本后刷新版本列表时不混入上一版的轨迹、候选或阻塞原因', async () => {
+    const versions = await listReleaseVersions('demo-webapp')
+    const previous = await listOrchestrateSessions()
+    const second = { ...versions.items[0], id: 'ver-new', version_code: 'v3.0.0' }
+    vi.mocked(createReleaseVersion).mockResolvedValue(second)
+    vi.mocked(listOrchestrateSessions).mockImplementation(async params =>
+      params?.version_id === second.id ? { total: 0, items: [] } : previous)
+    try {
+      renderPage()
+      await screen.findByText(/沉淀回归断言/)
+      await screen.findByText('PRODUCT_DEFECT_FAIL:1')
+      await screen.findByText(/检查配置保存接口乐观锁响应头/)
+      fireEvent.click(screen.getByRole('button', { name: '新建版本' }))
+      fireEvent.change(screen.getByLabelText('版本号'), { target: { value: second.version_code } })
+      vi.mocked(listReleaseVersions).mockImplementation(async () => {
+        await new Promise(resolve => setTimeout(resolve, 150))
+        return { total: 2, items: [second, ...versions.items] }
+      })
+      fireEvent.click(screen.getByRole('button', { name: '确认新建' }))
+      await waitFor(() => expect((screen.getByLabelText('选择测试版本') as HTMLSelectElement).value).toBe(second.id))
+      await screen.findByText('暂无历史会话')
+      expect(screen.queryByText(/沉淀回归断言/)).toBeNull()
+      expect(screen.queryByText(/检查配置保存接口乐观锁响应头/)).toBeNull()
+      expect(screen.queryByText('PRODUCT_DEFECT_FAIL:1')).toBeNull()
+    } finally {
+      vi.mocked(listReleaseVersions).mockResolvedValue(versions)
+      vi.mocked(listOrchestrateSessions).mockResolvedValue(previous)
+    }
   })
 
   it('switches production dual-mode banner and runs Rev1 -> Rev2 incremental diff', async () => {

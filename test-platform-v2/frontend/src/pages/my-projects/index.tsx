@@ -170,7 +170,9 @@ export default function MyProjectsPage() {
     }
     clearApiCache()
     queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('liquid-') })
-    useLiquidStore.getState().resetSessionState()
+    const workspace = useLiquidStore.getState()
+    workspace.setActiveRunId('')
+    workspace.setOnboardingOpen(false)
     setCurrentProject(project.id)
     navigate('/v3/workspace')
   }

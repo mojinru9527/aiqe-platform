@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
@@ -21,6 +22,7 @@ export default function KnowledgePage() {
 }
 
 function ScopedKnowledge({ project }: { project: number | null }) {
+  const { execute, onboard } = useProjectActions()
   const queryClient = useQueryClient()
   const { activePackSlug, activeEnvName, activeVersionId, openOnboarding } = useLiquidStore()
   const [previewDoc, setPreviewDoc] = useState<KnowledgeDocPreview | null>(null)
@@ -118,9 +120,9 @@ function ScopedKnowledge({ project }: { project: number | null }) {
             <Download className="size-3.5" aria-hidden="true" />
             <span>导出已批 ui_map.yaml 补丁 ({approvedCount})</span>
           </GlassButton>
-          <GlassButton variant="primary" size="sm" onClick={() => openOnboarding('supplement')}>
+          {onboard && <GlassButton variant="primary" size="sm" onClick={() => openOnboarding('supplement')}>
             自动勘探 / 补充导入资料
-          </GlassButton>
+          </GlassButton>}
         </div>
       </GlassPanel>
 
@@ -163,7 +165,7 @@ function ScopedKnowledge({ project }: { project: number | null }) {
                 </div>
               ))}
               {docs.length === 0 && openapis.length === 0 && (
-                <div className="glass-sub rounded-2xl p-3 lg-muted">尚未绑定文档源，点击右上角补充导入或运行自动勘探。</div>
+                <div className="glass-sub rounded-2xl p-3 lg-muted">{onboard ? '尚未绑定文档源，点击右上角补充导入或运行自动勘探。' : '尚未绑定文档源，请联系项目负责人。'}</div>
               )}
             </div>
           )}
@@ -192,7 +194,7 @@ function ScopedKnowledge({ project }: { project: number | null }) {
                   <div className="break-all rounded-xl px-2.5 py-1.5 font-mono" style={{ background: 'var(--lg-code-bg)' }}>
                     {p.old_selector} → {p.new_selector}
                   </div>
-                  {p.status === 'PENDING_REVIEW' && (
+                  {execute && p.status === 'PENDING_REVIEW' && (
                     <div className="flex justify-end gap-1.5">
                       <GlassButton variant="success" size="sm" disabled={reviewMutation.isPending} onClick={() => reviewMutation.mutate({ id: p.proposal_id, decision: 'APPROVED' })}>
                         <Check className="size-3" aria-hidden="true" /><span>批准</span>

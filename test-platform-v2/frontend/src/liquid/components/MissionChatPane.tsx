@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { assertionCounts } from '../assertionResult'
 import { AssertionCounts } from './AssertionStatus'
 import { runStatus } from '../runStatus'
@@ -42,6 +43,7 @@ export function MissionChatPane({
   onSelectStep, onReopenScreen, onIntervene, onStartNewRun,
 }: Props) {
   const [expanded, setExpanded] = useState(true)
+  const { execute } = useProjectActions()
   const [input, setInput] = useState('')
   const meta = runStatus(status, releaseVerdict)
   const isActive = status === 'RUNNING' || status === 'QUEUED'
@@ -79,19 +81,19 @@ export function MissionChatPane({
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1.5 text-xs">
-          {isActive && (
+          {execute && isActive && (
             <button type="button" onClick={() => void onIntervene('pause')} className="glass-sub inline-flex items-center gap-1 rounded-md px-2 py-1">
               <Pause className="size-3" aria-hidden="true" />
               <span>暂停</span>
             </button>
           )}
-          {isPaused && (
+          {execute && isPaused && (
             <button type="button" onClick={() => void onIntervene('resume')} className="glass-sub inline-flex items-center gap-1 rounded-md px-2 py-1">
               <Play className="size-3" aria-hidden="true" />
               <span>继续</span>
             </button>
           )}
-          {(isActive || isPaused) && (
+          {execute && (isActive || isPaused) && (
             <button type="button" onClick={() => void onIntervene('cancel')} className="glass-sub inline-flex items-center gap-1 rounded-md px-2 py-1" style={{ color: 'var(--lg-danger)' }}>
               <Square className="size-3" aria-hidden="true" />
               <span>终止</span>
@@ -177,7 +179,7 @@ export function MissionChatPane({
             </div>
           )}
 
-          {isGate && blockingQuestions.length > 0 && (
+          {execute && isGate && blockingQuestions.length > 0 && (
             <div className="glass-panel space-y-3 rounded-2xl p-4" style={{ borderColor: 'var(--lg-warning)' }}>
               {blockingQuestions.map((q) => (
                 <div key={q.question_id} className="space-y-2.5">
@@ -204,11 +206,11 @@ export function MissionChatPane({
             </div>
           )}
 
-          {status === 'COMPLETED' && <RunCompletionBar key={runId} runId={runId} releaseVerdict={releaseVerdict} canCrystallize={canCrystallize} canExtractRules={hasFeedbackCandidates} />}
+          {execute && status === 'COMPLETED' && <RunCompletionBar key={runId} runId={runId} releaseVerdict={releaseVerdict} canCrystallize={canCrystallize} canExtractRules={hasFeedbackCandidates} />}
         </div>
       </div>
 
-      <div className="shrink-0 px-5 pt-2 pb-4">
+      {execute && <div className="shrink-0 px-5 pt-2 pb-4">
         <div className="glass-panel mx-auto max-w-xl rounded-2xl p-2.5">
           <textarea
             aria-label="继续追问或插话纠偏"
@@ -234,7 +236,7 @@ export function MissionChatPane({
             </button>
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   )
 }

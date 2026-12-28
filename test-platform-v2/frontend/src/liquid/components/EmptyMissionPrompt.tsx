@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -30,7 +31,9 @@ interface Props {
 }
 
 export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
-  const { activePackSlug, activeEnvName, activeVersionId, setActiveEnvName } = useLiquidStore()
+  const { onboard } = useProjectActions()
+  const openOnboarding = useLiquidStore(s => s.openOnboarding)
+  const { activeScope, activePackSlug, activeEnvName, activeVersionId, setActiveEnvName } = useLiquidStore()
   const currentProjectId = useAuthStore((s) => s.currentProjectId)
   const [prompt, setPrompt] = useState('')
   const [targets, setTargets] = useState<string[]>(['desktop_chromium'])
@@ -38,7 +41,7 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
   const fileRef = useRef<HTMLInputElement | null>(null)
 
   const { data: packs = [] } = useQuery({
-    queryKey: ['liquid-qa-packs', currentProjectId ?? 0],
+    queryKey: ['liquid-qa-packs', activeScope],
     queryFn: ({ signal }) => fetchQaPacks(signal),
     enabled: Boolean(currentProjectId),
     retry: false,
@@ -108,6 +111,14 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
             写明测试对象、业务要求或预期值。可附上需求文本，先预览检查再执行。
           </p>
         </div>
+
+        {(!activePackSlug || (activePack?.slug === 'demo-webapp' && activePack.db_bound === false)) &&
+          <div className="glass-sub space-y-1 rounded-xl p-3 text-sm">
+            <p>{activePackSlug ? '当前使用演示配置包，结果仅适用于演示环境。' : '此项目还没有可用配置包。'}</p>
+            {onboard
+              ? <button type="button" className="underline" onClick={() => openOnboarding('new')}>接入自己的测试环境和需求</button>
+              : <p>请联系项目负责人接入业务环境，或切换到已配置的项目。</p>}
+          </div>}
 
         <div className="glass-panel rounded-2xl p-3">
           {attachments.length > 0 && (

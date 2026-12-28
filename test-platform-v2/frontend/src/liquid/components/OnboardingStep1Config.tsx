@@ -1,3 +1,4 @@
+import { useProjectActions } from '../projectAccess'
 import { useState } from 'react'
 import { GlassButton } from '../primitives'
 
@@ -45,6 +46,7 @@ export function OnboardingStep1Config({
   onResetBlank,
   onNext,
 }: Props) {
+  const { private_targets: canAllowPrivate } = useProjectActions()
   const [error, setError] = useState('')
 
   const handleNext = () => {
@@ -110,8 +112,9 @@ export function OnboardingStep1Config({
         </label>
       </div>
       <label className="flex items-start gap-2">
-        <input type="checkbox" checked={allowPrivate} onChange={(e) => onPrivate(e.target.checked)} />
-        <span>我有测试授权，允许访问本次填写的内网或回环 IP。仅限所填地址与端口，令牌仅用于测试 API 的业务检查。</span>
+        <input type="checkbox" disabled={!canAllowPrivate} checked={allowPrivate} onChange={(e) => onPrivate(e.target.checked)} />
+        <span>{canAllowPrivate ? '我有测试授权，允许访问本次填写的内网或回环 IP。仅限所填地址与端口，令牌仅用于测试 API 的业务检查。'
+          : '内网或回环 IP 的授权需要执行管理权限，请联系项目负责人。'}</span>
       </label>
       {error && (
         <div role="alert" className="rounded-xl px-3 py-2 text-xs font-medium" style={{ background: 'var(--lg-danger-soft)', color: 'var(--lg-danger)' }}>
