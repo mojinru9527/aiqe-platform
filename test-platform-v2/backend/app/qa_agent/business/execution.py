@@ -95,16 +95,14 @@ def run_business(
     if evidence is None:
         return blocked("字段脱敏后无法重算，需改用非敏感的业务标识")
     evaluated["artifact_id"] = evidence["id"]
-    assertions = [
-        {
-            **c,
-            "label": assertion_title(c),
-            "passed": c["status"] == "PASS",
-            "artifact_id": evidence["id"],
-            "message": c.get("reason", assertion_title(c)),
-        }
-        for c in evaluated["checks"]
-    ]
+    assertions = []
+    for check in evaluated["checks"]:
+        item = {**check, "label": assertion_title(check), "artifact_id": evidence["id"]}
+        item["passed"] = check["status"] == "PASS"
+        if check["status"] == "BLOCKED" and (detail := evaluated["diagnostics"].get(check["id"])):
+            item["reason"] = detail
+        item["message"] = item.get("reason", item["label"])
+        assertions.append(item)
     failed = [c for c in assertions if c["status"] == "FAIL"]
     missing = [c for c in assertions if c["status"] == "BLOCKED"]
     counts = evaluated["counts"]

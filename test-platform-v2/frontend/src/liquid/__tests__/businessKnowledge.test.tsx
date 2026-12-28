@@ -76,7 +76,7 @@ describe('业务知识在测试中的使用边界', () => {
     const checks = [
       { id: 'count-A-1', label: '核对数量', kind: 'sum', status: 'FAIL', expected: 2, actual: 3 },
       { id: 'count-B', label: '核对数量', kind: 'sum', status: 'FAIL', expected: 3, actual: 2 },
-      { id: 'source-other', label: '关联缺失', status: 'BLOCKED' },
+      { id: 'source-other', label: '关联缺失', status: 'BLOCKED', reason: 'other · other 返回对象的身份与关联键不符' },
       { id: 'elapsed-A-1', source: 'ledger', label: '完成时限', kind: 'elapsed_lte', status: 'PASS',
         expected: { from: '2026-12-12T13:00:00Z', seconds_lte: 75 }, expected_from: 'main.createdAt',
         actual: [0, 75], exclusion_examples: [{ accountId: 'other', action: 'VOID' }] },
@@ -88,13 +88,16 @@ describe('业务知识在测试中的使用边界', () => {
       session: { planning_provenance: { business_binding: {
         ...live.definition, lines: 'items', line_key: 'lineNo', subject: 'R49', edge_ids: [4],
       } } },
-      report: { sub_goal_results: [{ mode: 'business_check', evidence: { business_result: { checks } } }] },
+      report: { sub_goal_results: [{ mode: 'business_check', evidence: { business_result: {
+        checks, diagnostics: { 'source-other': '/receipts/{no} 返回的 shopId 与 main.shopId 不符' },
+      } } }] },
     } as unknown as UnifiedRunSnapshot
     render(<BusinessReport snapshot={snapshot} />, { wrapper: setup() })
     expect(screen.getByText('按 items 逐行核对 · 行号 lineNo')).toBeTruthy()
     expect(screen.getByText('明细 A-1 · 核对数量').closest('summary')?.textContent).toContain('实测 3')
     expect(screen.getByText('明细 B · 核对数量').closest('summary')?.textContent).toContain('实测 2')
-    expect(screen.getByText('关联缺失')).toBeTruthy()
+    expect(screen.getByText('关联缺失').closest('summary')?.textContent).toContain('shopId 与 main.shopId 不符')
+    expect(screen.queryByText(/other · other/)).toBeNull()
     expect(screen.getByText('明细 A-1 · 完成时限').closest('summary')?.textContent).toContain('0 至 75 秒　实测 0 秒、75 秒')
     expect(screen.getByText('明细 B · 完成时限').closest('summary')?.textContent).toContain('无对应事件')
     expect(screen.getByText('ledger · 预期来自 当前明细的 createdAt')).toBeTruthy()

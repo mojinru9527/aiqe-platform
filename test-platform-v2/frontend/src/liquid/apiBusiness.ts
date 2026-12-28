@@ -134,6 +134,7 @@ export type VerdictRow = {
 }
 export type Evaluated = {
   checks: VerdictRow[]
+  diagnostics?: Record<string, string>
   outcome: VerdictRow['status']
   evidence_digest: string
   revision?: string

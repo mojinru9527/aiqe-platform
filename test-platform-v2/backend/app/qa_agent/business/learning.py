@@ -334,6 +334,8 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
                 if check["status"] == "PASS":
                     continue
                 label = check.get("label") or check["id"]
+                detail = (result.get("diagnostics") or {}).get(check["id"]) if check["status"] == "BLOCKED" else None
+                reason = detail or check.get("reason")
                 kind = "counterexample" if check["status"] == "FAIL" else "drift"
                 events.append(
                     _record(
@@ -341,7 +343,7 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
                         scope,
                         run_id,
                         kind,
-                        f"{label} · {check.get('reason') or '预期与实测不符'}",
+                        f"{label} · {reason or '预期与实测不符'}",
                         row=row,
                         digest=digest,
                         context={"check_id": check["id"]},

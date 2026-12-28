@@ -16,6 +16,16 @@ class Missing(ValueError):
     """Insufficient, invalid or ambiguous evidence. Never a business failure by itself."""
 
 
+class Unmatched(Missing):
+    """Name the mismatched contract fields without disclosing a foreign object's values."""
+
+    def __init__(self, src: Source, mismatches: list[dict]) -> None:
+        super().__init__(f"{src.name} 返回对象的身份与关联键不符")
+        keys = sorted({key for row in mismatches for key in row})
+        differences = [f"{k} 与 {src.joins[k]} 不符" if k in src.joins else f"{k} 不满足筛选条件" for k in keys]
+        self.detail = f"{src.path} 返回的 " + ("、".join(differences) if keys else "记录无法唯一关联")
+
+
 def read(data: Any, path: str | None) -> Any:
     if not path:
         return data
@@ -112,6 +122,7 @@ class Selection:
     rows: list[dict] = field(default_factory=list)
     excluded: list[dict] = field(default_factory=list)
     error: str = ""
+    detail: str = ""
     coverage: str = ""
     duplicate_deliveries: int = 0
     watermark: str | None = None
@@ -176,7 +187,7 @@ def _select(src: Source, packet: dict, context: dict[str, Selection], rule: Defi
     if root and len(selected.rows) != 1:
         raise Missing(f"无法唯一验证{rule.subject_label} {subject} 的身份")
     if not src.collection and len(selected.rows) != 1:
-        raise Missing(f"{src.name} 返回对象的身份与关联键不符")
+        raise Unmatched(src, selected.excluded)
     if src.collection and not (src.complete or src.next_cursor or src.total or src.watermark):
         selected.coverage = "缺少集合完整性声明或分页凭据"
     if src.watermark:
@@ -245,6 +256,9 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
     checks: list[dict] = []
     evidence: dict[str, dict] = {}
     resolved: dict[str, str] = {}
+    # Explanations are presentation metadata. A better message must never
+    # change the signed checks used to reproduce an earlier verdict.
+    diagnostics: dict[str, str] = {}
     sources = {s.name: s for s in rule.sources}
 
     def blocked(key: str, title: str, reason: str) -> None:
@@ -252,7 +266,20 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
 
     def collect(src: Source, ctx: dict[str, Selection]) -> Selection:
         try:
-            bindings = {key: _ref(ctx, ref, plan.subject) for key, ref in src.bindings.items()}
+            # A downstream request can depend on a prior record solely through
+            # a join, even when all URL parameters come from the main object.
+            values: dict[str, Any] = {"$subject": plan.subject}
+            for ref in (*src.bindings.values(), *src.joins.values()):
+                if ref in values:
+                    continue
+                parent = ctx[reference_parts(ref)[0]]
+                if parent.error or parent.coverage:
+                    cause = parent.error or parent.coverage
+                    return Selection(
+                        error=f"{src.name} · {cause}", detail=f"未查询 {src.path}。上游 {parent.detail or cause}"
+                    )
+                values[ref] = _ref(ctx, ref, plan.subject)
+            bindings = {key: values[ref] for key, ref in src.bindings.items()}
             packet = reader(src, bindings)
             key = packet["id"]
             if key in resolved and resolved[key] != src.name:
@@ -265,6 +292,8 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                     if not _equal(_value(result.single(), k), v):
                         raise Missing(f"不满足适用条件 {k} = {v}")
             return result
+        except Unmatched as exc:
+            return Selection(error=f"{src.name} · {exc}", detail=exc.detail)
         except Missing as exc:
             return Selection(error=f"{src.name} · {exc}")
 
@@ -325,7 +354,10 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                     if not dependencies[src.name]:
                         context[src.name] = ctx[src.name]
                 if ctx[src.name].error and (src.name, ctx[src.name].error) not in source_errors:
-                    blocked(f"source-{src.name}", "来源关联", ctx[src.name].error)
+                    key = f"source-{src.name}"
+                    blocked(key, "来源关联", ctx[src.name].error)
+                    if ctx[src.name].detail:
+                        diagnostics.setdefault(key, ctx[src.name].detail)
                     source_errors.add((src.name, ctx[src.name].error))
             for check in rule.checks:
                 owner = (
@@ -365,6 +397,10 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                         item["reason"] = "实测值与预期不符"
                 except Missing as exc:
                     item.update(status="BLOCKED", reason=str(exc))
+                    if selected.detail:
+                        diagnostics[check.id + suffix] = selected.detail
+                    elif not selected.error and owner and ctx[owner].detail:
+                        diagnostics[check.id + suffix] = ctx[owner].detail
                 checks.append(item)
 
     counts = {status: sum(1 for row in checks if row["status"] == status) for status in ("PASS", "FAIL", "BLOCKED")}
@@ -372,6 +408,7 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
     return {
         "outcome": verdict,
         "checks": checks,
+        "diagnostics": diagnostics,
         "counts": counts,
         "subject": plan.subject,
         "rule_key": rule.rule_key,

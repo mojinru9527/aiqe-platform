@@ -80,6 +80,13 @@ function expectation(row: VerdictRow) {
   return row.expected_from || '冻结规则'
 }
 
+function explained(result: Evaluated) {
+  return result.checks.map(row => {
+    const reason = result.diagnostics?.[row.id]
+    return row.status === 'BLOCKED' && typeof reason === 'string' ? { ...row, reason } : row
+  })
+}
+
 function Checks({ rows }: { rows: VerdictRow[] }) {
   return <div className="space-y-2">{rows.map((row, index) => (
     <details key={row.id + index} className="glass-sub space-y-2 rounded-xl p-2.5" open={row.status === 'FAIL' || undefined}>
@@ -89,7 +96,7 @@ function Checks({ rows }: { rows: VerdictRow[] }) {
         <span className="mt-1 block whitespace-pre-wrap break-all">{comparison(row)}</span>
       </summary>
       <div className="lg-muted space-y-1 [overflow-wrap:anywhere]">
-        {row.reason && <p>{row.reason}</p>}
+        {row.reason && (row.expected != null || row.actual != null) && <p>{row.reason}</p>}
         {row.source && <p>{row.source}{row.field && '.' + row.field} · 预期来自 {expectation(row)}</p>}
         {timeLimit(row)?.from && <p>起算时间 {timeLimit(row)?.from}</p>}
         {row.matched != null && <p>命中 {row.matched} 条 · 排除 {row.excluded} 条 · 重复投递 {row.duplicate_deliveries ?? 0} 次</p>}
@@ -136,7 +143,7 @@ function Recheck({ result, id }: { result: Evaluated; id: string }) {
     {data && <div className="space-y-2" aria-live="polite">
       <p className="font-semibold">{data.use_current ? '当前规则' : '冻结规则'}重算 · {names[data.original_outcome as VerdictRow['status']]} → {names[data.result.outcome]}</p>
       <p>{data.changed.length ? '变化断言 · ' + data.changed.join('、') : '断言结果一致'}。未重新请求目标，原报告不变。</p>
-      <Checks rows={data.result.checks.filter(r => data.changed.includes(r.id))} />
+      <Checks rows={explained(data.result).filter(r => data.changed.includes(r.id))} />
     </div>}
   </div>
 }
@@ -154,7 +161,7 @@ export function BusinessReport({ snapshot }: { snapshot: UnifiedRunSnapshot }) {
       const result = (row.evidence as { business_result?: Evaluated })?.business_result
       return <div className="space-y-2" key={i}>
         {!result && <p className="whitespace-pre-wrap">{String(row.reason || '缺少业务证据')}</p>}
-        {result && <Checks rows={result.checks} />}
+        {result && <Checks rows={explained(result)} />}
         {result?.artifact_id && rows.length === 1 && <Recheck id={run_id} result={result} />}
       </div>
     })}

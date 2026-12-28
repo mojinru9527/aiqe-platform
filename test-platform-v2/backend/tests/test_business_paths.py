@@ -143,3 +143,43 @@ def test_one_unrelated_catalog_path_does_not_create_a_missing_obligation():
         apis, ROOT, "amount=3\nGET /api/journal/{receiptRef} · 与本次无关", "金额", ["订单检查"], "订单", "QY-", []
     )
     assert len(Definition.model_validate(raw).sources) == 1
+
+
+@pytest.mark.parametrize("problem", ["ownership", "absent", "type", "ambiguous", "ok"])
+def test_join_only_dependency_verified_before_network_and_explains_mismatch(problem):
+    # Journal URL can be constructed without the receipt. It still needs
+    # the validated receipt to distinguish events that belong to this order.
+    apis = catalog()
+    raw, _ = draft(apis)
+    _, lookup, journal = raw["sources"]
+    journal.update(path="/api/entries/{tenantId}", bindings={"tenantId": "main.tenantId"}, total="total")
+    owner = {"orderNo": "QY-731", "tenantId": "44"}
+    receipt = {**owner, "receiptRef": "R7", "state": "SENT"}
+    if problem == "ownership":
+        receipt["tenantId"] = "unrelated-private-value"
+    elif problem == "absent":
+        del receipt["receiptRef"]
+    elif problem == "type":
+        receipt["tenantId"] = 44
+    elif problem == "ambiguous":
+        lookup.update(rows="receipts", collection=True, complete=True)
+    record = {"receiptRef": "R7", "tenantId": "44", "amount": 3, "postedAt": at(60), "eventId": "A"}
+    payload = {
+        "/api/orders/QY-731": {**owner, "approvedAt": at(0), "amount": 3},
+        "/api/receipts/QY-731": {"receipts": [receipt, receipt]} if problem == "ambiguous" else receipt,
+        "/api/entries/44": {"items": [record], "total": 1},
+    }
+    if problem == "ambiguous":
+        raw["checks"] = [c for c in raw["checks"] if c["source"] != lookup["name"]]
+    result = execute(payload, rule=raw)
+    paths = {e["path"] for e in result["snapshots"].values()}
+    assert ("/api/entries/44" in paths) == (problem == "ok")
+    assert result["outcome"] == ("PASS" if problem == "ok" else "BLOCKED")
+    if problem == "ownership":
+        issues = result["diagnostics"]
+        assert "tenantId 与 main.tenantId 不符" in issues["source-related_1"]
+        assert "未查询 /api/entries/{tenantId}" in issues["source-related_2"]
+        assert all("unrelated-private-value" not in msg for msg in issues.values())
+        assert "tenantId" in issues["comparison_2"]
+    if problem == "ok":
+        assert not result["diagnostics"]
