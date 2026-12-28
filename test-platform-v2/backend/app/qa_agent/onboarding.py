@@ -38,6 +38,7 @@ class IntakeRequest(BaseModel):
     rules: list[dict] = Field(default_factory=list, max_length=MAX_ITEMS)
     routes: list[dict] = Field(default_factory=list, max_length=100)
     controls: list[dict] = Field(default_factory=list, max_length=100)
+    xhr_hints: list[str] = Field(default_factory=list, max_length=30)
 
 
 def _reject(msg: str, status: int = 422) -> None:
@@ -220,6 +221,10 @@ def complete(db: Session, project_id: int, user_id: int, data: IntakeRequest) ->
                 if data.rules
                 else []
             )
+            if data.xhr_hints:
+                from app.qa_agent.business.learning import learn_page_links
+
+                learned.extend(learn_page_links(db, KnowledgeScope(project_id, data.slug, version["id"]), data.xhr_hints))
             if old and data.endpoints:
                 from app.qa_agent.business.drift import learn_contract
 

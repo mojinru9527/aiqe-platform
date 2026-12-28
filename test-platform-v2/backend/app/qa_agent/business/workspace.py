@@ -20,6 +20,7 @@ from app.qa_agent.business.registry import (
     propose,
     resolve,
     scoped,
+    validate_import,
 )
 from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
@@ -158,6 +159,7 @@ def workspace(db: Session, scope: KnowledgeScope) -> dict:
                 prefix = row.definition.get("subject_prefix") or ""
                 build_plan(db, scope, pack, row, prefix + "1")
             elif row.status == "pending":
+                validate_import(db, scope, row)
                 if row.parent_id != active.get(row.rule_key):
                     issue = "生效规则已变化，请以当前规则为准重新核对"
                 elif (

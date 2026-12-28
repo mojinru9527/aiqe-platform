@@ -430,3 +430,76 @@ def test_new_reference_cannot_replace_pinned_evidence_before_review(workspace):
     assert changed.graph["source_id"] not in scope.sources(db)
     assert not any(r["title"] == "取消订单时限" for r in effective_catalog(db, **args, environment="test"))
     assert run(instruction)["report"]["release_verdict"] == "NEEDS_INFO"
+
+
+@pytest.mark.parametrize("revoke_early", [True, False])
+def test_explicit_version_import_uses_fresh_edges_and_independent_review(workspace, revoke_early):
+    from dataclasses import replace
+
+    from app.qa_agent.business.registry import inherit, source_revision
+    from app.qa_agent.business.workspace import workspace as view
+    from app.qa_agent.governance_store import create_release_version
+
+    db, original, _, _, traffic, *_ = workspace
+    base = baseline(db, original)
+    second = create_release_version(db, project_id=1, version_code="2", title="下个版本", pack_slug="shop")
+    target = replace(original, version_id=second["id"])
+    for wrong in (original, replace(target, project_id=2), replace(target, pack_slug="other"),
+                  replace(target, environment="prod"), replace(target, version_id=None)):
+        with pytest.raises(APIException):
+            source_revision(db, wrong, base.id)
+    assert not view(db, target)["revisions"]
+    proposal = inherit(db, target, base.id, actor="initiator")
+    assert proposal.status == "pending" and not proposal.graph
+    assert proposal.provenance["source_version_code"] == "1"
+    assert inherit(db, target, base.id, actor="another").id == proposal.id
+    assert not current(db, target, "cancel")
+    if revoke_early:
+        review(db, original, base.id, action="revoke", actor="owner")
+        assert view(db, target)["revisions"][0]["issue"]
+        with pytest.raises(APIException):
+            review(db, target, proposal.id, action="approve", actor="second")
+        assert not current(db, target, "cancel")
+        review(db, target, proposal.id, action="reject", actor="second")
+    else:
+        assert not view(db, target)["revisions"][0]["issue"]
+        copied = review(db, target, proposal.id, action="approve", actor="second")
+        assert set(copied.graph["edge_ids"]).isdisjoint(base.graph["edge_ids"])
+        assert current(db, target, "cancel").id == copied.id
+        review(db, original, base.id, action="revoke", actor="owner")
+        assert not view(db, target)["revisions"][0]["issue"]
+        assert view(db, target)["revisions"][0]["status"] == "approved"
+    assert not traffic
+
+
+def test_draft_maps_only_known_measures_despite_other_numbers_and_duplicate_descriptions():
+    from app.qa_agent.business.drafting import _build, _measure_link
+
+    numeric = {"type": "integer"}
+    main = {"declared": {**numeric, "description": "预报件数"}}
+    related = {"accepted": {**numeric, "description": "收货件数"}, "latency": numeric}
+    clause = "只对状态为 READY 的对象生效，收货件数合计要等于预报件数"
+    assert _measure_link(clause, "accepted", related, main) == "declared"
+    assert _measure_link(clause, "latency", related, main) is None
+    assert _measure_link("收货件数不得等于预报件数", "accepted", related, main) is None
+    assert _measure_link(clause, "accepted", related, {**main, "other": main["declared"]}) is None
+    apis = {
+        "/note": {
+            "params": [{"name": "id", "in": "query", "required": True}],
+            "fields": [
+                {"path": "id", "type": "string"}, {"path": "status", "description": "状态", "type": "string"},
+                {"path": "declared", **main["declared"]},
+            ],
+        },
+        "/lines": {
+            "fields": [
+                {"path": "items[].id", "type": "string"}, {"path": "items[].accepted", **related["accepted"]},
+                {"path": "items[].latency", **numeric},
+            ],
+        },
+    }
+    draft, notes = _build(apis, "/note", clause, "签收", ["复核"], "单据", "", [])
+    assert draft["applies"] == {"status": "READY"}
+    assert len(draft["checks"]) == 1 and draft["checks"][0]["field"] == "accepted"
+    assert draft["checks"][0]["reference"] == "main.declared"
+    assert any("latency" in note for note in notes)

@@ -285,8 +285,16 @@ def test_each_line_is_independent_and_no_netting():
     data["/api/stock/LT-9"]["released"] = 4
     data["/api/stock/LT-8"]["released"] = 2
     assert execute(data, rule=rule)["outcome"] == "PASS"
+    from app.qa_agent.business.findings import _obligation
+    original = _obligation(rule, {"id": "qty-a"})
+    changed = {**rule, "checks": [{**rule["checks"][0], "field": "planned"}]}
+    assert _obligation(changed, {"id": "qty-a"}) != original
     data["/api/orders/QY-731"]["items"][1]["key"] = "a"
     assert execute(data, rule=rule)["outcome"] == "BLOCKED"
+    for first, second in [(1, "1"), (True, "b"), ("", "b")]:
+        for item, key in zip(data["/api/orders/QY-731"]["items"], (first, second)):
+            item["key"] = key
+        assert execute(data, rule=rule)["outcome"] == "BLOCKED"
 
 
 def test_time_window_revision_changes_only_impacted_assertion():

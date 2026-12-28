@@ -35,12 +35,13 @@ export function BusinessEditor({ scope, data, editing, close, saved }: Props) {
   const { source, observation } = editing
   const original = source?.definition
   const [draft, setDraft] = useState<Definition | undefined>(original)
-  const [root, setRoot] = useState('')
+  const hinted = observation?.endpoint
+  const [root, setRoot] = useState(data.endpoints.some(ep => ep.path === hinted) ? hinted ?? '' : '')
   const [title, setTitle] = useState(original?.title ?? '')
   const [alias, setAlias] = useState(original?.aliases.join('、') ?? '')
   const [label, setLabel] = useState(original?.subject_label ?? '')
   const [prefix, setPrefix] = useState(original?.subject_prefix ?? '')
-  const [text, setText] = useState(original?.rationale ?? observation?.title ?? '')
+  const [text, setText] = useState(original?.rationale ?? (hinted ? '' : observation?.title ?? ''))
   const [documents, setDocuments] = useState<string[]>(original?.document_ids ?? (observation?.document_id ? [observation.document_id] : []))
   const [model, setModel] = useState(false)
   const [confirmed, setConfirmed] = useState(false)

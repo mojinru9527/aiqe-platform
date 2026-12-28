@@ -13,7 +13,9 @@ from app.qa_agent.pack_loader import stable_digest
 
 def _obligation(rule: dict, check: dict) -> str:
     # Widening a time limit or changing a join cannot demonstrate that the product was fixed.
-    spec = next((c for c in rule["checks"] if c["id"] == check["id"]), {})
+    # Line-level result IDs append "-<line key>". Definition names cannot contain a hyphen.
+    definition_id = check["id"].partition("-")[0]
+    spec: dict = next((c for c in rule["checks"] if c["id"] == definition_id), {})
     return stable_digest(
         {
             "identity": [rule.get(k) for k in ("identity", "applies", "lines", "line_key")],

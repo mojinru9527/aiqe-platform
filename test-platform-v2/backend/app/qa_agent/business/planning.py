@@ -166,7 +166,7 @@ def _matches(row: QaBusinessRevision, query: str) -> list[str]:
     found = []
     for alias in [*row.definition["aliases"], row.title, row.rule_key]:
         if re.fullmatch(r"[a-zA-Z0-9_]+", alias):
-            match = re.search(r"(?<![a-z0-9_])" + re.escape(alias) + r"(?![a-z0-9_])", query, re.I)
+            match = bool(re.search(r"(?<![a-z0-9_])" + re.escape(alias) + r"(?![a-z0-9_])", query, re.I))
         else:
             match = _normalize(alias) in _normalize(query)
         if match:
@@ -254,6 +254,7 @@ def decide(
             ],
         }
     try:
+        plan: FrozenPlan | None
         if matched and not chosen and _NUMBER.search(query):
             candidate = literal_plan(db, scope, pack, query)
             if candidate and not _unmapped(query, candidate.definition, candidate.subject, [], True):

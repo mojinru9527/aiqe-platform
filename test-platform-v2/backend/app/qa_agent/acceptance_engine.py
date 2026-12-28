@@ -204,7 +204,7 @@ def execute_eval_revision(
 
     pack_obj = qa_service.resolve_pack_for_project(db, project_id, rev.pack_slug)
     profile = pack_obj.environments.get(environment) if pack_obj else None
-    if profile and not profile.is_production:
+    if pack_obj and profile and not profile.is_production:
         excluded = {normalize_origin(url) for url in pack_obj.target_boundary.prod_origins}
         origins = [u for u in (profile.web_url, profile.api_url, profile.admin_url, *profile.extra_urls.values())
                    if u and normalize_origin(u) not in excluded]

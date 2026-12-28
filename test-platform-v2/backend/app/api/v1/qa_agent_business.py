@@ -151,6 +151,12 @@ def submit(body: ProposalBody, current: CurrentUser = Depends(_execute), db: Ses
     )
 
 
+@router.post("/business/revisions/{revision_id}/inherit", response_model=R[dict])
+def inherit(revision_id: str, body: ScopeBody, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
+    candidate = registry.inherit(db, body.scope(current), revision_id, actor=current.user.username)
+    return R.ok(workspace.summary(candidate))
+
+
 @router.post("/business/correct", response_model=R[dict])
 def correct(body: CorrectionBody, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
     row = learning.amend(

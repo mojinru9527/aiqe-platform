@@ -116,7 +116,7 @@ export function OnboardingWizard({ initialPack, onComplete }: { initialPack?: Qa
         prod_url: form.prodUrl.trim(), allow_private: allowPrivate, denied_paths: deniedPaths,
         bearer_token: form.bearerToken.trim() || undefined, documents: doc?.documents || [],
         endpoints: doc?.endpoints || [], routes: discoverRes?.discovered_routes || [],
-        controls: discoverRes?.discovered_controls || [],
+        controls: discoverRes?.discovered_controls || [], xhr_hints: discoverRes?.discovered_xhr_endpoints || [],
         rules: rules.map((r) => {
           const origin = material.get(r.id)
           const text = r.text.trim()

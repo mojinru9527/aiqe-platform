@@ -94,7 +94,7 @@ def gates(db: Session, version, cases, sessions: list) -> list[dict]:
 
 def unresolved_failures(sessions: list) -> bool:
     """A successful repeat may close only a failure of the same object and business checks."""
-    verified = defaultdict(set)
+    verified: defaultdict[tuple, set[str]] = defaultdict(set)
     for row in sorted(sessions, key=lambda s: s.updated_at, reverse=True):
         report = (row.session_json or {}).get("report") or {}
         binding = (row.session_json.get("planning_provenance") or {}).get("business_binding") or {}
@@ -102,7 +102,7 @@ def unresolved_failures(sessions: list) -> bool:
             if report.get("release_verdict") == "NO_GO":
                 return True
             continue
-        key = (row.pack_slug, row.environment, binding["rule_key"], binding["subject"])
+        key: tuple = (row.pack_slug, row.environment, binding["rule_key"], binding["subject"])
         if binding.get("origin") == "instruction":
             key += (binding.get("digest"),)
         checks = [

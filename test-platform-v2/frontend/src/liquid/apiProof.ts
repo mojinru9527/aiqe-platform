@@ -32,6 +32,7 @@ export const completeOnboarding = (body: {
   endpoints: ImportedDocResult['endpoints']
   routes: Array<{ path: string }>
   controls: Array<{ selector: string }>
+  xhr_hints?: string[]
   rules: ImportedDocResult['rules']
 }) => client.post<unknown, {
   pack: QaPackDetail

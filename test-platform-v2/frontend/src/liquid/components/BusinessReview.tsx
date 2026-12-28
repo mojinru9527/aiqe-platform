@@ -12,7 +12,7 @@ import { TextField } from './BusinessFields'
 const statusText = { pending: '待评审', approved: '已批准', superseded: '已替代', revoked: '已撤销', rejected: '已驳回' }
 const origins: Record<string, string> = {
   contract: '契约变更', expression: '任务新叫法', correction: '人工纠错', document: '需求更新',
-  manual: '人工提交', rollback: '历史回滚', observation: '测试观察',
+  inherit: '版本引入', manual: '人工提交', rollback: '历史回滚', observation: '测试观察',
 }
 const actions = { approve: '批准生效', reject: '驳回', rollback: '回滚到此修订', revoke: '撤销规则' }
 
@@ -90,6 +90,7 @@ export function BusinessReview({ row, scope, impact, edit, saved }: {
     </header>
     {row.issue && <p role="alert">{row.issue}</p>}
     <p>自然语言叫法 · {row.definition.aliases.join('、')}　{row.definition.subject_label} {row.definition.subject_prefix}</p>
+    {p.source_revision && <p>来源版本 · {p.source_version_code}　原修订 · {p.source_revision}</p>}
     {p.text && <p>变更依据 · {p.text}</p>}
     {p.run_id?.startsWith('run-') && <p>来自任务 <HistoryLink id={p.run_id} /></p>}
     {p.paths?.map(path => <p key={path}>契约变化 · {path}</p>)}

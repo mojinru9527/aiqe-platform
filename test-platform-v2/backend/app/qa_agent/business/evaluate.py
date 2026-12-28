@@ -159,13 +159,13 @@ def _select(src: Source, packet: dict, context: dict[str, Selection], rule: Defi
             ident = _value(row, src.event_id)
             if type(ident) not in (int, str) or not str(ident).strip():
                 raise Missing("事件标识无效")
-            key = (type(ident), ident)
-            if key in seen:
-                if seen[key] != row:
+            event_key = (type(ident), ident)
+            if event_key in seen:
+                if seen[event_key] != row:
                     raise Missing("同一事件标识对应冲突的证据")
                 selected.duplicate_deliveries += 1
                 continue
-            seen[key] = row
+            seen[event_key] = row
         selected.rows.append(row)
     if root and len(selected.rows) != 1:
         raise Missing(f"无法唯一验证{rule.subject_label} {subject} 的身份")
@@ -268,14 +268,19 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
         blocked(f"required-{idx}", "原始请求中的必查项", reason)
     context = {root.name: collect(root, {})}
     primary = context[root.name]
-    lines = [None]
+    lines: list[dict | None] = [None]
     if not primary.error and rule.lines:
         try:
-            lines = primary.single().get("__lines") or []
-            if not lines or len(lines) > 100:
+            detail_rows = primary.single().get("__lines") or []
+            if not isinstance(detail_rows, list) or not detail_rows or len(detail_rows) > 100:
                 raise Missing("明细集合缺失或超过 100 行")
-            keys = [_value(row, rule.line_key) for row in lines]
-            if len(set(keys)) != len(keys):
+            if any(not isinstance(row, dict) for row in detail_rows):
+                raise Missing("无效的明细结构")
+            lines = detail_rows
+            keys = [_value(row, rule.line_key) for row in detail_rows]
+            if any(type(k) not in (int, str) or not str(k).strip() for k in keys):
+                raise Missing("无效的明细行号")
+            if len(set(map(str, keys))) != len(keys):
                 raise Missing("明细行号不唯一")
         except Missing as exc:
             primary.error = str(exc)
@@ -297,7 +302,8 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                 "excluded": len(primary.excluded),
             }
         )
-        done = set()
+        source_errors: set[tuple[str, str]] = set()
+        done: set[str] = set()
         for line in lines:
             ctx = dict(context)
             if line is not None:
@@ -312,9 +318,9 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                     ctx[src.name] = collect(src, ctx)
                     if not dependencies[src.name]:
                         context[src.name] = ctx[src.name]
-                if ctx[src.name].error and (src.name, ctx[src.name].error) not in done:
+                if ctx[src.name].error and (src.name, ctx[src.name].error) not in source_errors:
                     blocked(f"source-{src.name}", "来源关联", ctx[src.name].error)
-                    done.add((src.name, ctx[src.name].error))
+                    source_errors.add((src.name, ctx[src.name].error))
             for check in rule.checks:
                 owner = (
                     reference_parts(check.reference)[0] if check.reference and check.reference != "$subject" else None
@@ -325,7 +331,7 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                     continue
                 done.add(check.id + suffix)
                 selected = ctx[check.source]
-                src = sources.get(check.source)
+                bound_source = sources.get(check.source)
                 item = {
                     "id": check.id + suffix,
                     "label": check.label,
@@ -336,16 +342,18 @@ def evaluate(plan: FrozenPlan, reader: Reader) -> dict[str, Any]:
                     "revision": plan.revision,
                     "evidence": selected.snapshot_id,
                     "reference_evidence": ctx[owner].snapshot_id if owner else None,
-                    "bindings": src.joins if src else {},
+                    "bindings": bound_source.joins if bound_source else {},
                     "matched": len(selected.rows),
                     "excluded": len(selected.excluded),
                     "exclusion_examples": selected.excluded[:5],
                     "duplicate_deliveries": selected.duplicate_deliveries,
-                    "event_ids": [r.get(src.event_id) for r in selected.rows][:50] if src and src.event_id else [],
+                    "event_ids": [r.get(bound_source.event_id) for r in selected.rows][:50]
+                    if bound_source and bound_source.event_id
+                    else [],
                     "watermark": selected.watermark,
                 }
                 try:
-                    ok = _calculate(check, src, selected, ctx, plan.subject, item)
+                    ok = _calculate(check, bound_source, selected, ctx, plan.subject, item)
                     item["status"] = "PASS" if ok else "FAIL"
                     if not ok:
                         item["reason"] = "实测值与预期不符"

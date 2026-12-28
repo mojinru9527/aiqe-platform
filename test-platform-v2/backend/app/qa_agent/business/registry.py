@@ -67,8 +67,9 @@ def catalog(pack: ProjectPackConfig) -> dict[str, dict]:
     return result
 
 
-def dependency_digest(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, rule: Definition,
-                      *, pinned: bool = False) -> str:
+def dependency_digest(
+    db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, rule: Definition, *, pinned: bool = False
+) -> str:
     from app.qa_agent.code_sandbox import build_guard_from_pack
     from app.qa_agent.engine.evidence_policy import api_target
 
@@ -77,7 +78,7 @@ def dependency_digest(db: Session, scope: KnowledgeScope, pack: ProjectPackConfi
         invalid("业务检查只支持已配置的 test 环境", 422)
     apis = catalog(pack)
     guard = build_guard_from_pack(pack, scope.environment)
-    contracted = []
+    contracted: list[Any] = []
     entrances = {"api": env.api_url, "web": env.web_url, "admin": env.admin_url, "h5": env.extra_urls.get("h5_url")}
     for src in rule.sources:
         base = entrances[src.channel]
@@ -354,7 +355,10 @@ def propose(
         )
         if retired:
             anchor = "revoked:" + retired.id
-    signature = stable_digest([_active_key(scope, definition.rule_key), anchor, digest, data, origin])
+    parts = [_active_key(scope, definition.rule_key), anchor, digest, data, origin]
+    if origin == "inherit":
+        parts.append((context or {}).get("source_revision"))
+    signature = stable_digest(parts)
     existing = db.scalar(scoped(scope).filter_by(proposal_key=signature))
     if existing:
         return existing
@@ -398,11 +402,64 @@ def revision(db: Session, scope: KnowledgeScope, revision_id: str) -> Revision:
     return row
 
 
+def source_revision(db: Session, scope: KnowledgeScope, source_id: str, *, lock: bool = False) -> Revision:
+    """Explicit imports validate both version scopes. Execution never follows this reference."""
+    if not scope.version_id:
+        invalid("请选择目标测试版本", 422)
+    stmt = select(Revision).filter_by(
+        id=source_id,
+        project_id=scope.project_id,
+        pack_slug=scope.pack_slug,
+        environment=scope.environment,
+        status="approved",
+    )
+    source = db.scalar(stmt.with_for_update() if lock else stmt)
+    if not source or source.version_id == scope.version_id:
+        invalid("未找到可引入的其他版本生效规则", 404)
+    old = KnowledgeScope(scope.project_id, scope.pack_slug, source.version_id, scope.environment)
+    pack = resolve(db, old)
+    build_plan(db, old, pack, source, (source.definition.get("subject_prefix") or "") + "1")
+    return source
+
+
+def inherit(db: Session, scope: KnowledgeScope, source_id: str, *, actor: str) -> Revision:
+    pack = resolve(db, scope)
+    source = source_revision(db, scope, source_id)
+    definition = Definition.model_validate(source.definition)
+    if dependency_digest(db, scope, pack, definition) != source.provenance["binding_digest"]:
+        invalid("两个版本依赖的资料或接口不同，请基于当前版本的资料重新建立检查")
+    previous = current(db, scope, source.rule_key)
+    version = db.get(QaReleaseVersion, source.version_id) if source.version_id else None
+    return propose(
+        db,
+        scope,
+        definition,
+        actor=actor,
+        parent_id=previous.id if previous else None,
+        origin="inherit",
+        context={
+            "source_revision": source.id,
+            "source_version_id": source.version_id,
+            "source_version_code": version.version_code if version else "未绑定版本",
+        },
+    )
+
+
+def validate_import(db: Session, scope: KnowledgeScope, row: Revision, *, lock: bool = False) -> None:
+    if row.provenance.get("origin") == "inherit":
+        source = source_revision(db, scope, row.provenance["source_revision"], lock=lock)
+        if (
+            source.definition != row.definition
+            or source.provenance["binding_digest"] != row.provenance["binding_digest"]
+        ):
+            invalid("来源修订已变化，请重新引入")
+
+
 def impacts(db: Session, scope: KnowledgeScope) -> dict[str, dict]:
     from app.models.qa_agent import QaAgentPack
     from collections import defaultdict
 
-    result = defaultdict(lambda: {"run_count": 0, "run_ids": [], "suite_ids": []})
+    result: defaultdict[str, dict] = defaultdict(lambda: {"run_count": 0, "run_ids": [], "suite_ids": []})
     record = QaOrchestrationSessionRecord
     runs = db.execute(
         select(
@@ -488,13 +545,14 @@ def review(
                 .where(Revision.id == row.id, Revision.status == required)
                 .values(reviewer=actor, reviewed_at=datetime.now(UTC), review_note=note)
             )
-            if claimed.rowcount != 1:
+            if getattr(claimed, "rowcount", 0) != 1:
                 invalid("另一个评审已先完成")
             if action == "revoke":
                 _retire(db, row, "revoked")
             elif action == "reject":
                 row.status = "rejected"
             else:
+                validate_import(db, scope, row, lock=True)
                 definition = Definition.model_validate(row.definition)
                 if dependency_digest(db, scope, pack, definition) != row.provenance["binding_digest"]:
                     invalid("候选依赖已变，需重新生成并审核")

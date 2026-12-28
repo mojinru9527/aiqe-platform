@@ -74,7 +74,7 @@ def validated_hints(answer: dict, payload: dict) -> tuple[list[str], dict]:
             and word not in payload["existing_terms"]
         ):
             suggestions.append(word)
-    mappings = {}
+    mappings: dict[tuple[str, str], str] = {}
     for row in links:
         if not isinstance(row, dict) or set(row) != {"path", "field", "main"}:
             raise ValueError("invalid link")

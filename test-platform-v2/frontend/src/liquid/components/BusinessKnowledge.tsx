@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth'
 import { businessWorkspace, dismissObservation, type Revision, type Scope } from '../apiBusiness'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
+import { BusinessImport } from './BusinessImport'
 import { BusinessEditor, type EditorState } from './BusinessEditor'
 import { BusinessReview, HistoryLink } from './BusinessReview'
 
@@ -12,12 +13,13 @@ const tabs = { approved: '生效规则', pending: '候选评审', signals: '任�
 type Tab = keyof typeof tabs
 const kinds: Record<string, string> = {
   verified: '复核通过', counterexample: '业务反例', drift: '字段或证据异常', gap: '未覆盖要求',
-  document: '待核对资料', model: '模型建议', contract: '契约变化',
+  page_hint: '页面与接口线索', document: '待核对资料', model: '模型建议', contract: '契约变化',
 }
 
 export function BusinessKnowledge({ scope }: { scope: Scope }) {
   const project = useAuthStore(s => s.currentProjectId)
   const queryClient = useQueryClient()
+  const [importing, setImporting] = useState(false)
   const [tab, setTab] = useState<Tab>()
   const [editing, setEditing] = useState<EditorState>()
   const query = useQuery({
@@ -39,6 +41,7 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
   })
   function saved(row: Revision) {
     setEditing(undefined)
+    setImporting(false)
     setTab(row.status === 'approved' ? 'approved' : row.status === 'pending' ? 'pending' : 'history')
     toast.success(row.status === 'pending' ? '已提交评审，现有判定保持不变' : '评审已记录')
     reload()
@@ -61,6 +64,8 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
         </h2>
         <p className="lg-muted">关联需求、对象和证据来源。只有批准的规则会进入自然语言测试。</p>
       </div>
+      {!editing && data && scope.version_id && <GlassButton size="sm" className="sm:ml-auto" aria-expanded={importing}
+        onClick={() => setImporting(!importing)}>{importing ? '收起版本引入' : '从其他版本引入'}</GlassButton>}
       {!editing && data && <GlassButton size="sm" variant="primary" disabled={!data.endpoints.length} onClick={() => setEditing({})}>
         <Plus size={14} aria-hidden="true" />建立业务检查
       </GlassButton>}
@@ -69,6 +74,7 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
       : query.isLoading ? <p>正在读取当前版本的知识…</p> : query.error ? <p role="alert">
         {query.error.message} <GlassButton size="sm" onClick={reload}>重试</GlassButton></p> : null}
     {data && !editing && <>
+      {importing && <BusinessImport scope={scope} saved={saved} />}
       <div className="flex flex-wrap gap-2">
         {(Object.keys(tabs) as Tab[]).map(t => <GlassButton key={t} size="sm" aria-pressed={selected === t}
           variant={selected === t ? 'primary' : 'pill'} onClick={() => setTab(t)}>{tabs[t]} {sections[t].length}</GlassButton>)}

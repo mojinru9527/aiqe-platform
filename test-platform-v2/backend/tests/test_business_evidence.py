@@ -88,6 +88,10 @@ def test_corrupted_or_ambiguous_artifacts_are_not_served(tmp_path, db_session, m
     row.session_json = {"artifacts": [a, {**b, "id": a["id"]}]}
     db_session.commit()
     rt = AgentRuntime()
+    snapshot = rt.get_run_snapshot(db_session, project_id=1, run_id="run")
+    assert "path" not in snapshot["artifacts"][0] and "path" not in snapshot["session"]["artifacts"][0]
+    assert snapshot["artifacts"][0]["sha256"] == a["sha256"]
+    assert a["path"] == row.session_json["artifacts"][0]["path"]
     with pytest.raises(APIException, match="ARTIFACT_AMBIGUOUS"):
         rt.get_run_artifact_file(db_session, project_id=1, run_id="run", artifact_id=a["id"])
     row.session_json = {"artifacts": [{**b, "path": a["path"]}]}

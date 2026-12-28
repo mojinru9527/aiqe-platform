@@ -116,12 +116,13 @@ async function approve(page: Page, id: string, simulate = false) {
 }
 
 test('从空项目接入认证接口，生成业务关系，通过复核后的知识持续检验中文任务', async ({ page }) => {
-  test.setTimeout(210_000)
+  test.setTimeout(300_000)
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   const { label, click, post } = ui(page)
   const code = 'circulation' + Date.now().toString(36)
-  const { project, version } = await onboard(page, code)
+  const { project, version: firstVersion } = await onboard(page, code)
+  let version = firstVersion
   const headers = { 'X-Project-Id': project }
   const runs = '/api/v1/qa-agent/v2/runs/'
   const history = async (id: string) => {
@@ -159,6 +160,7 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   expect(proof.checks.every((r: { status: string; evidence: string }) => r.status === 'PASS' && r.evidence)).toBe(true)
   expect(proof.checks[1].excluded).toBe(2)
   const file = await page.request.get(runs + ok.run_id + '/artifacts/' + proof.artifact_id, { headers })
+  expect(ok.artifacts.every((a: object) => !('path' in a))).toBe(true)
   const bytes = await file.body()
   expect(bytes.includes(token!)).toBe(false)
   expect(createHash('sha256').update(bytes).digest('hex')).toBe(ok.artifacts.find((a: { id: string }) => a.id === proof.artifact_id).sha256)
@@ -180,6 +182,11 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   await approve(page, pending.id, true)
   await run(boundary, 'GO')
   expect((await history(late.run_id)).report.release_verdict).toBe('NO_GO')
+  await click('版本档案')
+  const basis = label('原要求被替代的依据')
+  await basis.fill('读者服务规范第二版，时限已改为46秒')
+  expect((await post('/accept-change', () => click('确认按需求变更归档'))).status).toBe('WAIVED')
+  await expect(page.getByText('已按需求变更归档', { exact: true })).toBeVisible()
   const unknown = '请检查 L-101 核销还架'
   const unseen = await run(unknown, 'NEEDS_INFO')
   const learned = unseen.report.learning.find((r: { kind: string }) => r.kind === 'expression')
@@ -187,5 +194,24 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   await click('项目知识库')
   await approve(page, learned.id)
   await run(unknown, 'GO')
+  await click('版本验收')
+  await click('新建版本')
+  await label('版本号').fill('v2.0.0')
+  const next = await post('/qa-agent/versions', () => click('确认新建'))
+  version = next.id
+  await expect(label('切换测试版本')).toHaveValue(version)
+  await click('项目知识库')
+  await expect(page.getByText('生效规则 0', { exact: true })).toBeVisible()
+  await click('从其他版本引入')
+  await page.getByRole('combobox', { name: '来源版本', exact: true }).selectOption(firstVersion, { timeout: 15_000 })
+  const copied = await post('/inherit', () => click('引入并提交评审'))
+  expect(copied.status).toBe('pending')
+  expect(copied.provenance.source_revision).toBe(learned.id)
+  await run(unknown, 'NEEDS_INFO')
+  await click('项目知识库')
+  await approve(page, copied.id)
+  const reused = await run(unknown, 'GO')
+  expect(reused.session.planning_provenance.business_binding.revision).toBe(copied.id)
+  expect((await history(late.run_id)).report.release_verdict).toBe('NO_GO')
   expect(errors).toEqual([])
 })

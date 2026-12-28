@@ -146,3 +146,31 @@ def test_preflight_matches_private_endpoint_grant(db_session):
     data = onboarding.IntakeRequest(slug="local", display_name="local", urls={"api_url": target}, allow_private=True)
     pack = onboarding.complete(db_session, 1, 1, data)["pack"]
     assert pack["target_boundary"]["allow_private_cidrs"] == ["127.0.0.1/32"]
+
+
+def test_observed_requests_are_template_only_scoped_hints_not_approved_rules(db_session):
+    from app.qa_agent.business.workspace import workspace
+    from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+    raw = parse_onboarding_document(content=json.dumps(spec([8])))
+    cmd = onboarding.IntakeRequest(
+        slug="hints", display_name="发现接口",
+        urls={"web_url": "https://example.test/web", "api_url": "https://api.example.test/api"},
+        endpoints=raw["endpoints"],
+        xhr_hints=[
+            "https://api.example.test/api/8/actual-id?signature=private",
+            "https://api.example.test/api/8/another",
+            "https://external.example.test/api/8/other",
+            "https://api.example.test/api/profile/me",
+        ],
+    )
+    created = onboarding.complete(db_session, 1, 1, cmd)
+    cmd.mode = "supplement"
+    assert onboarding.complete(db_session, 1, 1, cmd)["learning"] == created["learning"]
+    scope = KnowledgeScope(1, "hints", created["version"]["id"])
+    view = workspace(db_session, scope)
+    assert not view["revisions"] and len(view["signals"]) == 1
+    only = view["signals"][0]
+    assert only["endpoint"] == "/api/8/{key}" and only["review_status"] == "pending" and only["count"] == 1
+    assert all(term not in str(only) for term in ("actual-id", "private", "profile", "another"))
+    assert not workspace(db_session, KnowledgeScope(1, "hints"))["signals"]

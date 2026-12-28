@@ -165,6 +165,8 @@ class Definition(StrictModel):
                     raise ValueError(f"引用了未解析的来源 {owner}")
                 required.add(owner)
             seen.add(src.name)
+        if any(c.id == "subject" for c in self.checks):
+            raise ValueError("subject 是对象身份检查的保留标识")
         if len({c.id for c in self.checks}) != len(self.checks):
             raise ValueError("检查标识重复")
         for check in self.checks:

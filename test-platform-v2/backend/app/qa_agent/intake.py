@@ -278,7 +278,8 @@ def parse_onboarding_document(
         docs.append(_document(raw, urlsplit(openapi_url)._replace(query="", fragment="").geturl(), True))
     if not docs:
         _error("请提供文档正文或 OpenAPI URL")
-    sources, rules, endpoints, points = [], {}, {}, {}
+    sources, rules, points = [], {}, {}
+    endpoints: dict[tuple[str, str], dict] = {}
     denied: set[str] = set()
     for doc in docs:
         sources.append(
@@ -321,7 +322,8 @@ def merge_sources(previous: dict | None, incoming: dict) -> dict:
         if key in ("knowledge_docs", "swagger_urls", "openapi_files"):
             sources[key] = list(dict.fromkeys([*sources.get(key, []), *(value or [])]))
         elif key in ("business_rules", "api_catalog", "documents"):
-            unique = {}
+            unique: dict[str | tuple, dict] = {}
+            identity: str | tuple
             for item in [*sources.get(key, []), *(value or [])]:
                 if not isinstance(item, dict):
                     _error(f"{key} 需要对象列表")

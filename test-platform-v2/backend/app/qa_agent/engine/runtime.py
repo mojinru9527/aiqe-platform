@@ -41,6 +41,7 @@ from app.qa_agent.engine.llm_brain import diagnose_root_cause_with_llm
 from app.qa_agent.eval_revision import EvalCaseItem, EvalSuiteRevision
 from app.qa_agent.orchestrator import (
     OrchestrationSession,
+    SubGoalMode,
     SubGoalSpec,
     apply_clarifications,
 )
@@ -73,6 +74,16 @@ class _RunControl:
 
     def __post_init__(self) -> None:
         self.pause_event.set()
+
+
+def _public_evidence(value: Any) -> Any:
+    """Keep private storage locations out of run payloads, including nested reports and events."""
+    if isinstance(value, dict):
+        manifest = "path" in value and "id" in value and ("sha256" in value or "mime_type" in value)
+        return {k: _public_evidence(v) for k, v in value.items() if not (manifest and k == "path")}
+    if isinstance(value, (list, tuple)):
+        return [_public_evidence(v) for v in value]
+    return value
 
 
 class AgentRuntime:
@@ -190,6 +201,7 @@ class AgentRuntime:
         for idx, case in enumerate(selected, start=1):
             oracle = case.oracle if isinstance(case.oracle, dict) else {}
             hint = str(oracle.get("execution_hint") or oracle.get("verifiability") or "")
+            mode: SubGoalMode
             planned = oracle.get("business_plan")
             reason = ""
             if hint == "business_check":
@@ -236,7 +248,7 @@ class AgentRuntime:
         *,
         step_index: int | None = None,
     ) -> dict[str, Any]:
-        ev = self._broker.publish(run_id, event_type, payload, step_index=step_index)
+        ev = self._broker.publish(run_id, event_type, _public_evidence(payload), step_index=step_index)
         return ev.model_dump(mode="json")
 
     def _persist_session(
@@ -448,8 +460,8 @@ class AgentRuntime:
                     res = blocked(goal.block_reason) if goal.block_reason else run_business(
                         db, pack, scope, run_id, goal.business_plan or {}, http_client_factory=http_client_factory,
                         cancelled=ctrl.cancel_event.is_set,
-                        progress=lambda event: self._emit_and_buffer(
-                            run_id, "thought", {"thought": f"读取 {event['source']} · {event['path']}"}, step_index=idx
+                        progress=lambda event, index=idx: self._emit_and_buffer(
+                            run_id, "thought", {"thought": f"读取 {event['source']} · {event['path']}"}, step_index=index
                         ),
                     )
                 elif goal.mode == "pack_v2_scenario":
@@ -764,7 +776,7 @@ class AgentRuntime:
         sub_results: list[dict[str, Any]],
         findings: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        return {
+        return _public_evidence({
             "run_id": session.session_id,
             "session_id": session.session_id,
             "pack_slug": session.pack_slug,
@@ -780,7 +792,7 @@ class AgentRuntime:
             "findings": findings,
             "artifacts": artifacts,
             "report": session.report,
-        }
+        })
 
     def start_run(
         self,
@@ -1254,7 +1266,7 @@ class AgentRuntime:
                 can_crystallize = True
             except APIException:
                 can_crystallize = False
-        return {
+        return _public_evidence({
             "run_id": run_id,
             "pack_slug": row.pack_slug,
             "environment": row.environment,
@@ -1267,7 +1279,7 @@ class AgentRuntime:
             "can_crystallize": can_crystallize,
             "report": js.get("report"),
             "stream_url": f"/api/v1/qa-agent/v2/runs/{run_id}/events",
-        }
+        })
 
     def get_run_artifact_file(self, db: Session, *, project_id: int, run_id: str, artifact_id: str) -> tuple[Path, str]:
         row = self._load_session_row(db, project_id, run_id)

@@ -71,7 +71,8 @@ export type Revision = {
   review_note?: string
   created_at: string
   edge_ids: number[]
-  provenance: { origin: string; text?: string; run_id?: string; paths?: string[]; rollback_from?: string }
+  provenance: { origin: string; text?: string; run_id?: string; paths?: string[]; rollback_from?: string
+    source_revision?: string; source_version_id?: string; source_version_code?: string }
   changes?: { field: string; before: unknown; after: unknown }[]
   issue?: string
 }
@@ -86,6 +87,7 @@ export type Observation = {
   last_seen: string
   evidence_digest?: string
   document_id?: string
+  endpoint?: string
 }
 export type Impact = { run_count: number; run_ids: string[]; suite_ids: string[] }
 export type BusinessData = Scope & {
@@ -151,6 +153,8 @@ export const amendBusiness = (body: Scope & { revision_id: string; text: string;
   client.post<unknown, Revision>(base + 'correct', body)
 export const reviewBusiness = (id: string, body: Scope & { action: ReviewAction; note: string }) =>
   client.post<unknown, Revision>(base + 'revisions/' + encodeURIComponent(id) + '/review', body)
+export const inheritBusiness = (id: string, body: Scope) =>
+  client.post<unknown, Revision>(base + 'revisions/' + encodeURIComponent(id) + '/inherit', body)
 export const dismissObservation = (id: string, body: Scope) =>
   client.post<unknown, { status: string }>(base + 'signals/' + encodeURIComponent(id) + '/dismiss', body)
 export const previewBusiness = (body: Scope & PreviewInput) =>

@@ -101,9 +101,14 @@ def amend(
         from app.qa_agent.engine.flywheel import load_effective_knowledge_rules, _norm_title
 
         documents = load_effective_knowledge_rules(
-            db, project_id=scope.project_id, pack_slug=scope.pack_slug,
-            pack=resolve(db, scope), version_id=scope.version_id, environment=scope.environment,
-            include_superseded_references=True, max_rules=None,
+            db,
+            project_id=scope.project_id,
+            pack_slug=scope.pack_slug,
+            pack=resolve(db, scope),
+            version_id=scope.version_id,
+            environment=scope.environment,
+            include_superseded_references=True,
+            max_rules=None,
         )
         names = {d["id"]: _norm_title(d["title"]) for d in documents}
         if document_id not in names:
@@ -184,6 +189,59 @@ def _record(
     return {"id": sid, "title": label, "kind": kind}
 
 
+def learn_page_links(db: Session, scope: KnowledgeScope, hints: list[str]) -> list[dict]:
+    """Record discovery hints only when a single imported read path explains them."""
+    from urllib.parse import urlsplit
+
+    from app.qa_agent.business.registry import catalog, resolve
+    from app.qa_agent.engine.evidence_policy import api_target
+    from app.qa_agent.risk_policy import normalize_origin
+
+    pack = resolve(db, scope)
+    env = pack.environments.get(scope.environment)
+    if not env or not env.web_url or not env.api_url:
+        return []
+    origin = normalize_origin(env.api_url)
+    paths = {}
+    for endpoint in catalog(pack):
+        path = urlsplit(api_target(env.api_url, endpoint)).path
+        parts = path.split("/")
+        paths[endpoint] = tuple(None if re.fullmatch(r"\{[\w.-]+\}", v) else v for v in parts)
+    matches = set()
+    for url in hints:
+        try:
+            if normalize_origin(url) != origin:
+                continue
+            segments = urlsplit(url).path.split("/")
+        except ValueError:
+            continue
+        candidates = [
+            endpoint
+            for endpoint, pattern in paths.items()
+            if len(pattern) == len(segments)
+            and all((bool(actual) if part is None else part == actual) for actual, part in zip(segments, pattern, strict=True))
+        ]
+        if len(candidates) == 1:
+            matches.add(candidates[0])
+
+    output = []
+    for endpoint in sorted(matches):
+        # Keep the route template and a digest only. A concrete request may contain credentials or personal data.
+        digest = stable_digest([origin, endpoint, normalize_origin(env.web_url), urlsplit(env.web_url).path])
+        output.append(
+            _record(
+                db,
+                scope,
+                f"page-{digest[:20]}",
+                "page_hint",
+                f"Web 入口勘探发现可能关联的只读接口 {endpoint}",
+                digest=digest,
+                context={"endpoint": endpoint},
+            )
+        )
+    return output
+
+
 def learn_from_documents(db: Session, scope: KnowledgeScope, items: list[dict], *, actor: str) -> list[dict]:
     """Parse explicit changes only when the document refers to one unambiguous reviewed rule."""
     rows = list(db.scalars(scoped(scope).filter_by(status="approved")))
@@ -258,7 +316,7 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
     run_id = report["run_id"]
     binding = (session.planning_provenance or {}).get("business_binding") or {}
     row = current(db, scope, binding["rule_key"]) if binding.get("revision") else None
-    events = []
+    events: list[dict] = []
     if row and row.id != binding["revision"]:
         return events
     for part in report["sub_goal_results"]:

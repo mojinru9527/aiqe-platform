@@ -89,9 +89,38 @@ def _amounts(fields: dict) -> list[str]:
     return [k for k, f in fields.items() if f.get("type") in ("integer", "number") and not _key_field(k)]
 
 
+def _measure_link(text: str, key: str, fields: dict[str, dict], subject: dict[str, dict]) -> str | None:
+    """A matching name or a stated equality is evidence. Being the only number is not."""
+
+    def terms(name, schema):
+        desc = str(schema[name].get("description") or "").strip()
+        if 1 < len(desc) <= 50 and sum(f.get("description") == desc for f in schema.values()) == 1:
+            return [name, desc]
+        return [name]
+
+    def stated(left, right):
+        relation = r"\s*(?:的)?(?:合计|总和|总额|之和)?\s*(?:应当|需要|必须|应|要|需|须)?\s*(?:等于|==|=|与之相等|equals?)\s*(?:原)?"
+        return re.search(
+            r"(?<![a-zA-Z0-9_])" + re.escape(left) + relation + re.escape(right) + r"(?![a-zA-Z0-9_])", text, re.I
+        )
+
+    labels = terms(key, fields)
+    candidates = []
+    for name in _amounts(subject):
+        other = terms(name, subject)
+        if (
+            _key(name) == _key(key)
+            or set(labels) & set(other)
+            or any(stated(a, b) or stated(b, a) for a in labels for b in other)
+        ):
+            candidates.append(name)
+    return _single(candidates)
+
+
 def _predicates(text: str, fields: dict, *, context: str) -> tuple[dict, dict]:
     """Bind only unambiguous, explicit field/value clauses, never sampled response values."""
-    conditions, equalities = {}, {}
+    conditions: dict[str, Any] = {}
+    equalities: dict[str, Any] = {}
     for name, meta in fields.items():
         if meta.get("type") not in ("string", "boolean", "number", "integer") or _key_field(name):
             continue
@@ -116,7 +145,7 @@ def _predicates(text: str, fields: dict, *, context: str) -> tuple[dict, dict]:
                     if not re.fullmatch(r"-?\d{1,12}", value) or clause[m.end() :].startswith("."):
                         continue
                     value = int(value)
-                condition = (context == "main" and re.search("前提|适用|条件|仅在|当.*时", clause)) or (
+                condition = (context == "main" and re.search("前提|适用|条件|仅在|只对|仅对|当.*时", clause)) or (
                     context == "collection" and re.search("只统计|仅统计|仅计|筛选|只计|过滤条件|限定", clause)
                 )
                 matches.append((bool(condition), value))
@@ -181,7 +210,7 @@ def _build(
             continue
         rows, fields, many = _fields(ep)
 
-        def link(key):
+        def link(key, path=path):
             return _match(key, subject_fields) or (hints or {}).get((path, key))
 
         params = {key: link(key) for key in _parameter_names(ep)}
@@ -236,17 +265,10 @@ def _build(
                     }
                 )
         for key in _amounts(fields):
-            root_amounts = _amounts(subject_fields)
-            description = fields[key].get("description")
-            other = _single(
-                [
-                    k
-                    for k in root_amounts
-                    if _key(k) == _key(key) or (description and subject_fields[k].get("description") == description)
-                ]
-            )
-            other = other or _single(root_amounts)
-            if other and (many or _key(other) == _key(key) or description):
+            other = _measure_link(text, key, fields, subject_fields)
+            if not other and key not in expected and key not in filters:
+                notes.append(f"{path} 未说明 {key} 与主对象哪个数值相等，未自动比较")
+            if other:
                 checks.append(
                     {
                         "id": f"comparison_{len(checks)}",
@@ -351,12 +373,12 @@ def suggest(
                 proposed = ai_client.parse_json_object(resp.get("content") or "")
                 terms, hints = model_hints.validated_hints(proposed, context)
                 updated, pending = _build(
-                    apis, root, text, title, (aliases + terms)[:40], label, prefix, document_ids, hints=hints
+                    apis, root, text, title, [*aliases, *terms][:40], label, prefix, document_ids, hints=hints
                 )
                 if updated != draft:
                     draft = model_hints.preserve_obligations(draft, updated)
                     mode = "model"
-                    notes = pending + ["模型仅补充需求原词与契约中的关联键，请复核后提交"]
+                    notes = [*pending, "模型仅补充需求原词与契约中的关联键，请复核后提交"]
                     notes.extend("建议叫法 · " + term for term in terms if term in draft["aliases"])
                     for (path, field), other in hints.items():
                         if any(s["path"] == path for s in draft["sources"]):
