@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import APIException
 from app.qa_agent.business.contracts import Definition
 from app.qa_agent.business.evaluate import evaluate
-from app.qa_agent.business.execution import load_frozen, require_same_projection
+from app.qa_agent.business.execution import comparison_changed, load_frozen, require_same_projection
 from app.qa_agent.business.observations import replay_reader
 from app.qa_agent.business.registry import build_plan, current, dependency_digest, impact, invalid, resolve, revision
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
@@ -31,7 +31,7 @@ def _trial(db, scope, run_id, pack, parent, candidate):
     changes = []
     for key in sorted(old.keys() | new.keys()):
         before, now = old.get(key, {}), new.get(key, {})
-        if any(before.get(k) != now.get(k) for k in ("expected", "actual", "status")):
+        if comparison_changed(before, now):
             changes.append(
                 {
                     "check_id": key,

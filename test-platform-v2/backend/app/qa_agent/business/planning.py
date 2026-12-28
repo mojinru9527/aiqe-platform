@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -132,9 +133,11 @@ def literal_plan(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, qu
     if len(candidates) != 1:
         return None
     ep, ident, field, bindings = candidates[0]
-    expected = float(values[0]) if "." in values[0] else int(values[0])
     if len(values[0]) > 18:
-        return None
+        raise ValueError("明示值超出可复核范围")
+    expected = float(values[0]) if "." in values[0] else int(values[0])
+    if Decimal(str(expected)) != Decimal(values[0]):
+        raise ValueError("明示小数精度超出可复核范围")
     source = {"name": "subject", "path": ep["path"], "bindings": bindings}
     if ep.get("auth_required"):
         source["auth_profile"] = "readonly_api"

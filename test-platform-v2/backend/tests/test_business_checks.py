@@ -570,3 +570,156 @@ def test_requested_surfaces_do_not_split_a_specific_page_into_two_channels():
         assert not _channels(query, both, [])
         assert not _unmapped(query, both, "QY-731", [], False)
     assert _unmapped("核对移动网页和管理端以及积分", both, "QY-731", [], False)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_redelivery_cannot_substitute_boolean_for_numeric_data(reverse):
+    data = sample()
+    data["/api/orders/QY-731"]["redeemed"] = 1
+    entries = data["/api/ledger/M-52"]["entries"]
+    entries[-1]["points"] = 1
+    entries.append({**entries[-1], "points": True})
+    if reverse:
+        entries.reverse()
+    result = execute(data)
+    assert result["outcome"] == "BLOCKED"
+    assert any("冲突" in row.get("reason", "") for row in result["checks"])
+    assert evaluate(frozen(), replay_reader(result["snapshots"]))["outcome"] == "BLOCKED"
+
+
+def test_sum_cannot_round_away_a_small_extra_entry():
+    data = sample()
+    data["/api/orders/QY-731"]["redeemed"] = 10**14
+    entries = data["/api/ledger/M-52"]["entries"]
+    entries[-1]["points"] = 10**14
+    entries.append({**entries[-1], "id": "adjustment", "points": 1e-15})
+    rule = definition()
+    rule["checks"][1]["expected"] = 2
+    for _ in range(2):
+        result = execute(data, rule)
+        assert status(result)["points"] == "FAIL"
+        assert next(c for c in result["checks"] if c["id"] == "points")["actual"] == "100000000000000.000000000000001"
+        assert evaluate(frozen(rule), replay_reader(result["snapshots"]))["outcome"] == "FAIL"
+        entries.reverse()
+
+
+@pytest.mark.parametrize(
+    "start,finish,mark,expected",
+    [
+        ("08:00:00.000000001Z", "08:00:45.000000001Z", "08:00:46Z", "PASS"),
+        ("08:00:00.000000001Z", "16:00:45.000000002+08:00", "08:00:46Z", "FAIL"),
+        ("08:00:00.000000001Z", "08:00:45Z", "08:00:45Z", "BLOCKED"),
+        ("08:00:00.000000001Z", "08:00:00Z", "08:00:46Z", "FAIL"),
+        ("08:00:00Z", "08:00:45.0000000001Z", "08:00:46Z", "BLOCKED"),
+    ],
+)
+def test_business_times_never_drop_fractional_deadlines(start, finish, mark, expected):
+    data = sample()
+    data["/api/orders/QY-731"]["cancelled_at"] = "2026-01-02T" + start
+    ledger = data["/api/ledger/M-52"]
+    ledger["entries"][-1]["at"] = "2026-01-02T" + finish
+    ledger["as_of"] = "2026-01-02T" + mark
+    result = execute(data)
+    assert status(result)["deadline"] == expected
+    assert evaluate(frozen(), replay_reader(result["snapshots"]))["outcome"] == expected
+
+
+@pytest.mark.parametrize("value", ["2.0000000000000001", '0,"released":2', "NaN", "2.0000", "2e0"])
+def test_raw_service_response_must_have_unambiguous_fields_and_roundtrip_values(value):
+    data = sample()
+
+    def handle(req):
+        if "/stock/" in req.url.path:
+            raw = '{"source_order":"QY-731","sku":"LT-8","released":' + value + "}"
+            return httpx.Response(200, text=raw, headers={"content-type": "application/json"})
+        return httpx.Response(200, json=data[req.url.path])
+
+    expected = "PASS" if value in {"2.0000", "2e0"} else "BLOCKED"
+    result = execute(handler=handle)
+    assert status(result)["qty"] == expected
+    assert evaluate(frozen(), replay_reader(result["snapshots"]))["outcome"] == expected
+
+
+@pytest.mark.parametrize(
+    "hint",
+    [
+        {"hasMore": True},
+        {"next_cursor": 0},
+        {"partial": True},
+        {"truncated": True},
+        {"total": 3},
+        {"pagination": {"has_more": True}},
+        {"totalCount": 4},
+    ],
+)
+def test_nested_collection_does_not_hide_unread_rows(hint):
+    data = sample()
+    ledger = data["/api/ledger/M-52"]
+    data["/api/ledger/M-52"] = {"page": {**ledger, **hint}}
+    rule = definition()
+    rule["sources"][-1].update(rows="page.entries", watermark="page.as_of")
+    result = execute(data, rule)
+    assert result["outcome"] == "BLOCKED"
+    assert evaluate(frozen(rule), replay_reader(result["snapshots"]))["outcome"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("more,total,expected", [(True, 2, "BLOCKED"), (False, 3, "BLOCKED"), (False, 2, "PASS")])
+def test_nested_end_cursor_cannot_contradict_enclosing_metadata(more, total, expected):
+    data = sample()
+    data["/api/ledger/M-52"].update(page={"next": None}, hasMore=more, total=total)
+    rule = definition()
+    rule["sources"][-1].update(cursor_param="cursor", next_cursor="page.next")
+    result = execute(data, rule)
+    assert result["outcome"] == expected
+    assert evaluate(frozen(rule), replay_reader(result["snapshots"]))["outcome"] == expected
+
+
+def test_explicit_quantity_does_not_round_the_user_expectation(workspace):
+    _, _, run, _, traffic, *_ = workspace
+    request = "请只读核验订单 QY-731 商品数量是否为 2.0000000000000001 件"
+    result = run(request)
+    assert result["report"]["release_verdict"] != "GO"
+    assert not traffic
+
+
+def test_review_and_simulation_distinguish_a_boolean_rule_from_one(workspace):
+    from app.qa_agent.business.execution import recompute
+    from app.qa_agent.business.registry import propose, review
+    from app.qa_agent.business.simulation import simulate
+    from app.qa_agent.business.workspace import diff
+
+    db, scope, run, payload, *_ = workspace
+    rule = definition()
+    rule["checks"].append(
+        {"id": "flag", "label": "释放标记", "kind": "eq", "source": "stock", "field": "confirmed", "expected": 1}
+    )
+    parent = propose(db, scope, Definition.model_validate(rule), actor="qa")
+    review(db, scope, parent.id, action="approve", actor="lead")
+    payload["/api/stock/LT-8"]["confirmed"] = "1"
+    task = run("核对退回 QY-731")
+    assert task["report"]["release_verdict"] == "NEEDS_INFO"
+    rule["checks"][-1]["expected"] = True
+    child = propose(db, scope, Definition.model_validate(rule), parent_id=parent.id, actor="qa")
+    assert child.status == "pending" and child.id != parent.id
+    changes = diff(parent.definition, child.definition)
+    assert [x["field"] for x in changes] == ["checks.flag.expected"]
+    assert type(changes[0]["before"]) is int and changes[0]["after"] is True
+    trial = simulate(db, scope, child.id)
+    assert trial["flipped"] == 0 and trial["unavailable"] == 0
+    assert [c["check_id"] for c in trial["items"][0]["changes"]] == ["flag"]
+    review(db, scope, child.id, action="approve", actor="lead")
+    assert recompute(db, 1, task["run_id"], use_current=True)["changed"] == ["flag"]
+    payload["/api/stock/LT-8"]["confirmed"] = True
+    assert run("核对退回 QY-731")["report"]["release_verdict"] == "GO"
+
+
+def test_boolean_filter_change_requires_a_new_observation():
+    from app.core.exceptions import APIException
+    from app.qa_agent.business.execution import require_same_projection
+
+    rule = definition()
+    rule["sources"][-1]["filters"]["eligible"] = 1
+    original = frozen(rule)
+    rule["sources"][-1]["filters"]["eligible"] = True
+    with pytest.raises(APIException):
+        require_same_projection(original, Definition.model_validate(rule))

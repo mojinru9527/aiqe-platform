@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Any
 
 from app.qa_agent.business.contracts import Check, Definition, FrozenPlan, Source, reference_parts
@@ -63,14 +64,33 @@ def _equal(left: Any, right: Any) -> bool:
     return left == right
 
 
-def _time(text: Any) -> datetime:
+_NS = 1_000_000_000
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_TIMESTAMP = re.compile(
+    r"(\d{4}-?\d{2}-?\d{2}[Tt ]\d{2}:?\d{2}(?::?\d{2})?)(?:[.,](\d{1,9}))?"
+    r"(Z|[+-](?:[01]\d|2[0-3])(?::?[0-5]\d)?)"
+)
+
+
+def _time_ns(text: Any) -> int:
+    # datetime alone silently discards digits after microseconds. Preserve the
+    # fractional part separately for both event and completeness boundaries.
+    match = _TIMESTAMP.fullmatch(str(text))
+    if not match:
+        raise Missing("需要包含时区的 ISO 8601 时间，小数秒最多 9 位")
+    stamp, fraction, zone = match.groups()
     try:
-        stamp = datetime.fromisoformat(str(text))
-        if stamp.tzinfo is None:
-            raise ValueError
-        return stamp
+        delta = datetime.fromisoformat(stamp + zone) - _EPOCH
     except (ValueError, OverflowError) as exc:
         raise Missing("需要包含时区的 ISO 8601 时间") from exc
+    return (delta.days * 86400 + delta.seconds) * _NS + int((fraction or "").ljust(9, "0"))
+
+
+def _seconds(ns: int) -> float | str:
+    value = ns / _NS
+    if Decimal(str(value)) * _NS == ns:
+        return value
+    return format(Decimal(ns).scaleb(-9), "f")
 
 
 def assertion_title(check: dict) -> str:
@@ -109,6 +129,13 @@ def project_row(row: Any, fields: set[str]) -> dict:
             value = read(row, path)
         except Missing:
             continue
+        if isinstance(value, Decimal):
+            # Only persist a number if reading the snapshot will reproduce it.
+            # Irrelevant response fields are never converted or stored.
+            rounded = float(value)
+            if _number(rounded) != value:
+                raise Missing(f"字段 {path} 的小数精度超出可复核范围")
+            value = rounded
         if type(value) not in (str, int, float, bool) or len(str(value)) > 2000:
             continue
         if type(value) in (int, float):
@@ -178,7 +205,9 @@ def _select(src: Source, packet: dict, context: dict[str, Selection], rule: Defi
                 raise Missing("事件标识无效")
             event_key = (type(ident), ident)
             if event_key in seen:
-                if seen[event_key] != row:
+                # Python dict equality treats true/false as 1/0. Two deliveries
+                # must agree on the actual JSON values, including their types.
+                if stable_digest(seen[event_key]) != stable_digest(row):
                     raise Missing("同一事件标识对应冲突的证据")
                 selected.duplicate_deliveries += 1
                 continue
@@ -194,11 +223,11 @@ def _select(src: Source, packet: dict, context: dict[str, Selection], rule: Defi
         if not selected.watermark:
             selected.coverage = f"缺少完整水位 {src.watermark}"
         else:
-            mark = _time(selected.watermark)
+            mark = _time_ns(selected.watermark)
             for check in rule.checks:
                 if check.source == src.name and check.kind == "elapsed_lte":
-                    start = _time(_ref(context, check.reference or "", subject))
-                    if (mark - start).total_seconds() < (check.seconds or 0):
+                    start = _time_ns(_ref(context, check.reference or "", subject))
+                    if mark - start < (check.seconds or 0) * _NS:
                         selected.coverage = "水位尚未覆盖完整业务时间窗"
     return selected
 
@@ -221,15 +250,20 @@ def _calculate(
             raise Missing("缺少独立事件 ID，无法证明事件次数")
         passed = _equal(actual, expected)
     elif check.kind == "sum":
-        actual = sum((_number(_value(row, check.field)) for row in rows), Decimal(0))
+        # At most 5,000 terms of <=24 digits with adjusted exponents -20..20.
+        # Their exact sum can need 43 fractional and 25 integer digits.
+        with localcontext() as ctx:
+            ctx.prec = 72
+            actual = sum((_number(_value(row, check.field)) for row in rows), Decimal(0))
         passed = actual == _number(expected)
         actual = int(actual) if actual == actual.to_integral_value() else str(actual)
     elif check.kind == "elapsed_lte":
-        start = _time(expected)
+        start = _time_ns(expected)
         item["expected"] = {"from": expected, "seconds_lte": check.seconds}
-        actual = [(_time(_value(row, check.field)) - start).total_seconds() for row in rows]
-        passed = bool(rows) and all(0 <= value <= (check.seconds or 0) for value in actual)
-        if selected.watermark and any(_time(_value(row, check.field)) > _time(selected.watermark) for row in rows):
+        ends = [_time_ns(_value(row, check.field)) for row in rows]
+        actual = [_seconds(end - start) for end in ends]
+        passed = bool(ends) and all(0 <= end - start <= (check.seconds or 0) * _NS for end in ends)
+        if selected.watermark and ends and max(ends) > _time_ns(selected.watermark):
             raise Missing("记录时间晚于声明的水位")
     else:
         if not rows:

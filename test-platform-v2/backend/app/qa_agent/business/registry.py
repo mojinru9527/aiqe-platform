@@ -365,7 +365,11 @@ def propose(
         invalid("当前基线已变化，请基于最新版本提交")
     digest = dependency_digest(db, scope, pack, definition)
     data = definition.model_dump(mode="json")
-    if previous and previous.definition == data and previous.provenance.get("binding_digest") == digest:
+    if (
+        previous
+        and stable_digest(previous.definition) == stable_digest(data)
+        and previous.provenance.get("binding_digest") == digest
+    ):
         return previous
     # A fresh, explicit submission after revocation is a new lineage. Repeated
     # observations within a lineage, including rejected ones, stay deduplicated.
@@ -465,7 +469,7 @@ def validate_import(db: Session, scope: KnowledgeScope, row: Revision, *, lock: 
     if row.provenance.get("origin") == "inherit":
         source = source_revision(db, scope, row.provenance["source_revision"], lock=lock)
         if (
-            source.definition != row.definition
+            stable_digest(source.definition) != stable_digest(row.definition)
             or source.provenance["binding_digest"] != row.provenance["binding_digest"]
         ):
             invalid("来源修订已变化，请重新引入")

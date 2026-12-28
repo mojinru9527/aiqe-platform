@@ -7,7 +7,8 @@ import json
 import re
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from decimal import Decimal, InvalidOperation
+from typing import Any, NoReturn
 from urllib.parse import quote, urlsplit
 
 import httpx
@@ -75,6 +76,17 @@ def _project_body(plan: FrozenPlan, src: Source, fields: dict[str, set[str]], da
     return result
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise Missing("响应中的 JSON 字段重复，无法确定真实值")
+    return result
+
+
+def _invalid_number(_: str) -> NoReturn:
+    raise Missing("响应中包含无效数字")
+
+
 def _response(response: httpx.Response, limit: int) -> tuple[Any, str, int]:
     if response.status_code != 200 or "content-range" in response.headers:
         raise Missing(f"只读请求没有完整成功（HTTP {response.status_code}）")
@@ -86,8 +98,10 @@ def _response(response: httpx.Response, limit: int) -> tuple[Any, str, int]:
             raise Missing("响应超出容量，不能使用截断的数据")
         raw.extend(part)
     try:
-        data = json.loads(raw)
-    except (ValueError, RecursionError) as exc:
+        data = json.loads(raw, object_pairs_hook=_unique_object, parse_float=Decimal, parse_constant=_invalid_number)
+    except Missing:
+        raise
+    except (ValueError, RecursionError, InvalidOperation) as exc:
         raise Missing("响应不是完整的 JSON") from exc
     if isinstance(data, dict):
         if data.get("success") is False or data.get("ok") is False or data.get("error") or data.get("errors"):
@@ -99,6 +113,59 @@ def _response(response: httpx.Response, limit: int) -> tuple[Any, str, int]:
         ):
             raise Missing("业务响应状态异常")
     return data, hashlib.sha256(raw).hexdigest(), len(raw)
+
+
+def _envelopes(data: Any, src: Source) -> list[dict]:
+    """Read pagination metadata on the declared paths, never inside individual rows."""
+    if not isinstance(data, dict):
+        return []
+    containers = {id(data): data}
+    if src.collection:
+        for path in (src.rows, src.next_cursor, src.total, src.watermark):
+            node = data
+            for part in (path or "").split(".")[:-1]:
+                child = node.get(part)
+                if not isinstance(child, dict):
+                    break
+                containers[id(child)] = node = child
+        for parent in list(containers.values()):
+            for key in ("page", "meta", "pagination", "pageInfo"):
+                child = parent.get(key)
+                if isinstance(child, dict):
+                    containers[id(child)] = child
+    return list(containers.values())
+
+
+def _next_page(data: Any, src: Source, packet: dict) -> int | str | None:
+    cursor = None
+    if src.next_cursor:
+        prefix, _, tail = src.next_cursor.rpartition(".")
+        container = read(data, prefix)
+        if not isinstance(container, dict) or tail not in container:
+            raise Missing("缺少分页结束标志")
+        cursor = container[tail]
+        if cursor == "":
+            cursor = None
+        if cursor is not None and (type(cursor) not in (int, str) or len(str(cursor)) > 300):
+            raise Missing("分页游标无效")
+    for meta in _envelopes(data, src):
+        if any(meta.get(k) is True for k in ("partial", "truncated", "is_truncated")):
+            raise Missing("数据源标记为不完整")
+        for key in ("has_more", "hasMore", "hasNextPage"):
+            if key in meta and bool(meta[key]) != (cursor is not None):
+                raise Missing("分页声明与实际游标不符")
+        for key in ("next", "nextCursor", "next_cursor", "next_page"):
+            value = meta.get(key)
+            if value is not None and value != "" and value is not False and cursor is None:
+                raise Missing("存在未读取的分页，请配置游标")
+        if src.collection and not src.total:
+            for key in ("total", "totalCount", "total_count"):
+                if key in meta:
+                    count = meta[key]
+                    if type(count) is not int or count < 0 or packet.get("total", count) != count:
+                        raise Missing("分页总数无效或发生变化")
+                    packet["total"] = count
+    return cursor
 
 
 class Collector:
@@ -235,35 +302,16 @@ class Collector:
                         ):
                             raise Missing(f"{path} 数据类型错误")
                         packet[k] = value
-                if not src.next_cursor:
-                    if isinstance(data, dict) and any(
-                        data.get(k) for k in ("has_more", "hasMore", "next", "nextCursor", "next_cursor", "next_page")
-                    ):
-                        raise Missing("存在未读取的分页，请配置游标")
-                    if (
-                        isinstance(data, dict)
-                        and src.collection
-                        and type(data.get("total")) is int
-                        and data["total"] != len(packet["rows"])
-                    ):
-                        raise Missing("集合总数与读取条数不符")
+                cursor = _next_page(data, src, packet)
+                if cursor is None:
                     break
-                prefix, _, tail = src.next_cursor.rpartition(".")
-                container = read(data, prefix)
-                if not isinstance(container, dict) or tail not in container:
-                    raise Missing("缺少分页结束标志")
-                cursor = container[tail]
-                if cursor is None or cursor == "":
-                    if container.get("has_more") or container.get("hasMore"):
-                        raise Missing("仍有下一页但缺少游标")
-                    break
-                if type(cursor) not in (int, str) or len(str(cursor)) > 300 or str(cursor) in cursors:
+                if not src.cursor_param or str(cursor) in cursors:
                     raise Missing("分页游标无效或发生循环")
                 cursors.add(str(cursor))
                 query[src.cursor_param] = str(cursor)
             else:
                 raise Missing(f"超过 {MAX_PAGES} 页，未验证到末页")
-        if src.total and packet["total"] != len(packet["rows"]):
+        if "total" in packet and packet["total"] != len(packet["rows"]):
             raise Missing("完整条数核对失败")
 
     def _page(self, src: Source, packet: dict, url: str) -> None:

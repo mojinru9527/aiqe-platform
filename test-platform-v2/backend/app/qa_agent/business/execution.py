@@ -153,9 +153,16 @@ def load_frozen(db: Session, project_id: int, run_id: str) -> tuple[KnowledgeSco
     return scope, original, previous, stored
 
 
+def comparison_changed(before: dict, after: dict) -> bool:
+    # JSON booleans and numbers must remain distinct even when both checks block.
+    fields = ("status", "expected", "actual")
+    return stable_digest([before.get(k) for k in fields]) != stable_digest([after.get(k) for k in fields])
+
+
 def require_same_projection(original: FrozenPlan, target: Definition) -> None:
     if (
-        original.definition.sources != target.sources
+        stable_digest([s.model_dump(mode="json") for s in original.definition.sources])
+        != stable_digest([s.model_dump(mode="json") for s in target.sources])
         or original.definition.lines != target.lines
         or original.definition.identity != target.identity
         or original.definition.line_key != target.line_key
@@ -181,9 +188,7 @@ def recompute(db: Session, project_id: int, run_id: str, *, use_current: bool) -
     before = {c["id"]: c for c in result["checks"]}
     after = {c["id"]: c for c in calculated["checks"]}
     changed = [
-        key
-        for key in sorted(set(before) | set(after))
-        if any(before.get(key, {}).get(k) != after.get(key, {}).get(k) for k in ("status", "expected", "actual"))
+        key for key in sorted(set(before) | set(after)) if comparison_changed(before.get(key, {}), after.get(key, {}))
     ]
     return {
         "run_id": run_id,
