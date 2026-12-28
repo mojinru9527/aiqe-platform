@@ -11,6 +11,7 @@ import { assertionCounts, assertionLabel, assertionResult } from '../assertionRe
 import { AssertionCounts } from '../components/AssertionStatus'
 import { AgentLogsDrawer } from '../components/AgentLogsDrawer'
 import { BusinessKnowledge } from '../components/BusinessKnowledge'
+import { BusinessReport } from '../components/BusinessReport'
 import { BusinessEditor } from '../components/BusinessEditor'
 import { BusinessFrames } from '../components/BusinessFrames'
 import { BusinessImport } from '../components/BusinessImport'
@@ -55,6 +56,26 @@ function setup() {
 
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 describe('业务知识在测试中的使用边界', () => {
+  it('在摘要区分各明细的同名检查，保留行号中的连接符', () => {
+    const checks = [
+      { id: 'count-A-1', label: '核对数量', kind: 'sum', status: 'FAIL', expected: 2, actual: 3 },
+      { id: 'count-B', label: '核对数量', kind: 'sum', status: 'FAIL', expected: 3, actual: 2 },
+      { id: 'source-other', label: '关联缺失', status: 'BLOCKED' },
+    ]
+    const snapshot = {
+      ...scope, run_id: 'test-report',
+      session: { planning_provenance: { business_binding: {
+        ...live.definition, lines: 'items', line_key: 'lineNo', subject: 'R49', edge_ids: [4],
+      } } },
+      report: { sub_goal_results: [{ mode: 'business_check', evidence: { business_result: { checks } } }] },
+    } as unknown as UnifiedRunSnapshot
+    render(<BusinessReport snapshot={snapshot} />, { wrapper: setup() })
+    expect(screen.getByText('按 items 逐行核对 · 行号 lineNo')).toBeTruthy()
+    expect(screen.getByText('明细 A-1 · 核对数量').closest('summary')?.textContent).toContain('实测 3')
+    expect(screen.getByText('明细 B · 核对数量').closest('summary')?.textContent).toContain('实测 2')
+    expect(screen.getByText('关联缺失')).toBeTruthy()
+  })
+
   it('缺少证据和跳过不计作业务失败，步骤计数与日志状态一致', () => {
     const assertions = [
       { passed: false, status: 'BLOCKED', label: '回单未找到' },

@@ -327,8 +327,10 @@ def test_model_can_propose_unequal_key_names_but_cannot_weaken_obligations(monke
         "/objects/{object_no}": {
             "params": [{"name": "object_no", "in": "path"}],
             "fields": [
-                {"path": "object_no", "type": "string"}, {"path": "card_id", "type": "string"},
-                {"path": "units", "type": "integer"}, {"path": "closed_at", "format": "date-time"},
+                {"path": "object_no", "type": "string"},
+                {"path": "card_id", "type": "string"},
+                {"path": "units", "type": "integer"},
+                {"path": "closed_at", "format": "date-time"},
             ],
         },
         "/readers/{reader_ref}/statement": {
@@ -346,13 +348,22 @@ def test_model_can_propose_unequal_key_names_but_cannot_weaken_obligations(monke
     }
     monkeypatch.setattr(drafting, "catalog", lambda pack: api)
     monkeypatch.setattr(llm_brain, "_safe_resolve_ai_config", lambda *_: True)
-    args = dict(root="/objects/{object_no}", text="恢复额度必须一次且在45秒内", document_ids=[],
-                title="额度验收", label="凭证号", aliases=["归还检查"], prefix="L-", use_model=True)
+    args = dict(
+        root="/objects/{object_no}",
+        text="恢复额度必须一次且在45秒内",
+        document_ids=[],
+        title="额度验收",
+        label="凭证号",
+        aliases=["归还检查"],
+        prefix="L-",
+        use_model=True,
+    )
     link = {"path": "/readers/{reader_ref}/statement", "field": "reader_ref", "main": "card_id"}
     model = {"terms": ["恢复额度", "模型猜的"], "links": [link]}
 
     def chat(*_, **kwargs):
         import json
+
         data = json.loads(kwargs["user_message"])
         assert "event_id" not in data["candidates"][link["path"]]
         return {"content": json.dumps(model, ensure_ascii=False)}
@@ -369,8 +380,12 @@ def test_model_can_propose_unequal_key_names_but_cannot_weaken_obligations(monke
     assert rule.checks[-1].seconds == 45
     with pytest.raises(ValueError, match="assertion lost"):
         model_hints.preserve_obligations(result["draft"], {**result["draft"], "checks": result["draft"]["checks"][:1]})
-    for change in ({"checks": []}, {"links": [{**link, "main": "invented"}]},
-                   {"links": [{**link, "field": "event_id"}]}, {"links": [link, {**link, "main": "object_no"}]}):
+    for change in (
+        {"checks": []},
+        {"links": [{**link, "main": "invented"}]},
+        {"links": [{**link, "field": "event_id"}]},
+        {"links": [link, {**link, "main": "object_no"}]},
+    ):
         model.clear()
         model.update(change)
         response = drafting.suggest(db, scope, **args)
@@ -399,8 +414,9 @@ def test_claims_and_higher_limit_do_not_fix_a_real_product_failure(workspace):
     row = db.query(QaDefectLedger).filter_by(fingerprint=fp).one()
     with pytest.raises(APIException):
         update_defect_ledger_status(db, **args, fingerprint=fp, status="VERIFIED_FIXED")
-    reconcile_version_defect_ledger(db, **args, version_id=scope.version_id, current_findings=[],
-                                    verified_passed_fingerprints=[fp])
+    reconcile_version_defect_ledger(
+        db, **args, version_id=scope.version_id, current_findings=[], verified_passed_fingerprints=[fp]
+    )
     assert row.status == "OPEN"
     candidate = amend(db, scope, first.id, "时限改为46秒", actor="qa")
     review(db, scope, candidate.id, actor="reviewer", action="approve")
@@ -423,9 +439,12 @@ def test_new_reference_cannot_replace_pinned_evidence_before_review(workspace):
     db, scope, run, payload, *_ = workspace
     payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(59)
     args = dict(project_id=scope.project_id, pack_slug=scope.pack_slug, version_id=scope.version_id)
-    create = lambda text, **options: create_custom_knowledge_rule(
-        db, **args, title="取消订单时限", detail=text, applied_by="author", **options
-    )
+
+    def create(text, **options):
+        return create_custom_knowledge_rule(
+            db, **args, title="取消订单时限", detail=text, applied_by="author", **options
+        )
+
     old = create("取消订单须在120秒内处理")
     raw = {**definition(120), "document_ids": [old["id"]]}
     pending = propose(db, scope, Definition.model_validate(raw), actor="qa")
@@ -437,8 +456,9 @@ def test_new_reference_cannot_replace_pinned_evidence_before_review(workspace):
     new = create("取消订单时限改为45秒")
     repeat = create("取消订单时限改为45秒")
     assert repeat["id"] == new["id"] and repeat["duplicate"] and not repeat["learning"]
-    assert [item["id"] for item in effective_catalog(db, **args, environment="test")
-            if item["title"] == "取消订单时限"] == [new["id"]]
+    assert [
+        item["id"] for item in effective_catalog(db, **args, environment="test") if item["title"] == "取消订单时限"
+    ] == [new["id"]]
     assert approved.graph["source_id"] in scope.sources(db)
     assert run(instruction)["report"]["release_verdict"] == "GO"
     candidate = new["learning"][0]
@@ -464,8 +484,13 @@ def test_explicit_version_import_uses_fresh_edges_and_independent_review(workspa
     base = baseline(db, original)
     second = create_release_version(db, project_id=1, version_code="2", title="下个版本", pack_slug="shop")
     target = replace(original, version_id=second["id"])
-    for wrong in (original, replace(target, project_id=2), replace(target, pack_slug="other"),
-                  replace(target, environment="prod"), replace(target, version_id=None)):
+    for wrong in (
+        original,
+        replace(target, project_id=2),
+        replace(target, pack_slug="other"),
+        replace(target, environment="prod"),
+        replace(target, version_id=None),
+    ):
         with pytest.raises(APIException):
             source_revision(db, wrong, base.id)
     assert not view(db, target)["revisions"]
@@ -507,13 +532,15 @@ def test_draft_maps_only_known_measures_despite_other_numbers_and_duplicate_desc
         "/note": {
             "params": [{"name": "id", "in": "query", "required": True}],
             "fields": [
-                {"path": "id", "type": "string"}, {"path": "status", "description": "状态", "type": "string"},
+                {"path": "id", "type": "string"},
+                {"path": "status", "description": "状态", "type": "string"},
                 {"path": "declared", **main["declared"]},
             ],
         },
         "/lines": {
             "fields": [
-                {"path": "items[].id", "type": "string"}, {"path": "items[].accepted", **related["accepted"]},
+                {"path": "items[].id", "type": "string"},
+                {"path": "items[].accepted", **related["accepted"]},
                 {"path": "items[].latency", **numeric},
             ],
         },
@@ -545,8 +572,14 @@ def test_failed_report_commit_never_publishes_go_or_keeps_orphan_signals(workspa
     monkeypatch.setattr(runtime._executor, "submit", lambda fn: fn())
     monkeypatch.setattr(runtime, "_persist_session", fail_commit)
     queued = runtime.start_run(
-        db, project_id=1, pack_slug=scope.pack_slug, instruction="核对退回 QY-731",
-        user_id=3, version_id=scope.version_id, sync_mode=False, http_client_factory=factory,
+        db,
+        project_id=1,
+        pack_slug=scope.pack_slug,
+        instruction="核对退回 QY-731",
+        user_id=3,
+        version_id=scope.version_id,
+        sync_mode=False,
+        http_client_factory=factory,
     )
     snap = runtime.get_run_snapshot(db, project_id=1, run_id=queued["run_id"])
     assert snap["status"] == "FAILED" and not snap["report"]
@@ -597,8 +630,14 @@ def test_sqlite_wal_report_serializes_competitor_before_learning(workspace, monk
     try:
         with Session(engine) as worker:
             response = runtime.start_run(
-                worker, project_id=1, pack_slug=scope.pack_slug, instruction="核对退回 QY-731",
-                user_id=3, version_id=scope.version_id, sync_mode=True, http_client_factory=factory,
+                worker,
+                project_id=1,
+                pack_slug=scope.pack_slug,
+                instruction="核对退回 QY-731",
+                user_id=3,
+                version_id=scope.version_id,
+                sync_mode=True,
+                http_client_factory=factory,
             )
             assert attempts == [sqlite3.SQLITE_BUSY]
             assert response["status"] == "COMPLETED"
@@ -633,7 +672,6 @@ def test_pending_proposal_and_review_follow_caller_rollback(workspace):
     assert db.scalars(scoped(scope).filter_by(status="pending")).one().id == next_id
 
 
-
 def _movement_catalog(*, change: bool, variant: str = "") -> list[dict]:
     def fields(names, prefix=""):
         return [{"path": prefix + n, "type": "integer" if n == "points" else "string"} for n in names]
@@ -642,17 +680,25 @@ def _movement_catalog(*, change: bool, variant: str = "") -> list[dict]:
         return [{"name": key, "in": "path", "required": True, "type": "string"}]
 
     current = "debit_id" if change else "order_no"
-    result = [{
-        "method": "GET", "path": "/api/ledger/{member}", "summary": "积分冲正记录",
-        "params": path("member"), "fields": fields([current, "account_id", "event", "points", "at", "id"], "entries[]."),
-    }]
+    result = [
+        {
+            "method": "GET",
+            "path": "/api/ledger/{member}",
+            "summary": "积分冲正记录",
+            "params": path("member"),
+            "fields": fields([current, "account_id", "event", "points", "at", "id"], "entries[]."),
+        }
+    ]
     if change:
         names = ["order_no", "debit_id"] + ([] if variant == "single" else ["account_id"])
         if variant == "missing_identity":
             names.remove("order_no")
         debit = {
-            "method": "GET", "path": "/api/debits/{order_no}", "summary": "按原单查扣减单",
-            "params": path("order_no"), "fields": fields(names),
+            "method": "GET",
+            "path": "/api/debits/{order_no}",
+            "summary": "按原单查扣减单",
+            "params": path("order_no"),
+            "fields": fields(names),
         }
         if variant == "amount":
             debit["fields"] = fields(["order_no", "account_id", "points"])
@@ -669,10 +715,19 @@ def _movement_catalog(*, change: bool, variant: str = "") -> list[dict]:
 
 
 def _import_movement(db, scope, endpoints):
-    return complete(db, 1, 1, IntakeRequest(
-        slug="shop", mode="supplement", display_name="关联改版", version_id=scope.version_id,
-        urls={"api_url": "https://shop.example.test/api"}, endpoints=endpoints,
-    ))
+    return complete(
+        db,
+        1,
+        1,
+        IntakeRequest(
+            slug="shop",
+            mode="supplement",
+            display_name="关联改版",
+            version_id=scope.version_id,
+            urls={"api_url": "https://shop.example.test/api"},
+            endpoints=endpoints,
+        ),
+    )
 
 
 def _movement_rule():
@@ -682,7 +737,9 @@ def _movement_rule():
     return original
 
 
-@pytest.mark.parametrize("variant", ["single", "missing_identity", "amount", "wrong_type", "account_only", "collection", "ambiguous"])
+@pytest.mark.parametrize(
+    "variant", ["single", "missing_identity", "amount", "wrong_type", "account_only", "collection", "ambiguous"]
+)
 def test_relation_change_does_not_guess_an_intermediate_record(variant):
     from app.qa_agent.business.drift import _adapt
 
@@ -722,7 +779,10 @@ def test_missing_order_id_learns_a_reviewed_two_hop_relationship(workspace, ambi
     pending = db.scalars(scoped(scope).filter_by(status="pending")).one()
     assert pending.parent_id == first.id and pending.definition["checks"] == first.definition["checks"]
     assert pending.provenance["bridges"][0]["key"] == "debit_id"
-    assert pending.definition["sources"][-2]["joins"] == {"order_no": "order.order_no", "account_id": "order.account_id"}
+    assert pending.definition["sources"][-2]["joins"] == {
+        "order_no": "order.order_no",
+        "account_id": "order.account_id",
+    }
     approved = review(db, scope, pending.id, action="approve", actor="lead")
     assert len(approved.graph["edge_ids"]) == 5
     actual = run(prompt)
@@ -741,7 +801,6 @@ def test_missing_order_id_learns_a_reviewed_two_hop_relationship(workspace, ambi
     assert run(prompt)["report"]["release_verdict"] != "GO"
 
 
-
 def test_only_changed_operations_appear_in_review_without_document_digest_noise():
     from app.qa_agent.business.drift import _adapt
 
@@ -754,3 +813,127 @@ def test_only_changed_operations_appear_in_review_without_document_digest_noise(
     delta = _adapt(raw, before, after)
     assert delta["paths"] == ["/api/ledger/{member}"]
     assert delta["bridges"][0]["path"] == "/api/debits/{order_no}"
+
+
+def _line_catalog():
+    def operation(names, params):
+        return {
+            "params": [{"name": name, "in": "path", "required": True} for name in params],
+            "fields": [
+                {"path": path, "type": "integer" if label else "string", "description": label or path}
+                for path, label in names.items()
+            ],
+        }
+
+    parent = {"orderNo": "", "accountId": "", "state": "", "total": "订单总数"}
+    detail = {"entries[].row_no": "", "entries[].sku": "", "entries[].quantity": "应发数量"}
+    keys = {"orderNo": "", "accountId": "", "row_no": "", "sku": ""}
+    return {
+        "/orders/{orderNo}": operation({**parent, **detail}, ["orderNo"]),
+        "/shipments/{orderNo}/{row_no}": operation({**keys, "sent": "实发数量"}, ["orderNo", "row_no"]),
+    }
+
+
+def _line_draft(catalog, requirement="只对 state=PAID 的订单逐行核对。实发数量应等于应发数量。"):
+    from app.qa_agent.business.drafting import _build
+
+    return _build(catalog, "/orders/{orderNo}", requirement, "发货验证", ["发货核对"], "订单", "QY-", [])
+
+
+def test_suggested_line_checks_compare_each_row_and_reject_wrong_owner():
+    from tests.test_business_checks import execute
+
+    draft, notes = _line_draft(_line_catalog())
+    assert notes == []
+    rule = Definition.model_validate(draft)
+    assert not rule.sources[0].collection and not rule.sources[0].rows
+    assert (rule.identity, rule.lines, rule.line_key) == ("orderNo", "entries", "row_no")
+    assert rule.applies == {"state": "PAID"}
+    assert rule.sources[1].joins == {
+        "orderNo": "main.orderNo",
+        "accountId": "main.accountId",
+        "row_no": "line.row_no",
+        "sku": "line.sku",
+    }
+    assert rule.sources[1].bindings == {"orderNo": "main.orderNo", "row_no": "line.row_no"}
+    assert rule.checks[0].reference == "line.quantity"
+    root = {"orderNo": "QY-731", "accountId": "A"}
+    lines = [{"row_no": "a", "sku": "S", "quantity": 2}, {"row_no": "b", "sku": "T", "quantity": 3}]
+    payload = {
+        "/api/orders/QY-731": {**root, "entries": lines, "total": 5, "state": "PAID"},
+        "/api/shipments/QY-731/a": {**root, **lines[0], "sent": 3},
+        "/api/shipments/QY-731/b": {**root, **lines[1], "sent": 2},
+    }
+    result = execute(payload, rule=draft)
+    failures = {c["id"]: (c["expected"], c["actual"]) for c in result["checks"] if c["status"] == "FAIL"}
+    assert failures == {"comparison_0-a": (2, 3), "comparison_0-b": (3, 2)}
+    from app.qa_agent.business.evaluate import assertion_title
+
+    assert [assertion_title(c) for c in result["checks"] if c["status"] == "FAIL"] == [
+        "明细 a · 核对实发数量",
+        "明细 b · 核对实发数量",
+    ]
+    lines.reverse()
+    payload["/api/shipments/QY-731/a"]["sent"] = 2
+    payload["/api/shipments/QY-731/b"]["sent"] = 3
+    assert execute(payload, rule=draft)["outcome"] == "PASS"
+    payload["/api/shipments/QY-731/b"]["accountId"] = "B"
+    assert execute(payload, rule=draft)["outcome"] == "BLOCKED"
+
+
+@pytest.mark.parametrize("variant", ["ambiguous_key", "ambiguous_rows", "no_identity", "no_line", "unknown_type"])
+def test_no_global_substitution_when_line_identity_is_ambiguous(variant):
+    catalog = _line_catalog()
+    parent, child = list(catalog.values())
+    if variant == "ambiguous_key":
+        parent["fields"].append({"path": "entries[].lineId", "type": "integer"})
+    elif variant == "ambiguous_rows":
+        parent["fields"].append({"path": "parts[].lineId", "type": "integer"})
+    elif variant == "unknown_type":
+        next(f for f in parent["fields"] if f["path"].endswith(".row_no"))["type"] = "number"
+    else:
+        field = "orderNo" if variant == "no_identity" else "row_no"
+        child["fields"] = [f for f in child["fields"] if f["path"] != field]
+    draft, notes = _line_draft(catalog)
+    assert not draft["checks"] and len(draft["sources"]) == 1
+    assert notes
+
+
+def test_explicit_main_criteria_are_not_assigned_to_incidental_arrays():
+    draft, _ = _line_draft(_line_catalog(), "state 应为 PAID。")
+    assert draft["identity"] == "orderNo" and not draft.get("lines")
+    assert draft["checks"][0]["field"] == "state" and draft["checks"][0]["source"] == "main"
+
+
+@pytest.mark.parametrize("variant", ["rename", "remove", "wrong_type", "ambiguous", "change_identity"])
+def test_line_renames_are_scoped_and_protected(variant):
+    from copy import deepcopy
+    from app.qa_agent.business.drift import _adapt
+
+    original = _line_catalog()
+    draft, _ = _line_draft(original)
+    data = Definition.model_validate(draft).model_dump(mode="json")
+    changed = deepcopy(original)
+    fields = changed["/orders/{orderNo}"]["fields"]
+    if variant == "change_identity":
+        fields[0]["path"] = "serial"
+        delta = _adapt(data, original, changed)
+        assert delta["renames"] == {"main": {"orderNo": "serial"}}
+        assert data["identity"] == "serial" and data["sources"][1]["joins"]["orderNo"] == "main.serial"
+        return
+    if variant == "remove":
+        fields.pop()
+    elif variant == "wrong_type":
+        fields[-1]["type"] = "string"
+    else:
+        fields[-1]["path"] = "entries[].due"
+        if variant == "ambiguous":
+            fields.append({**fields[-1], "path": "entries[].reserved"})
+    if variant != "rename":
+        with pytest.raises(ValueError):
+            _adapt(data, original, changed)
+        return
+    delta = _adapt(data, original, changed)
+    assert delta["renames"] == {"line": {"quantity": "due"}}
+    assert data["checks"][0]["reference"] == "line.due"
+    assert data["sources"] == Definition.model_validate(draft).model_dump(mode="json")["sources"]

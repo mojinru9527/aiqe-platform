@@ -12,6 +12,7 @@ function Plan({ binding }: { binding: Binding }) {
       <strong>{binding.title}</strong><GlassBadge tone="accent">{binding.subject}</GlassBadge>
       <span>{binding.revision ? '修订 ' + binding.revision.slice(0, 8) : '本次明确预期'}</span>
     </div>
+    {binding.lines && <p>按 {binding.lines} 逐行核对 · 行号 {binding.line_key}</p>}
     {!!binding.matched_aliases?.length && <p>命中叫法 · {binding.matched_aliases.join('、')}</p>}
     {binding.missing?.map(m => <p key={m} className="font-medium">缺证 · {m}</p>)}
     <details className="space-y-2">
@@ -45,12 +46,18 @@ export function BusinessPreview({ body }: { body: Scope & PreviewInput }) {
 }
 
 const names = { PASS: '通过', FAIL: '失败', BLOCKED: '缺证' }
+function checkTitle(row: VerdictRow) {
+  // Rule identifiers cannot contain a hyphen. Preserve the entire line key after it.
+  const separator = row.id.indexOf('-')
+  if (!row.kind || separator < 0) return row.label
+  return '明细 ' + row.id.slice(separator + 1) + ' · ' + row.label
+}
 function Checks({ rows }: { rows: VerdictRow[] }) {
   return <div className="space-y-2">{rows.map((row, index) => (
     <details key={row.id + index} className="glass-sub space-y-2 rounded-xl p-2.5" open={row.status === 'FAIL' || undefined}>
       <summary className="cursor-pointer break-words">
         <GlassBadge tone={row.status === 'PASS' ? 'success' : row.status === 'FAIL' ? 'danger' : 'warning'}>{names[row.status]}</GlassBadge>
-        {' '}<strong>{row.label}</strong>
+        {' '}<strong className="break-all">{checkTitle(row)}</strong>
         <span className="mt-1 block whitespace-pre-wrap break-all">{row.expected != null || row.actual != null
           ? '预期 ' + display(row.expected) + '　实测 ' + display(row.actual) + (row.kind === 'elapsed_lte' ? ' 秒' : '')
           : row.reason}</span>

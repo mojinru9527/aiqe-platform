@@ -310,6 +310,8 @@ def decide(
             "sources": [s.model_dump(mode="json", exclude_none=True) for s in plan.definition.sources],
             "checks": [c.model_dump(mode="json", exclude_none=True) for c in plan.definition.checks],
             "identity": plan.definition.identity,
+            "lines": plan.definition.lines,
+            "line_key": plan.definition.line_key,
             "applies": plan.definition.applies,
             "edge_ids": [e["id"] for e in plan.graph],
             "digest": plan.digest(),

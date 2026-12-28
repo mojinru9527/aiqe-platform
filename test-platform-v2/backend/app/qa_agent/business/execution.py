@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
 from app.qa_agent.business.contracts import Definition, FrozenPlan
-from app.qa_agent.business.evaluate import evaluate
+from app.qa_agent.business.evaluate import assertion_title, evaluate
 from app.qa_agent.business.observations import Collector, replay_reader
 from app.qa_agent.business.registry import build_plan, current, invalid, verify_plan
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
@@ -96,7 +96,13 @@ def run_business(
         return blocked("字段脱敏后无法重算，需改用非敏感的业务标识")
     evaluated["artifact_id"] = evidence["id"]
     assertions = [
-        {**c, "passed": c["status"] == "PASS", "artifact_id": evidence["id"], "message": c.get("reason", c["label"])}
+        {
+            **c,
+            "label": assertion_title(c),
+            "passed": c["status"] == "PASS",
+            "artifact_id": evidence["id"],
+            "message": c.get("reason", assertion_title(c)),
+        }
         for c in evaluated["checks"]
     ]
     failed = [c for c in assertions if c["status"] == "FAIL"]

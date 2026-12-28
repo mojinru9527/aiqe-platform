@@ -63,6 +63,12 @@ def _time(text: Any) -> datetime:
         raise Missing("需要包含时区的 ISO 8601 时间") from exc
 
 
+def assertion_title(check: dict) -> str:
+    """Expose the line in logs and defects without changing signed check data."""
+    line = check["id"].partition("-")[2] if check.get("kind") else ""
+    return f"明细 {line[:80]} · {check['label']}" if line else check["label"]
+
+
 def fields_used(rule: Definition) -> dict[str, set[str]]:
     """An evidence snapshot contains only fields referenced by the reviewed contract."""
     fields = {src.name: set(src.filters) | set(src.joins) for src in rule.sources}

@@ -286,6 +286,7 @@ def test_each_line_is_independent_and_no_netting():
     data["/api/stock/LT-8"]["released"] = 2
     assert execute(data, rule=rule)["outcome"] == "PASS"
     from app.qa_agent.business.findings import _obligation
+
     original = _obligation(rule, {"id": "qty-a"})
     changed = {**rule, "checks": [{**rule["checks"][0], "field": "planned"}]}
     assert _obligation(changed, {"id": "qty-a"}) != original

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
 from app.qa_agent.business.contracts import Definition, Source
-from app.qa_agent.business.drafting import _fields, _key_field, _parameter_names, check_label
+from app.qa_agent.business.drafting import _fields, _key_field, _parameter_names, _scalar_fields, check_label
 from app.qa_agent.business.evaluate import fields_used
 from app.qa_agent.business.learning import _record
 from app.qa_agent.business.registry import catalog, dependency_digest, operation_binding, propose, resolve, scoped
@@ -16,12 +16,7 @@ from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 from app.qa_agent.pack_loader import stable_digest
 
 
-def _renames(before: dict, after: dict, rows: str | None) -> dict[str, str]:
-    old_rows, old, _ = _fields(before)
-    new_rows, new, _ = _fields(after)
-    if old_rows != new_rows or old_rows != rows:
-        return {}
-
+def _renames(old: dict, new: dict) -> dict[str, str]:
     def signature(f):
         return (f.get("description"), f.get("type"), f.get("format"))
 
@@ -49,6 +44,8 @@ def _rewrite(data: dict, name: str, changes: dict, fields: dict) -> None:
             raise ValueError("rename collision")
         return result
 
+    if name == "line":
+        data["line_key"] = changes.get(data["line_key"], data["line_key"])
     if data["sources"][0]["name"] == name:
         data["identity"] = changes.get(data["identity"], data["identity"])
         data["applies"] = keys(data["applies"])
@@ -68,9 +65,19 @@ def _rewrite(data: dict, name: str, changes: dict, fields: dict) -> None:
         check["reference"] = rewrite_ref(check["reference"])
 
 
-def _bridge(
-    src: dict, missing: str, old: dict, new: dict, apis: dict, excluded: set[str]
-) -> tuple[dict, str] | None:
+def _update_fields(data: dict, name: str, old: dict, new: dict, mapping: dict) -> list[str]:
+    used = fields_used(Definition.model_validate(data))[name]
+    for key in used & old.keys() & new.keys():
+        if any(old[key].get(k) != new[key].get(k) for k in ("type", "format")):
+            raise ValueError("field type changed")
+    changes = {k: v for k, v in _renames(old, new).items() if k in used}
+    if changes:
+        _rewrite(data, name, changes, new)
+        mapping[name] = changes
+    return sorted((old.keys() - new.keys()) & fields_used(Definition.model_validate(data))[name])
+
+
+def _bridge(src: dict, missing: str, old: dict, new: dict, apis: dict, excluded: set[str]) -> tuple[dict, str] | None:
     """Only propose a single-record intermediate lookup anchored by an old composite join.
 
     Do not fall back to amounts, labels or a shared account. The extra source must
@@ -129,16 +136,24 @@ def _adapt(data: dict, before: dict, after: dict) -> dict:
             continue
         changed.append(path)
         prior, active = before.get(path) or {}, after.get(path) or {}
-        old_rows, old, _ = _fields(prior)
-        new_rows, new, _ = _fields(active)
-        if old_rows != new_rows:
-            raise ValueError("collection shape changed")
-        alterations = _renames(prior, active, src["rows"])
-        if alterations:
-            _rewrite(data, name, alterations, new)
-            mapping[name] = alterations
+        if not prior or not active:
+            raise ValueError("operation removed")
+        if src["collection"]:
+            old_rows, old, _ = _fields(prior)
+            new_rows, new, _ = _fields(active)
+            if old_rows != new_rows:
+                raise ValueError("collection shape changed")
+        else:
+            prefix = src["rows"] + "." if src["rows"] else ""
+            old, new = _scalar_fields(prior, prefix), _scalar_fields(active, prefix)
+            if src is data["sources"][0] and data["lines"]:
+                prefix += data["lines"] + "[]."
+                previous_lines = _scalar_fields(prior, prefix)
+                next_lines = _scalar_fields(active, prefix)
+                if _update_fields(data, "line", previous_lines, next_lines, mapping):
+                    raise ValueError("no unique replacement for detail fields")
+        missing = _update_fields(data, name, old, new, mapping)
         lost = old.keys() - new.keys()
-        missing = sorted(lost & fields_used(Definition.model_validate(data))[name])
         if not missing:
             continue
         link = _bridge(src, missing[0], old, new, after, excluded) if len(missing) == 1 else None
@@ -166,8 +181,10 @@ def learn_contract(db: Session, scope: KnowledgeScope, previous, *, actor: str) 
     for row in rows:
         data = deepcopy(row.definition)
         changed = [
-            src["path"] for src in data["sources"]
-            if src["channel"] == "api" and operation_binding(before.get(src["path"])) != operation_binding(after.get(src["path"]))
+            src["path"]
+            for src in data["sources"]
+            if src["channel"] == "api"
+            and operation_binding(before.get(src["path"])) != operation_binding(after.get(src["path"]))
         ]
         try:
             if (

@@ -110,7 +110,7 @@ export type PreviewInput = {
   parent_run_id?: string
   attachments?: { filename: string; excerpt: string }[]
 }
-export type Binding = Pick<Definition, 'title' | 'identity' | 'rule_key' | 'sources' | 'checks' | 'applies'> & {
+export type Binding = Pick<Definition, 'title' | 'identity' | 'rule_key' | 'sources' | 'checks' | 'applies' | 'lines' | 'line_key'> & {
   revision?: string
   subject: string
   missing: string[]

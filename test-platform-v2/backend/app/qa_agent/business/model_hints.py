@@ -25,9 +25,10 @@ TERM_PROMPT = (
 
 
 def context(apis: dict, root: str, text: str, draft: dict) -> tuple[str, dict]:
-    from .drafting import _fields, _key, _key_field, _match, _parameter_names
+    from .drafting import _fields, _key, _key_field, _match, _parameter_names, _subject_fields
 
-    _, fields, _ = _fields(apis[root])
+    _, fields, _ = _subject_fields(apis[root])
+    detail = _fields(apis[root])[1] if draft.get("lines") else {}
     keys = {k: f.get("description", "") for k, f in fields.items() if _key_field(k) or k == draft["identity"]}
     candidates = {}
     for path, item in apis.items():
@@ -40,6 +41,7 @@ def context(apis: dict, root: str, text: str, draft: dict) -> tuple[str, dict]:
             for k in sorted(set(params) | set(rows))
             if (_key_field(k) or k in params)
             and not _match(k, fields)
+            and not _match(k, detail)
             and not (many and _key(k) in ("id", "eventid", "entryid"))
         }
         if missing:
@@ -90,6 +92,8 @@ def validated_hints(answer: dict, payload: dict) -> tuple[list[str], dict]:
 def preserve_obligations(draft: dict, updated: dict) -> dict:
     """No model hint may silently remove a required source, join, or expectation."""
     approved = Definition.model_validate(updated)
+    if approved.lines != draft.get("lines") or approved.line_key != draft.get("line_key"):
+        raise ValueError("line identity changed")
     now = {s.path: s for s in approved.sources}
     for source in draft["sources"]:
         if source["path"] not in now:
@@ -100,6 +104,7 @@ def preserve_obligations(draft: dict, updated: dict) -> dict:
 
     def obligations(rule):
         paths = {s["name"]: s["path"] for s in rule["sources"]}
+        paths["line"] = "line"
         return {
             (paths[c["source"]], c["kind"], c.get("field"), c.get("reference"), c.get("seconds"), c.get("expected"))
             for c in rule["checks"]

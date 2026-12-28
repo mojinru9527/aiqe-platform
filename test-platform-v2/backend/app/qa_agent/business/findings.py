@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.models.qa_governance import QaDefectLedger
 from app.qa_agent import governance_store
+from app.qa_agent.business.evaluate import assertion_title
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 from app.qa_agent.pack_loader import stable_digest
 
@@ -69,8 +70,9 @@ def reconcile(db: Session, scope: KnowledgeScope, run_id: str, goal, result: dic
                     "verified_revision": plan["revision"],
                 }
             continue
-        reason = f"{check['label']} · 应为 {check.get('expected')}，实测 {check.get('actual')}"[:500]
-        title = f"{rule['title']} · {plan['subject']} · {check['label']}"[:260]
+        label = assertion_title(check)
+        reason = f"{label} · 应为 {check.get('expected')}，实测 {check.get('actual')}"[:500]
+        title = f"{rule['title']} · {plan['subject']} · {label}"[:260]
         proof = {
             "run_id": run_id,
             "obligation": obligation,

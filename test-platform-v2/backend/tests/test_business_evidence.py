@@ -1,4 +1,5 @@
 """A transport observation cannot answer a business question."""
+
 import asyncio
 import json
 
@@ -52,21 +53,29 @@ def pack():
     return discover_packs()["demo-webapp"]
 
 
-@pytest.mark.parametrize("instruction", [
-    "只读核验撤单后库存回补与积分流水是否符合规则。",
-    "核验首页连通性并确认全部会员退款没有重复",
-    "Check that the reserved ticket was issued exactly once.",
-])
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "只读核验撤单后库存回补与积分流水是否符合规则。",
+        "核验首页连通性并确认全部会员退款没有重复",
+        "Check that the reserved ticket was issued exactly once.",
+    ],
+)
 def test_baseline_cannot_sign_an_unmapped_goal(db_session, pack, instruction, tmp_path, monkeypatch):
     calls = []
 
     def ping(req):
         calls.append(req.url)
-        return httpx.Response(200, headers={"X-Content-Type-Options": "nosniff", "Strict-Transport-Security": "max-age=100"})
+        return httpx.Response(
+            200, headers={"X-Content-Type-Options": "nosniff", "Strict-Transport-Security": "max-age=100"}
+        )
 
     monkeypatch.setattr(ai_client, "resolve_config", lambda *_a, **_kw: None)
     runner = build_react_runner(
-        db_session, 1, run_id="test", artifacts_root=tmp_path,
+        db_session,
+        1,
+        run_id="test",
+        artifacts_root=tmp_path,
         http_client_factory=lambda t: httpx.Client(transport=httpx.MockTransport(ping)),
     )
     goal = SubGoalSpec(sub_goal_id="a", title=instruction, mode="react_subgoal", target_ref="react:bounded_readonly")
@@ -75,33 +84,44 @@ def test_baseline_cannot_sign_an_unmapped_goal(db_session, pack, instruction, tm
 
 
 def test_no_learning_from_probes():
-    payload = {"report": {"sub_goal_results": [{"outcome": "PASS", "title": "检查退款",
-               "evidence": {"summary": {"mode": "deterministic_baseline"}}}]}}
+    payload = {
+        "report": {
+            "sub_goal_results": [
+                {"outcome": "PASS", "title": "检查退款", "evidence": {"summary": {"mode": "deterministic_baseline"}}}
+            ]
+        }
+    }
     assert not derive_run_feedback_candidates(payload, pack_slug="retail")
 
 
 def test_evidence_ids_and_payloads_survive_repeated_names(tmp_path):
     a, b = ArtifactRecorder("run-first", tmp_path), ArtifactRecorder("run-second", tmp_path)
-    items = [rec.save_bytes("step", "image.png", "shot", "image/png", bytes([i]))
-             for i, rec in enumerate([a, a, b])]
+    items = [rec.save_bytes("step", "image.png", "shot", "image/png", bytes([i])) for i, rec in enumerate([a, a, b])]
     assert len({row["id"] for row in items}) == 3
     from pathlib import Path
+
     assert [Path(row["path"]).read_bytes()[0] for row in items] == [0, 1, 2]
 
 
 @pytest.mark.parametrize("claimed", ["PASS", "FAIL"])
 def test_read_does_not_establish_an_arbitrary_verdict(db_session, pack, tmp_path, monkeypatch, claimed):
-    turns = iter([
-        {"action": "call_readonly_api", "args": {"path": "/record/123"}},
-        {"action": "finish", "args": {"verdict": claimed, "summary": "已证明全链路"}},
-    ])
-    monkeypatch.setattr(ai_client, "chat_completions_full",
-                        lambda *_a, **_kw: {"content": json.dumps(next(turns))})
+    turns = iter(
+        [
+            {"action": "call_readonly_api", "args": {"path": "/record/123"}},
+            {"action": "finish", "args": {"verdict": claimed, "summary": "已证明全链路"}},
+        ]
+    )
+    monkeypatch.setattr(ai_client, "chat_completions_full", lambda *_a, **_kw: {"content": json.dumps(next(turns))})
     result = react_agent.run_react_qa_session(
-        db_session, 1, pack, run_id="read", artifacts_root=tmp_path,
+        db_session,
+        1,
+        pack,
+        run_id="read",
+        artifacts_root=tmp_path,
         instruction="按规则检查记录 123 对应的所有关联交易是否重复",
-        http_client_factory=lambda t: httpx.Client(transport=httpx.MockTransport(
-            lambda r: httpx.Response(200, json={"id": "123", "state": "DONE"}))),
+        http_client_factory=lambda t: httpx.Client(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"id": "123", "state": "DONE"}))
+        ),
     )
     assert result.outcome == "BLOCKED"
     assert "已证明全链路" not in result.summary["agent_summary"]
@@ -110,6 +130,7 @@ def test_read_does_not_establish_an_arbitrary_verdict(db_session, pack, tmp_path
 def test_corrupted_or_ambiguous_artifacts_are_not_served(tmp_path, db_session, monkeypatch):
     from app.models.qa_governance import QaOrchestrationSessionRecord
     from app.qa_agent.engine import runtime
+
     monkeypatch.setattr(runtime, "default_artifacts_root", lambda: tmp_path)
     row = QaOrchestrationSessionRecord(project_id=1, session_id="run", pack_slug="demo-webapp")
     db_session.add(row)
@@ -131,14 +152,17 @@ def test_corrupted_or_ambiguous_artifacts_are_not_served(tmp_path, db_session, m
         rt.get_run_artifact_file(db_session, project_id=1, run_id="run", artifact_id=b["id"])
 
 
-@pytest.mark.parametrize(("question", "expected", "hosts"), [
-    ("检查首页连通性", "PASS", ["app.example.test"]),
-    ("检查首页安全头", "FAIL", ["app.example.test"]),
-    ("检查API连通性", "FAIL", ["api.example.test"]),
-    ("检查首页和接口连通性", "FAIL", ["api.example.test", "app.example.test"]),
-    ("检查首页是否泄露敏感信息", "BLOCKED", []),
-    ("检查首页连通性并核验退款", "BLOCKED", []),
-])
+@pytest.mark.parametrize(
+    ("question", "expected", "hosts"),
+    [
+        ("检查首页连通性", "PASS", ["app.example.test"]),
+        ("检查首页安全头", "FAIL", ["app.example.test"]),
+        ("检查API连通性", "FAIL", ["api.example.test"]),
+        ("检查首页和接口连通性", "FAIL", ["api.example.test", "app.example.test"]),
+        ("检查首页是否泄露敏感信息", "BLOCKED", []),
+        ("检查首页连通性并核验退款", "BLOCKED", []),
+    ],
+)
 def test_entrance_and_requested_obligations_are_explicit(question, expected, hosts, pack, db_session, monkeypatch):
     calls = []
 
@@ -147,8 +171,9 @@ def test_entrance_and_requested_obligations_are_explicit(question, expected, hos
         return httpx.Response(200 if req.url.host == "app.example.test" else 503, text="OK")
 
     monkeypatch.setattr(ai_client, "resolve_config", lambda *_a, **_kw: None)
-    run = build_react_runner(db_session, 1, run_id="scope",
-                             http_client_factory=lambda _: httpx.Client(transport=httpx.MockTransport(fetch)))
+    run = build_react_runner(
+        db_session, 1, run_id="scope", http_client_factory=lambda _: httpx.Client(transport=httpx.MockTransport(fetch))
+    )
     goal = SubGoalSpec(sub_goal_id="a", title=question, mode="react_subgoal", target_ref="react:bounded_readonly")
     out = asyncio.run(run(pack, goal))
     assert calls == hosts, out

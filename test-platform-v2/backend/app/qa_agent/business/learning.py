@@ -220,7 +220,10 @@ def learn_page_links(db: Session, scope: KnowledgeScope, hints: list[str]) -> li
             endpoint
             for endpoint, pattern in paths.items()
             if len(pattern) == len(segments)
-            and all((bool(actual) if part is None else part == actual) for actual, part in zip(segments, pattern, strict=True))
+            and all(
+                (bool(actual) if part is None else part == actual)
+                for actual, part in zip(segments, pattern, strict=True)
+            )
         ]
         if len(candidates) == 1:
             matches.add(candidates[0])

@@ -14,6 +14,7 @@ from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 from app.qa_agent.pack_loader import stable_digest
 
 _TIME = re.compile(r"(\d{1,8})\s*(秒|分钟|小时|seconds?|minutes?|hours?)", re.I)
+_PER_LINE = re.compile(r"逐行|每一?行|逐条明细|每一?(?:条|项)明细|按行核对|(?:each|per)\s+line\b", re.I)
 _ONCE = re.compile(r"仅一|一次|一笔|唯一|恰好一|只能一|exactly once|only once", re.I)
 
 
@@ -59,22 +60,59 @@ def _match(name: str, fields: dict[str, dict]) -> str | None:
     )
 
 
+def _scalar_fields(op: dict, prefix: str = "") -> dict:
+    """Return scalar paths at one level, never flatten a nested collection."""
+    return {
+        f["path"].removeprefix(prefix): f
+        for f in op.get("fields") or []
+        if f["path"].startswith(prefix)
+        and f.get("type") not in ("array", "object")
+        and "[]" not in f["path"].removeprefix(prefix)
+    }
+
+
 def _fields(op: dict) -> tuple[str | None, dict, bool]:
-    raw = op.get("fields") or []
-    arrays = {f["path"].split("[]")[0] for f in raw if "[]" in f["path"]}
+    arrays = {f["path"].split("[]")[0] for f in op.get("fields") or [] if "[]" in f["path"]}
     rows = _single(sorted(arrays))
-    prefix = f"{rows}[]." if rows is not None else ""
-    return (
-        rows or None,
-        {
-            f["path"].removeprefix(prefix): f
-            for f in raw
-            if f["path"].startswith(prefix)
-            and f.get("type") not in ("array", "object")
-            and "[]" not in f["path"].removeprefix(prefix)
-        },
-        rows is not None,
+    return rows or None, _scalar_fields(op, f"{rows}[]." if rows is not None else ""), rows is not None
+
+
+def _subject_fields(op: dict) -> tuple[str | None, dict, bool]:
+    rows, fields, many = _fields(op)
+    params = _parameter_names(op)
+    if rows and len(params) == 1:
+        outer = _scalar_fields(op)
+        if _match(params[0], outer):
+            # A detail response can own an array without being a paged result.
+            return None, outer, False
+    return rows, fields, many
+
+
+def _line_schema(op: dict, text: str) -> tuple[str | None, str | None, dict]:
+    if not _PER_LINE.search(text):
+        return None, None, {}
+    rows, fields, _ = _fields(op)
+    if not rows or _subject_fields(op)[2]:
+        return None, None, {}
+    key = _single(
+        [
+            k
+            for k, f in fields.items()
+            if f.get("type") in ("string", "integer")
+            and re.fullmatch(r"(?:line|row|detail|item)(?:id|no|number|key|ref|code)", _key(k))
+        ]
     )
+    return rows, key, fields if key else {}
+
+
+def _join_ref(key: str, subject: dict, detail: dict, hint: str | None) -> str | None:
+    """A child record cannot supply its parent's identity or vice versa."""
+    matches = [
+        f"{owner}.{found}" for owner, schema in (("main", subject), ("line", detail)) if (found := _match(key, schema))
+    ]
+    if matches:
+        return _single(matches)
+    return f"main.{hint}" if hint and hint in subject else None
 
 
 def _parameter_names(ep: dict) -> list[str]:
@@ -99,7 +137,10 @@ def _measure_link(text: str, key: str, fields: dict[str, dict], subject: dict[st
         return [name]
 
     def stated(left, right):
-        relation = r"\s*(?:的)?(?:合计|总和|总额|之和)?\s*(?:应当|需要|必须|应|要|需|须)?\s*(?:等于|==|=|与之相等|equals?)\s*(?:原)?"
+        relation = (
+            r"\s*(?:的)?(?:合计|总和|总额|之和)?\s*(?:应当|需要|必须|应|要|需|须)?"
+            r"\s*(?:等于|==|=|与之相等|equals?)\s*(?:原)?"
+        )
         return re.search(
             r"(?<![a-zA-Z0-9_])" + re.escape(left) + relation + re.escape(right) + r"(?![a-zA-Z0-9_])", text, re.I
         )
@@ -191,7 +232,9 @@ def _build(
 ) -> tuple[dict, list[str]]:
     if root not in apis:
         invalid("选择一个已导入的只读详情接口", 422)
-    rows, subject_fields, many = _fields(apis[root])
+    rows, subject_fields, many = _subject_fields(apis[root])
+    lines, line_key, detail = _line_schema(apis[root], text)
+    per_line = bool(_PER_LINE.search(text))
     required = _parameter_names(apis[root])
     identity = _match(required[0], subject_fields) if len(required) == 1 else None
     identity = identity or _single([k for k in subject_fields if _key_field(k)]) or ""
@@ -208,25 +251,36 @@ def _build(
     checks: list[dict] = []
     notes = []
     applies, expected = _predicates(text, subject_fields, context="main")
-    _add_equalities(checks, "main", expected, many, subject_fields)
+    if per_line and not line_key:
+        notes.append("需求要求逐行核对，未唯一识别明细集合和行号。请补充后逐项配置，不能用总数代替")
+    else:
+        _add_equalities(checks, "main", expected, many, subject_fields)
+        if line_key:
+            _, line_values = _predicates(text, detail, context="related")
+            _add_equalities(checks, "line", line_values, False, detail)
     if not identity:
         notes.append("请确认详情响应中的对象编号字段")
     threshold = _single(sorted(seconds_in(text)))
     start = _timestamp(subject_fields)
     for path, ep in apis.items():
-        if path == root:
+        if path == root or (per_line and not line_key):
             continue
         rows, fields, many = _fields(ep)
 
         def link(key, path=path):
-            return _match(key, subject_fields) or (hints or {}).get((path, key))
+            return _join_ref(key, subject_fields, detail, (hints or {}).get((path, key)))
 
         params = {key: link(key) for key in _parameter_names(ep)}
         if any(not v for v in params.values()):
             continue
         joins = {
-            key: "main." + other for key in fields if (other := link(key)) and (_key_field(other) or other == identity)
+            key: ref
+            for key in fields
+            if (ref := link(key)) and (_key_field(ref.partition(".")[2]) or ref == "main." + identity)
         }
+        if line_key and not {"main." + identity, "line." + line_key} <= set(joins.values()):
+            notes.append(f"{path} 未同时证明主对象和明细行号，未自动关联")
+            continue
         if not joins:
             continue
         alias = f"related_{len(sources)}"
@@ -235,7 +289,7 @@ def _build(
             "path": path,
             "rows": rows,
             "collection": many,
-            "bindings": {k: "main." + v for k, v in params.items()},
+            "bindings": params,
             "joins": joins,
         }
         if ep.get("auth_required"):
@@ -273,9 +327,10 @@ def _build(
                     }
                 )
         for key in _amounts(fields):
-            other = _measure_link(text, key, fields, subject_fields)
+            other = _measure_link(text, key, fields, detail if line_key else subject_fields)
             if not other and key not in expected and key not in filters:
-                notes.append(f"{path} 未说明 {key} 与主对象哪个数值相等，未自动比较")
+                owner = "明细" if line_key else "主对象"
+                notes.append(f"{path} 未说明 {key} 与{owner}哪个数值相等，未自动比较")
             if other:
                 checks.append(
                     {
@@ -284,7 +339,7 @@ def _build(
                         "source": alias,
                         "field": key,
                         "kind": "sum" if many else "eq",
-                        "reference": "main." + other,
+                        "reference": ("line." if line_key else "main.") + other,
                     }
                 )
         when = _timestamp(fields)
@@ -316,6 +371,7 @@ def _build(
         "subject_label": label,
         "subject_prefix": prefix,
         "identity": identity,
+        **({"lines": lines, "line_key": line_key} if lines else {}),
         "applies": applies,
         "sources": sources,
         "checks": checks,
