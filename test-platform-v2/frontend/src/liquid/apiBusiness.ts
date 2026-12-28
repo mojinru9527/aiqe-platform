@@ -168,3 +168,5 @@ export type Simulation = {
 }
 export const simulateCandidate = (id: string, scope: Scope) =>
   client.post<unknown, Simulation>(base + 'revisions/' + encodeURIComponent(id) + '/simulate', scope, { timeout: 90000 })
+export const reviewChangedFinding = (id: string, body: Scope & { run_id: string; note: string }) =>
+  client.post<unknown, { status: string }>(base + 'findings/' + encodeURIComponent(id) + '/accept-change', body)

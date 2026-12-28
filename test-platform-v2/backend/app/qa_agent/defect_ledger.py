@@ -34,6 +34,7 @@ class LedgerDefectItem(BaseModel):
     fix_suggestion: str = ""
     first_version_id: str | None = None
     last_version_id: str | None = None
+    business_retest: dict[str, str] | None = None
 
 
 class VersionQualityLedger(BaseModel):
@@ -56,6 +57,11 @@ def _to_item(row: QaDefectLedger) -> LedgerDefectItem:
         fix_suggestion=row.fix_suggestion,
         first_version_id=row.first_version_id,
         last_version_id=row.last_version_id,
+        business_retest={
+            k: str(row.repro_pack_json[k]) for k in (
+                "rule_key", "subject", "check_id", "revision", "run_id", "verified_run", "changed_rule_run", "change_reviewer", "change_note"
+            ) if row.repro_pack_json.get(k)
+        } if row.business_finding else None,
     )
 
 
@@ -175,6 +181,11 @@ def reconcile_version_defect_ledger(
         repro_pack = raw.get("repro_pack") if isinstance(raw.get("repro_pack"), dict) else {}
 
         existing = by_fp.get(fp)
+        if existing is not None and existing.business_finding:
+            # Client-supplied findings cannot replace server-produced evidence.
+            if existing.status in ("OPEN", "FIXED_PENDING_VERIFY"):
+                still_reproducible.append(_to_item(existing))
+            continue
         if existing is not None and existing.status in ("OPEN", "FIXED_PENDING_VERIFY", "VERIFIED_FIXED"):
             existing.status = "OPEN"
             existing.last_version_id = version_id
@@ -206,7 +217,7 @@ def reconcile_version_defect_ledger(
 
     # 2. Historical OPEN / FIXED_PENDING_VERIFY defects explicitly re-verified PASS -> VERIFIED_FIXED
     for fp, row in by_fp.items():
-        if fp in active_finding_fps:
+        if fp in active_finding_fps or row.business_finding:
             continue
         if row.status in ("OPEN", "FIXED_PENDING_VERIFY") and fp in passed_set:
             row.status = "VERIFIED_FIXED"

@@ -47,15 +47,22 @@ export function BusinessEditor({ scope, data, editing, close, saved }: Props) {
   const aliases = terms(alias)
   const canStart = title.trim() && label.trim() && aliases.length && aliases.every(v => v.length >= 2)
   const parent = data.revisions.find(r => r.rule_key === draft?.rule_key && r.status === 'approved')
+  const [base, setBase] = useState<string | null>(source?.status === 'approved' ? source.id : source?.parent_id ?? null)
+  const stale = !!draft && (parent?.id ?? null) !== base
   const generate = useMutation({
     mutationFn: () => suggestBusiness({ ...scope, root, title, aliases, label, prefix, text, document_ids: documents, use_model: model }),
-    onSuccess: result => setDraft(result.draft),
+    onSuccess: result => {
+      setBase(data.revisions.find(r => r.rule_key === result.draft.rule_key && r.status === 'approved')?.id ?? null)
+      setDraft(result.draft)
+      setAlias(result.draft.aliases.join('、'))
+      setConfirmed(false)
+    },
   })
   const submit = useMutation({
     mutationFn: () => submitBusiness({
       ...scope, definition: { ...draft!, title, aliases, subject_label: label, subject_prefix: prefix,
         document_ids: documents, rationale: text.trim().slice(0, 1500) || draft?.rationale || '' },
-      parent_id: parent?.id, signal_id: observation?.id,
+      parent_id: base ?? undefined, signal_id: observation?.id,
     }),
     onSuccess: row => {
       if (row.status === 'pending') saved(row)
@@ -110,10 +117,11 @@ export function BusinessEditor({ scope, data, editing, close, saved }: Props) {
       <BusinessSources draft={draft} data={data} onChange={sources => patch({ sources })} />
       <h4 className="text-sm font-semibold">业务断言</h4>
       <BusinessChecks draft={draft} endpoints={data.endpoints} onChange={checks => patch({ checks })} />
-      {parent && <p>基于当前修订 {parent.id.slice(0, 8)}。批准后会替代该修订。</p>}
+      {stale && <p role="alert">编辑期间生效规则已变化，请取消编辑并从最新修订重新核对。</p>}
+      {parent && !stale && <p>基于当前修订 {parent.id.slice(0, 8)}。批准后会替代该修订。</p>}
       <Toggle label="已逐项核对身份、适用条件、关联键和断言，提交人工评审" value={confirmed} onChange={setConfirmed} />
       {submit.error && <p role="alert" className="break-words">{submit.error.message}</p>}
-      <GlassButton variant="primary" disabled={busy || !canStart || !draft.identity || !draft.checks.length || !confirmed}
+      <GlassButton variant="primary" disabled={busy || stale || !canStart || !draft.identity || !draft.checks.length || !confirmed}
         onClick={() => submit.mutate()}>提交待审规则</GlassButton>
     </>}
   </section>

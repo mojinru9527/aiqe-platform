@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth'
 import {
   createUnifiedRun,
   getUnifiedRun,
@@ -34,6 +35,7 @@ function deriveLiveStatus(snapshotStatus: string, events: Array<{ event_type: st
 
 export default function AgentWorkspacePage() {
   const queryClient = useQueryClient()
+  const project = useAuthStore(s => s.currentProjectId)
   const { activePackSlug, activeEnvName, activeVersionId, activeRunId, setActiveRunId } = useLiquidStore()
   const [submitting, setSubmitting] = useState(false)
   const [selectedStepIdx, setSelectedStepIdx] = useState(0)
@@ -41,7 +43,7 @@ export default function AgentWorkspacePage() {
   const [pollFallback, setPollFallback] = useState(false)
 
   const { data: snapshot, isError: snapshotError } = useQuery({
-    queryKey: ['liquid-unified-run', activeRunId],
+    queryKey: ['liquid-unified-run', activeRunId, project],
     queryFn: () => getUnifiedRun(activeRunId),
     enabled: Boolean(activeRunId),
     refetchInterval: pollFallback ? 3000 : false,
@@ -122,6 +124,11 @@ export default function AgentWorkspacePage() {
         parent_run_id: activeRunId || undefined,
         version_id: activeVersionId || undefined,
       })
+      const now = useLiquidStore.getState()
+      if (useAuthStore.getState().currentProjectId !== project || now.activePackSlug !== activePackSlug
+        || now.activeVersionId !== activeVersionId || now.activeEnvName !== activeEnvName || now.activeRunId !== activeRunId) {
+        return false
+      }
       setActiveRunId(created.run_id)
       setSelectedStepIdx(0)
       setScreenVisible(true)

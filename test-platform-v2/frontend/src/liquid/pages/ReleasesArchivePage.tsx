@@ -4,6 +4,9 @@ import { useNavigate } from 'react-router'
 import { toast } from 'sonner'
 import { listDefectLedger, listReleaseVersions, type ReleaseVersionItem } from '../api'
 import { updateDefectStatus } from '../apiKnowledge'
+import { useAuthStore } from '@/stores/auth'
+import { BusinessRetest } from '../components/BusinessRetest'
+import type { DefectLedgerEntry } from '../types'
 import { createUnifiedRun } from '../apiRuns'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
@@ -18,15 +21,16 @@ const STATUS_TONE: Record<string, 'neutral' | 'success' | 'warning' | 'danger'> 
 export default function ReleasesArchivePage() {
   const navigate = useNavigate()
   const qc = useQueryClient()
-  const { activePackSlug, activeEnvName, setActiveRunId } = useLiquidStore()
+  const { activePackSlug, activeEnvName, activeVersionId, setActiveRunId } = useLiquidStore()
+  const project = useAuthStore(s => s.currentProjectId)
 
   const { data: versionsData } = useQuery({
-    queryKey: ['liquid-versions', activePackSlug],
+    queryKey: ['liquid-versions', project ?? 0, activePackSlug],
     queryFn: () => listReleaseVersions(activePackSlug),
     retry: false,
   })
   const { data: ledgerData } = useQuery({
-    queryKey: ['liquid-defect-ledger', activePackSlug],
+    queryKey: ['liquid-defect-ledger', activePackSlug, project],
     queryFn: () => listDefectLedger(activePackSlug),
     retry: false,
   })
@@ -35,7 +39,7 @@ export default function ReleasesArchivePage() {
     mutationFn: ({ fp, status }: { fp: string; status: 'ENV_BLOCKED' | 'VERIFIED_FIXED' | 'OPEN' }) =>
       updateDefectStatus(fp, { status, pack_slug: activePackSlug }),
     onSuccess: (res) => {
-      void qc.invalidateQueries({ queryKey: ['liquid-defect-ledger', activePackSlug] })
+      void qc.invalidateQueries({ queryKey: ['liquid-defect-ledger', activePackSlug, project] })
       toast.success(`已更新缺陷状态为 ${res.status === 'ENV_BLOCKED' ? '环境阻塞' : res.status === 'OPEN' ? '待排查' : '已验证修复'}`)
     },
     onError: (err: Error) => toast.error(err.message || '更新缺陷状态失败'),
@@ -46,6 +50,7 @@ export default function ReleasesArchivePage() {
       const created = await createUnifiedRun({
         pack_slug: activePackSlug,
         environment: activeEnvName || 'test',
+        version_id: activeVersionId || undefined,
         instruction: `复测历史缺陷：${title}${rootCause ? `（关注：${rootCause.slice(0, 80)}）` : ''}`,
       })
       setActiveRunId(created.run_id)
@@ -89,7 +94,7 @@ export default function ReleasesArchivePage() {
     toast.success(`已导出 ${ver.version_code} 验收报告`)
   }
 
-  const renderActions = (d: { fingerprint: string; title: string; root_cause?: string }) => (
+  const renderActions = (d: DefectLedgerEntry) => d.business_retest ? <BusinessRetest defect={d} /> : (
     <div className="flex flex-wrap gap-1.5 pt-1">
       <GlassButton size="sm" onClick={() => void retestDefect(d.title, d.root_cause || '')}>
         <Play className="size-3" aria-hidden="true" /><span>Agent 复测</span>
@@ -137,6 +142,7 @@ export default function ReleasesArchivePage() {
                   <span>{d.title}</span><GlassBadge tone="success">{d.severity}</GlassBadge>
                 </div>
                 <div className="lg-muted font-mono">{d.fingerprint.slice(0, 12)}</div>
+                {d.business_retest && <BusinessRetest defect={d} />}
               </div>
             ))
           )}
@@ -185,6 +191,13 @@ export default function ReleasesArchivePage() {
         </GlassPanel>
       </div>
 
+      {waived.some(d => d.business_retest) && <GlassPanel className="space-y-2 p-4">
+        <h3 className="text-sm font-bold">已按需求变更归档</h3>
+        {waived.filter(d => d.business_retest).map(d => <div key={d.fingerprint} className="glass-sub space-y-1 rounded-xl p-3">
+          <strong>{d.title}</strong>
+          <BusinessRetest defect={d} />
+        </div>)}
+      </GlassPanel>}
       {envBlocked.length > 0 && (
         <GlassPanel className="space-y-2 p-4">
           <div className="text-sm font-bold">环境阻塞记录 ({envBlocked.length})</div>

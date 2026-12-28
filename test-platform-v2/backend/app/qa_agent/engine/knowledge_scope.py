@@ -67,9 +67,15 @@ class KnowledgeScope:
                     return False
         return True
 
-    def sources(self, db: Session) -> set[int]:
+    def indexed(self, db: Session) -> tuple[set[int], dict[int, str]]:
+        """Return candidates only. A business source still needs an intact published graph."""
         rows = db.execute(
-            select(KnowledgeSource.id, KnowledgeSource.module_name, KnowledgeSource.metadata_json).where(
+            select(
+                KnowledgeSource.id,
+                KnowledgeSource.module_name,
+                KnowledgeSource.metadata_json,
+                KnowledgeSource.source_type,
+            ).where(
                 KnowledgeSource.project_id == self.project_id,
                 KnowledgeSource.status == "indexed",
                 KnowledgeSource.source_type != "learned_fact",
@@ -78,14 +84,40 @@ class KnowledgeScope:
                 KnowledgeSource.knowledge_domain == "project",
             )
         )
-        ids = set()
-        for source_id, module, raw in rows:
+        ids, business = set(), {}
+        for source_id, module, raw, kind in rows:
             meta = metadata(raw)
             if module and not meta.get("pack_slug"):
                 meta = {**meta, "pack_slug": module}
             if self.allows(meta):
                 ids.add(source_id)
-        return ids
+                if kind == "reviewed_business" or meta.get("revision"):
+                    business[source_id] = str(meta.get("revision") or "")
+        return ids, business
+
+    def sources(self, db: Session) -> set[int]:
+        """A partial graph must not leak a stale rule through chunk or relation search."""
+        ids, candidates = self.indexed(db)
+        if not candidates:
+            return ids
+        from app.qa_agent.business.registry import build_plan, resolve, scoped
+
+        safe = ids.difference(candidates)
+        try:
+            pack = resolve(db, self)
+        except APIException:
+            return safe
+        edges = self.graph(db, ids)
+        for row in db.scalars(scoped(self).filter_by(status="approved")):
+            source = row.graph.get("source_id")
+            if candidates.get(source) != row.id:
+                continue
+            try:
+                build_plan(db, self, pack, row, "preview", indexed=ids, edges=edges)
+            except (APIException, ValueError, KeyError, TypeError):
+                continue
+            safe.add(source)
+        return safe
 
     def graph(self, db: Session, source_ids: set[int]) -> list[dict[str, Any]]:
         """Both approved nodes and the edge must be independently in scope."""

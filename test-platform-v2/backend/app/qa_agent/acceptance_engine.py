@@ -542,7 +542,7 @@ def execute_eval_revision(
                     QaDefectLedger.fingerprint == fp,
                 )
             ).scalar_one_or_none()
-            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
+            if existing_def is not None and not existing_def.business_finding and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
                 existing_def.status = "VERIFIED_FIXED"
                 existing_def.last_version_id = resolved_vid or existing_def.last_version_id
 
@@ -764,7 +764,7 @@ def manual_verify_eval_case(
                     QaDefectLedger.fingerprint == fp,
                 )
             ).scalar_one_or_none()
-            if existing_def is not None and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
+            if existing_def is not None and not existing_def.business_finding and existing_def.status in ("OPEN", "STILL_REPRODUCIBLE", "FIXED_PENDING_VERIFY", "NEW_DEFECT"):
                 existing_def.status = "VERIFIED_FIXED"
                 existing_def.last_version_id = row.version_id or existing_def.last_version_id
 
@@ -888,6 +888,7 @@ def compute_version_readiness(
         .scalars()
         .all()
     )
+    defects = [d for d in defects if not d.business_finding or d.last_version_id == ver.id]
     open_statuses = {"OPEN", "STILL_REPRODUCIBLE", "NEW_DEFECT", "FIXED_PENDING_VERIFY"}
     open_p0 = sum(1 for d in defects if d.status in open_statuses and d.severity == "P0")
     open_p1 = sum(1 for d in defects if d.status in open_statuses and d.severity == "P1")

@@ -410,9 +410,13 @@ def test_end_to_end_publish_revoke_and_recompute(workspace):
     recomputed = recompute(db, 1, rid, use_current=True)
     assert recomputed["result"]["outcome"] == "FAIL" and recomputed["changed"] == ["deadline"]
     assert len(traffic) == 6
+    assert first.graph["source_id"] not in scope.sources(db)
+    assert replacement.graph["source_id"] in scope.sources(db)
     edge = db.get(KnowledgeRelation, replacement.graph["edge_ids"][-1])
     edge.review_status = "rejected"
     db.commit()
+    assert replacement.graph["source_id"] not in scope.sources(db)
+    assert not scope.graph(db, scope.sources(db))
     assert run(phrase)["report"]["release_verdict"] == "NEEDS_INFO"
     assert len(traffic) == 6
     rollback = review(db, scope, initial.id, action="rollback", actor="lead")

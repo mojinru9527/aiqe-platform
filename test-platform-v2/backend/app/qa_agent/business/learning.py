@@ -97,7 +97,19 @@ def amend(
     if raw == base.definition:
         invalid("未识别出变化。可输入“增加别名 撤单”或“时限改为45秒”，其他调整请编辑规则", 422)
     if document_id:
-        raw["document_ids"] = list(dict.fromkeys([*raw["document_ids"], document_id]))
+        from app.qa_agent.business.registry import resolve
+        from app.qa_agent.engine.flywheel import load_effective_knowledge_rules, _norm_title
+
+        documents = load_effective_knowledge_rules(
+            db, project_id=scope.project_id, pack_slug=scope.pack_slug,
+            pack=resolve(db, scope), version_id=scope.version_id, environment=scope.environment,
+            include_superseded_references=True, max_rules=None,
+        )
+        names = {d["id"]: _norm_title(d["title"]) for d in documents}
+        if document_id not in names:
+            invalid("候选依据已不在当前范围")
+        retained = [d for d in raw["document_ids"] if names.get(d) != names[document_id]]
+        raw["document_ids"] = list(dict.fromkeys([*retained, document_id]))
     try:
         rule = Definition.model_validate(raw)
     except ValueError as exc:

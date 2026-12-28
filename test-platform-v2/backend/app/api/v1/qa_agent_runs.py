@@ -77,6 +77,7 @@ class KnowledgeSearchIn(BaseModel):
 
 
 class KnowledgeRuleCreateIn(BaseModel):
+    environment: str = Field(default="test", min_length=1, max_length=32)
     version_id: str | None = Field(default=None, max_length=36)
     pack_slug: str = Field(min_length=1, max_length=80)
     title: str = Field(min_length=1, max_length=240)
@@ -311,6 +312,7 @@ def create_knowledge_rule_endpoint(
             title=body.title,
             detail=body.detail,
             redline=body.redline,
+            environment=body.environment,
             version_id=body.version_id,
             applied_by=actor,
         )

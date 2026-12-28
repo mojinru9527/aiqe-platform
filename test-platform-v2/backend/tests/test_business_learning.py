@@ -295,3 +295,138 @@ def test_versions_use_actual_business_runner_and_stale_claims_block_release(work
     assert defect.status == "VERIFIED_FIXED"
     assert can_release()["can_go"], can_release()["blocking_gates"]
     assert sign()["status"] == "GO"
+
+
+def test_model_can_propose_unequal_key_names_but_cannot_weaken_obligations(monkeypatch, workspace):
+    from app.qa_agent.business import drafting, model_hints
+    from app.qa_agent.engine import llm_brain
+    from app.services import ai_client
+
+    db, scope, *_ = workspace
+    api = {
+        "/objects/{object_no}": {
+            "params": [{"name": "object_no", "in": "path"}],
+            "fields": [
+                {"path": "object_no", "type": "string"}, {"path": "card_id", "type": "string"},
+                {"path": "units", "type": "integer"}, {"path": "closed_at", "format": "date-time"},
+            ],
+        },
+        "/readers/{reader_ref}/statement": {
+            "params": [{"name": "reader_ref", "in": "path"}],
+            "fields": [
+                {"path": "events[].event_id", "type": "string"},
+                {"path": "events[].reader_ref", "type": "string"},
+                {"path": "events[].object_no", "type": "string"},
+                {"path": "events[].units", "type": "integer"},
+                {"path": "events[].posted_at", "format": "date-time"},
+                {"path": "as_of", "format": "date-time"},
+            ],
+            "auth_required": True,
+        },
+    }
+    monkeypatch.setattr(drafting, "catalog", lambda pack: api)
+    monkeypatch.setattr(llm_brain, "_safe_resolve_ai_config", lambda *_: True)
+    args = dict(root="/objects/{object_no}", text="恢复额度必须一次且在45秒内", document_ids=[],
+                title="额度验收", label="凭证号", aliases=["归还检查"], prefix="L-", use_model=True)
+    link = {"path": "/readers/{reader_ref}/statement", "field": "reader_ref", "main": "card_id"}
+    model = {"terms": ["恢复额度", "模型猜的"], "links": [link]}
+
+    def chat(*_, **kwargs):
+        import json
+        data = json.loads(kwargs["user_message"])
+        assert "event_id" not in data["candidates"][link["path"]]
+        return {"content": json.dumps(model, ensure_ascii=False)}
+
+    monkeypatch.setattr(ai_client, "chat_completions_full", chat)
+    result = drafting.suggest(db, scope, **args)
+    assert result["mode"] == "model"
+    rule = Definition.model_validate(result["draft"])
+    assert rule.aliases == ["归还检查", "恢复额度"]
+    assert rule.sources[1].bindings == {"reader_ref": "main.card_id"}
+    assert rule.sources[1].joins == {"reader_ref": "main.card_id", "object_no": "main.object_no"}
+    assert rule.sources[1].auth_profile == "readonly_api"
+    assert [c.kind for c in rule.checks] == ["event_count", "sum", "elapsed_lte"]
+    assert rule.checks[-1].seconds == 45
+    with pytest.raises(ValueError, match="assertion lost"):
+        model_hints.preserve_obligations(result["draft"], {**result["draft"], "checks": result["draft"]["checks"][:1]})
+    for change in ({"checks": []}, {"links": [{**link, "main": "invented"}]},
+                   {"links": [{**link, "field": "event_id"}]}, {"links": [link, {**link, "main": "object_no"}]}):
+        model.clear()
+        model.update(change)
+        response = drafting.suggest(db, scope, **args)
+        assert response["mode"] == "catalog"
+        assert response["draft"]["aliases"] == ["归还检查"]
+        assert len(response["draft"]["sources"]) == 1
+    assert not db.scalar(scoped(scope))
+
+
+def test_claims_and_higher_limit_do_not_fix_a_real_product_failure(workspace):
+    from app.models.qa_governance import QaDefectLedger
+    from app.qa_agent.business.findings import accept_change
+    from app.qa_agent.defect_ledger import list_defect_ledger, reconcile_version_defect_ledger
+    from app.qa_agent.engine.knowledge_hub import update_defect_ledger_status
+
+    db, scope, run, payload, *_ = workspace
+    pending = propose(db, scope, Definition.model_validate(definition(45)), actor="qa")
+    first = review(db, scope, pending.id, actor="reviewer", action="approve")
+    payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(46)
+    failure = run("核对退回 QY-731")
+    assert failure["report"]["release_verdict"] == "NO_GO"
+    args = dict(project_id=scope.project_id, pack_slug=scope.pack_slug)
+    item = list_defect_ledger(db, **args)["items"][0]
+    fp = item["fingerprint"]
+    assert item["business_retest"]["run_id"] == failure["run_id"]
+    row = db.query(QaDefectLedger).filter_by(fingerprint=fp).one()
+    with pytest.raises(APIException):
+        update_defect_ledger_status(db, **args, fingerprint=fp, status="VERIFIED_FIXED")
+    reconcile_version_defect_ledger(db, **args, version_id=scope.version_id, current_findings=[],
+                                    verified_passed_fingerprints=[fp])
+    assert row.status == "OPEN"
+    candidate = amend(db, scope, first.id, "时限改为46秒", actor="qa")
+    review(db, scope, candidate.id, actor="reviewer", action="approve")
+    repeat = run("核对退回 QY-731")
+    assert repeat["report"]["release_verdict"] == "GO"
+    assert row.status == "FIXED_PENDING_VERIFY"
+    assert row.repro_pack_json["run_id"] == failure["run_id"]
+    assert row.repro_pack_json["changed_rule_run"] == repeat["run_id"]
+    with pytest.raises(APIException):
+        accept_change(db, scope, fp, run_id=failure["run_id"], actor="qa", note="不能以旧报告确认")
+    decision = accept_change(db, scope, fp, run_id=repeat["run_id"], actor="lead", note="按复核后的46秒要求验收")
+    assert decision["status"] == "WAIVED"
+    assert row.repro_pack_json["change_reviewer"] == "lead"
+    assert "verified_run" not in row.repro_pack_json
+
+
+def test_new_reference_cannot_replace_pinned_evidence_before_review(workspace):
+    from app.qa_agent.engine.knowledge_hub import create_custom_knowledge_rule, effective_catalog, revoke_reference
+
+    db, scope, run, payload, *_ = workspace
+    payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(59)
+    args = dict(project_id=scope.project_id, pack_slug=scope.pack_slug, version_id=scope.version_id)
+    create = lambda text, **options: create_custom_knowledge_rule(
+        db, **args, title="取消订单时限", detail=text, applied_by="author", **options
+    )
+    old = create("取消订单须在120秒内处理")
+    raw = {**definition(120), "document_ids": [old["id"]]}
+    pending = propose(db, scope, Definition.model_validate(raw), actor="qa")
+    approved = review(db, scope, pending.id, action="approve", actor="lead")
+    instruction = "核对退回 QY-731"
+    assert run(instruction)["report"]["release_verdict"] == "GO"
+    other = create("取消订单时限调整为200秒", environment="staging")
+    assert not other["learning"]
+    new = create("取消订单时限改为45秒")
+    repeat = create("取消订单时限改为45秒")
+    assert repeat["id"] == new["id"] and repeat["duplicate"] and not repeat["learning"]
+    assert [item["id"] for item in effective_catalog(db, **args, environment="test")
+            if item["title"] == "取消订单时限"] == [new["id"]]
+    assert approved.graph["source_id"] in scope.sources(db)
+    assert run(instruction)["report"]["release_verdict"] == "GO"
+    candidate = new["learning"][0]
+    assert candidate["status"] == "pending"
+    changed = review(db, scope, candidate["id"], action="approve", actor="lead")
+    assert changed.definition["document_ids"] == [new["id"]]
+    assert run(instruction)["report"]["release_verdict"] == "NO_GO"
+    revoke_reference(db, **args, environment="test", rule_id=new["id"], actor="lead")
+    assert changed.graph["source_id"] not in scope.sources(db)
+    assert not any(r["title"] == "取消订单时限" for r in effective_catalog(db, **args, environment="test"))
+    assert run(instruction)["report"]["release_verdict"] == "NEEDS_INFO"

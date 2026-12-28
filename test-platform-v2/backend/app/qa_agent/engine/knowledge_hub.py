@@ -468,14 +468,35 @@ def create_custom_knowledge_rule(
     redline: bool = False,
     applied_by: str = "qa-engineer",
     version_id: str | None = None,
+    environment: str = "test",
 ) -> dict[str, Any]:
     """Create a user-managed rule persisted in `QaKnowledgeFeedbackLog` (never mutates tracked packs)."""
     slug = (pack_slug or "").strip()
-    clean_title = (title or "").strip()[:240]
+    from app.aiqe.services.evidence_redactor import redact_text
+    from app.qa_agent.business.learning import learn_from_documents
+
+    clean_title = redact_text(title or "").strip()[:240]
     if not slug or not clean_title:
         raise APIException(code=400, msg="RULE_FIELDS_REQUIRED: pack_slug 与 title 不能为空", http_status=400)
     assert_version(db, project_id, slug, version_id)
-    clean_detail = (detail or clean_title).strip()[:1000]
+    clean_detail = redact_text(detail or clean_title).strip()[:1000]
+    scope = KnowledgeScope(project_id, slug, version_id, environment)
+    previous = db.scalars(
+        select(QaKnowledgeFeedbackLog).filter_by(
+            project_id=project_id, version_id=version_id, item_type="rule", title=clean_title
+        ).where(QaKnowledgeFeedbackLog.payload_json["pack_slug"].as_string() == slug)
+        .order_by(QaKnowledgeFeedbackLog.applied_at.desc(), QaKnowledgeFeedbackLog.id.desc())
+    )
+    for pre in previous:
+        raw = pre.payload_json or {}
+        if raw.get("environment", "test") != environment:
+            continue
+        if (raw.get("source") == "manual_rule" and scope.allows(raw)
+                and raw.get("detail") == clean_detail and bool(raw.get("redline")) == redline):
+            return {"id": pre.id, "pack_slug": slug, "item_type": pre.item_type, "title": pre.title,
+                    "detail": clean_detail, "redline": redline, "source": "manual_rule", "duplicate": True,
+                    "applied_by": pre.applied_by, "applied_at": pre.applied_at.isoformat(), "learning": []}
+        break
     row = QaKnowledgeFeedbackLog(
         project_id=int(project_id),
         version_id=version_id,
@@ -485,16 +506,21 @@ def create_custom_knowledge_rule(
         payload_json={
             "pack_slug": slug,
             "source": "manual_rule",
+            "environment": environment,
             "detail": clean_detail,
             "redline": bool(redline),
         },
         applied_by=(applied_by or "qa-engineer")[:120],
     )
     db.add(row)
+    db.flush()
+    changes = learn_from_documents(db, scope, [{"id": row.id, "title": row.title,
+                                   "detail": clean_detail}], actor=row.applied_by)
     db.commit()
     db.refresh(row)
     return {
         "id": str(row.id),
+        "learning": changes,
         "pack_slug": slug,
         "item_type": row.item_type,
         "title": row.title,
@@ -565,6 +591,8 @@ def update_defect_ledger_status(
     row = matches[0] if matches else None
     if row is None:
         raise APIException(code=404, msg=f"DEFECT_NOT_FOUND: 未找到缺陷 {fp}", http_status=404)
+    if row.business_finding and norm_status not in {"OPEN", "FIXED_PENDING_VERIFY"}:
+        raise APIException(code=409, msg="BUSINESS_EVIDENCE_REQUIRED: 业务反例需同条件复测或评审变更依据", http_status=409)
     row.status = norm_status
     if note.strip():
         row.fix_suggestion = f"{row.fix_suggestion} | 人工备注：{note.strip()[:240]}".strip(" |")

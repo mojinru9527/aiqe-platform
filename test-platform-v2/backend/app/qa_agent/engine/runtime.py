@@ -1743,6 +1743,7 @@ class AgentRuntime:
         detail: str = "",
         redline: bool = False,
         version_id: str | None = None,
+        environment: str = "test",
         applied_by: str = "qa-engineer",
     ) -> dict[str, Any]:
         from app.qa_agent.engine.knowledge_hub import create_custom_knowledge_rule
@@ -1755,6 +1756,7 @@ class AgentRuntime:
             detail=detail,
             redline=redline,
             version_id=version_id,
+            environment=environment,
             applied_by=applied_by,
         )
 

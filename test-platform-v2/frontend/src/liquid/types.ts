@@ -140,6 +140,10 @@ export interface RootCauseCardData {
 }
 
 export interface DefectLedgerEntry {
+  business_retest?: {
+    rule_key: string; subject: string; check_id: string; revision: string; run_id: string
+    verified_run?: string; changed_rule_run?: string; change_reviewer?: string; change_note?: string
+  } | null
   fingerprint: string
   severity: string
   status: string

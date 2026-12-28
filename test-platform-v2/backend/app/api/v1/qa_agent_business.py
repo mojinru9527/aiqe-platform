@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.deps import CurrentUser, require_permission
 from app.qa_agent import onboarding
-from app.qa_agent.business import drafting, execution, learning, planning, registry, workspace
+from app.qa_agent.business import drafting, execution, findings, learning, planning, registry, workspace
 from app.qa_agent.business.contracts import Definition, Term, Title
 from app.qa_agent.engine import knowledge_hub, request_context
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
@@ -104,6 +104,11 @@ class CorrectionBody(ScopeBody):
 class ReviewBody(ScopeBody):
     action: Literal["approve", "reject", "revoke", "rollback"]
     note: str = Field(default="", max_length=500)
+
+
+class ChangedEvidence(ScopeBody):
+    run_id: str = Field(min_length=1, max_length=80)
+    note: str = Field(min_length=5, max_length=500)
 
 
 class PreviewBody(ScopeBody):
@@ -206,3 +211,14 @@ def simulate(revision_id: str, body: ScopeBody, current: CurrentUser = Depends(_
     from app.qa_agent.business.simulation import simulate as simulate_candidate
 
     return R.ok(simulate_candidate(db, body.scope(current), revision_id))
+
+
+@router.post("/business/findings/{fingerprint}/accept-change", response_model=R[dict])
+def accept_change(
+    fingerprint: str, body: ChangedEvidence, current: CurrentUser = Depends(_review), db: Session = Depends(get_db)
+):
+    return R.ok(
+        findings.accept_change(
+            db, body.scope(current), fingerprint, run_id=body.run_id, note=body.note, actor=current.user.username
+        )
+    )

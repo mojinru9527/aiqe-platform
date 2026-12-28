@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth'
 import { fetchQaPackDetail } from '@/api/qaAgent'
 import { listHealProposals, reviewHealProposal } from '../api'
 import { effectiveKnowledge, previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
@@ -14,13 +15,19 @@ import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 import { useLiquidStore } from '../store'
 
 export default function KnowledgePage() {
+  const project = useAuthStore(s => s.currentProjectId)
+  const { activePackSlug, activeEnvName, activeVersionId } = useLiquidStore()
+  return <ScopedKnowledge key={[project, activePackSlug, activeEnvName, activeVersionId].join('/')} project={project} />
+}
+
+function ScopedKnowledge({ project }: { project: number | null }) {
   const queryClient = useQueryClient()
   const { activePackSlug, activeEnvName, activeVersionId, openOnboarding } = useLiquidStore()
   const [previewDoc, setPreviewDoc] = useState<KnowledgeDocPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
 
   const { data: packDetail, isLoading: packLoading } = useQuery({
-    queryKey: ['liquid-pack-detail', activePackSlug],
+    queryKey: ['liquid-pack-detail', activePackSlug, project],
     queryFn: ({ signal }) => fetchQaPackDetail(activePackSlug, signal),
     enabled: Boolean(activePackSlug),
     staleTime: 30_000,
@@ -28,7 +35,7 @@ export default function KnowledgePage() {
   })
 
   const { data: healData, isLoading: healLoading } = useQuery({
-    queryKey: ['liquid-heal-proposals', activePackSlug],
+    queryKey: ['liquid-heal-proposals', activePackSlug, project],
     queryFn: () => listHealProposals(activePackSlug),
     enabled: Boolean(activePackSlug),
     staleTime: 30_000,
@@ -36,7 +43,7 @@ export default function KnowledgePage() {
   })
 
   const { data: feedbackData, isLoading: feedbackLoading } = useQuery({
-    queryKey: ['liquid-knowledge-feedback', activePackSlug, activeEnvName, activeVersionId],
+    queryKey: ['liquid-knowledge-feedback', activePackSlug, activeEnvName, activeVersionId, project],
     queryFn: () => effectiveKnowledge({
       pack_slug: activePackSlug, environment: activeEnvName || 'test', version_id: activeVersionId || undefined,
     }),
@@ -49,7 +56,7 @@ export default function KnowledgePage() {
     mutationFn: ({ id, decision }: { id: string; decision: 'APPROVED' | 'REJECTED' }) =>
       reviewHealProposal(id, decision, decision === 'APPROVED' ? '已人工确认选择器有效' : '已驳回'),
     onSuccess: (updated) => {
-      void queryClient.invalidateQueries({ queryKey: ['liquid-heal-proposals', activePackSlug] })
+      void queryClient.invalidateQueries({ queryKey: ['liquid-heal-proposals', activePackSlug, project] })
       toast.success(`自愈建议 ${updated.proposal_id} 已标记为 ${updated.status}`)
     },
     onError: (err: Error) => toast.error(err.message || '审批失败'),
@@ -126,7 +133,10 @@ export default function KnowledgePage() {
           packSlug={activePackSlug}
           rules={rules}
           loading={packLoading || feedbackLoading}
-          onMutated={() => void queryClient.invalidateQueries({ queryKey: ['liquid-knowledge-feedback', activePackSlug] })}
+          onMutated={() => {
+            void queryClient.invalidateQueries({ queryKey: ['liquid-knowledge-feedback', activePackSlug] })
+            void queryClient.invalidateQueries({ queryKey: ['liquid-business', project] })
+          }}
         />
 
         <GlassPanel className="space-y-3 p-4">

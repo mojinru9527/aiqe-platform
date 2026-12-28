@@ -55,7 +55,8 @@ export function KnowledgeRulesPanel({
     if (!newTitle.trim() || !packSlug) return
     setBusy(true)
     try {
-      await createKnowledgeRule({
+      const saved = await createKnowledgeRule({
+        environment: activeEnvName || 'test',
         pack_slug: packSlug,
         version_id: activeVersionId || undefined,
         title: newTitle.trim(),
@@ -67,7 +68,9 @@ export function KnowledgeRulesPanel({
       setNewRedline(false)
       setAdding(false)
       onMutated()
-      toast.success('已添加检索资料。业务判定需单独发布检查规则')
+      toast.success(saved?.duplicate ? '相同资料已存在，无需重复保存'
+        : saved?.learning?.some(c => c.status === 'pending') ? '已生成待审修订，通过评审后用于业务核对'
+          : '已添加检索资料。业务判定需单独发布检查规则')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '新增规则失败')
     } finally {

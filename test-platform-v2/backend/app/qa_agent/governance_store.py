@@ -424,6 +424,7 @@ def upsert_defect_ledger_entry(
     fix_suggestion: str = "",
     repro_pack: dict[str, Any] | None = None,
     status: str = "OPEN",
+    measured_business: bool = False,
 ) -> dict[str, Any]:
     fp = (fingerprint or "").strip().lower()
     row = db.execute(
@@ -433,6 +434,8 @@ def upsert_defect_ledger_entry(
             QaDefectLedger.fingerprint == fp,
         )
     ).scalar_one_or_none()
+    if row is not None and row.business_finding and not measured_business:
+        raise APIException(code=409, msg="业务反例只能通过同范围业务复测更新", http_status=409)
     if row is None:
         row = QaDefectLedger(
             project_id=int(project_id),

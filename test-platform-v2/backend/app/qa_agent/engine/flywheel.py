@@ -36,19 +36,21 @@ def load_effective_knowledge_rules(
     max_rules: int | None = 40,
     version_id: str | None = None,
     environment: str = "test",
+    include_superseded_references: bool = False,
 ) -> list[dict[str, Any]]:
     """Return deduplicated knowledge rules ordered: flywheel feedback -> approved heals -> pack baseline."""
     slug = (pack_slug or (pack.slug if pack is not None else "")).strip()
     scope = KnowledgeScope(project_id, slug, version_id, environment)
     ordered: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
+    revoked: set[str] = set()
 
     def _append(rule: dict[str, Any]) -> None:
         title = str(rule.get("title") or "").strip()
         if not title:
             return
         key = _norm_title(title)
-        if key in seen_titles:
+        if key in revoked or (key in seen_titles and not include_superseded_references):
             return
         seen_titles.add(key)
         ordered.append(rule)
@@ -70,7 +72,7 @@ def load_effective_knowledge_rules(
                 payload = row.payload_json if isinstance(row.payload_json, dict) else {}
                 if payload.get("review_status") == "revoked":
                     if scope.allows({**payload, "review_status": "approved"}):
-                        seen_titles.add(_norm_title(row.title))
+                        revoked.add(_norm_title(row.title))
                     continue
                 if not scope.allows(payload) or payload.get("source") == "sub_goal_result":
                     continue
@@ -89,6 +91,7 @@ def load_effective_knowledge_rules(
                         "title": row.title,
                         "detail": detail,
                         "version_id": row.version_id,
+                        "redline": bool(payload.get("redline")),
                         "aliases": payload.get("aliases") or [],
                         "authority": "lead" if rule_src == "feedback_flywheel" else "reference",
                         "source": rule_src,

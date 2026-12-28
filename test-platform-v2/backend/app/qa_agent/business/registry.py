@@ -67,7 +67,8 @@ def catalog(pack: ProjectPackConfig) -> dict[str, dict]:
     return result
 
 
-def dependency_digest(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, rule: Definition) -> str:
+def dependency_digest(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, rule: Definition,
+                      *, pinned: bool = False) -> str:
     from app.qa_agent.code_sandbox import build_guard_from_pack
     from app.qa_agent.engine.evidence_policy import api_target
 
@@ -119,6 +120,7 @@ def dependency_digest(db: Session, scope: KnowledgeScope, pack: ProjectPackConfi
             max_rules=None,
             environment=scope.environment,
             version_id=scope.version_id,
+            include_superseded_references=pinned,
         )
         for item in live:
             if item["id"] in rule.document_ids:
@@ -247,7 +249,16 @@ def _retire(db: Session, row: Revision, status: str) -> None:
     db.flush()
 
 
-def build_plan(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, row: Revision, subject: str) -> FrozenPlan:
+def build_plan(
+    db: Session,
+    scope: KnowledgeScope,
+    pack: ProjectPackConfig,
+    row: Revision,
+    subject: str,
+    *,
+    indexed: set[int] | None = None,
+    edges: list[dict] | None = None,
+) -> FrozenPlan:
     """Only the published edge bindings may supply the executable joins."""
     if (
         row.status != "approved"
@@ -256,16 +267,22 @@ def build_plan(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, row:
     ):
         invalid("业务规则未经批准、已替代或已撤销")
     source_id = row.graph["source_id"]
-    if source_id not in scope.sources(db):
+    if indexed is None:
+        indexed, candidates = scope.indexed(db)
+        if candidates.get(source_id) != row.id:
+            invalid("规则来源与审批修订不匹配")
+    if source_id not in indexed:
         invalid("规则来源已失效或不在当前范围")
-    links = [e for e in scope.graph(db, {source_id}) if e["revision"] == row.id]
+    if edges is None:
+        edges = scope.graph(db, {source_id})
+    links = [e for e in edges if e["revision"] == row.id and e["source_id"] == source_id]
     if stable_digest(links) != row.graph["digest"]:
         invalid("已审批关系缺失、撤销或发生变化，请重新核对后发布")
     bindings = {e["binding"]["name"]: e["binding"] for e in links}
     raw = dict(row.definition)
     raw["sources"] = [bindings[src["name"]] for src in row.definition["sources"]]
     rule = Definition.model_validate(raw)
-    digest = dependency_digest(db, scope, pack, rule)
+    digest = dependency_digest(db, scope, pack, rule, pinned=True)
     if row.provenance["binding_digest"] != digest:
         invalid("规则依赖的环境、接口或资料已变更，需要复核")
     return FrozenPlan(
