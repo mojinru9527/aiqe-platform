@@ -5,39 +5,27 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
-from app.qa_agent.business.contracts import Definition, FrozenPlan
+from app.qa_agent.business.contracts import Definition
 from app.qa_agent.business.evaluate import evaluate
-from app.qa_agent.business.execution import recompute
-from app.qa_agent.business.learning import run_for_scope
+from app.qa_agent.business.execution import load_frozen, require_same_projection
 from app.qa_agent.business.observations import replay_reader
-from app.qa_agent.business.registry import current, dependency_digest, impact, invalid, resolve, revision
+from app.qa_agent.business.registry import build_plan, current, dependency_digest, impact, invalid, resolve, revision
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 
 
-def _trial(db, scope, run_id, candidate):
-    import json
-    from app.qa_agent.engine.runtime import agent_runtime
-
-    row = run_for_scope(db, scope, run_id)
-    prev = recompute(db, scope.project_id, run_id, use_current=False)["result"]
-    original = FrozenPlan.model_validate(row.session_json["sub_goals"][0]["business_plan"])
-    if original.definition.rule_key != candidate.rule_key:
+def _trial(db, scope, run_id, pack, parent, candidate):
+    frozen_scope, original, historical, stored = load_frozen(db, scope.project_id, run_id)
+    if frozen_scope != scope or original.definition.rule_key != candidate.rule_key or not original.revision:
         invalid("原始证据与候选无关")
+    # Compare the proposed edit to its live parent, not to every earlier policy
+    # that may have been used to collect this observation.
+    baseline = build_plan(db, scope, pack, parent, original.subject)
     after = Definition.model_validate(candidate.definition)
-    if (
-        original.definition.sources != after.sources
-        or original.definition.lines != after.lines
-        or original.definition.identity != after.identity
-        or original.definition.line_key != after.line_key
-        or not original.subject.startswith(after.subject_prefix)
-    ):
-        invalid("取证路径已改变，需在新契约上重新实测")
-    plan = original.model_copy(update={"definition": after, "revision": candidate.id})
-    result = row.session_json["report"]["sub_goal_results"][0]["evidence"]["business_result"]
-    path, _ = agent_runtime.get_run_artifact_file(
-        db, project_id=scope.project_id, run_id=run_id, artifact_id=result["artifact_id"]
-    )
-    simulated = evaluate(plan, replay_reader(json.loads(path.read_text(encoding="utf8"))))
+    require_same_projection(original, baseline.definition)
+    require_same_projection(original, after)
+    plan = baseline.model_copy(update={"definition": after, "revision": candidate.id})
+    prev = historical if original.revision == parent.id else evaluate(baseline, replay_reader(stored))
+    simulated = evaluate(plan, replay_reader(stored))
     old = {c["id"]: c for c in prev["checks"]}
     new = {c["id"]: c for c in simulated["checks"]}
     changes = []
@@ -53,7 +41,14 @@ def _trial(db, scope, run_id, candidate):
                     "expected": now.get("expected"),
                 }
             )
-    return {"run_id": run_id, "before": prev["outcome"], "after": simulated["outcome"], "changes": changes}
+    return {
+        "run_id": run_id,
+        "original_revision": original.revision,
+        "original": historical["outcome"],
+        "before": prev["outcome"],
+        "after": simulated["outcome"],
+        "changes": changes,
+    }
 
 
 def simulate(db: Session, scope: KnowledgeScope, revision_id: str) -> dict:
@@ -70,13 +65,15 @@ def simulate(db: Session, scope: KnowledgeScope, revision_id: str) -> dict:
     items = []
     for run_id in affected["run_ids"]:
         try:
-            items.append(_trial(db, scope, run_id, row))
+            items.append(_trial(db, scope, run_id, pack, parent, row))
         except APIException as exc:
             items.append({"run_id": run_id, "reason": exc.msg})
         except (ValueError, OSError, IndexError, KeyError, TypeError):
             items.append({"run_id": run_id, "reason": "缺少有效快照，请重新实测"})
     return {
         "candidate": row.id,
+        "baseline": parent.id,
+        "historical_flipped": sum(bool(s.get("after")) and s["original"] != s["after"] for s in items),
         "items": items,
         "total": affected["run_count"],
         "flipped": sum(bool(s.get("after")) and s["before"] != s["after"] for s in items),

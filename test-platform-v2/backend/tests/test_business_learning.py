@@ -84,6 +84,15 @@ def test_import_diff_impact_rollback_lineage(workspace):
     assert negative["report"]["learning"][0]["kind"] == "counterexample"
     assert recompute(db, 1, rid, use_current=True)["changed"] == ["deadline"]
     assert recompute(db, 1, rid, use_current=False)["changed"] == []
+    # Adding just a name after changing the deadline must not take credit
+    # for either of the two earlier PASS -> FAIL transitions.
+    alias = amend(db, scope, replacement.id, "增加别名 退回核验", actor="author")
+    trial = simulate(db, scope, alias.id)
+    assert trial["baseline"] == replacement.id
+    assert trial["flipped"] == 0 and trial["historical_flipped"] == 2 and trial["unavailable"] == 0
+    assert all(not item["changes"] and item["before"] == item["after"] == "FAIL" for item in trial["items"])
+    first_run = next(item for item in trial["items"] if item["run_id"] == rid)
+    assert first_run["original"] == "PASS" and first_run["original_revision"] == original.id
     previous = review(db, scope, original.id, action="rollback", actor="reviewer")
     assert previous.id != original.id
     assert previous.provenance["rollback_from"] == original.id

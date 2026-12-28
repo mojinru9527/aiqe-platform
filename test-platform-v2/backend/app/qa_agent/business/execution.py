@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
-from app.qa_agent.business.contracts import FrozenPlan
+from app.qa_agent.business.contracts import Definition, FrozenPlan
 from app.qa_agent.business.evaluate import evaluate
 from app.qa_agent.business.observations import Collector, replay_reader
 from app.qa_agent.business.registry import build_plan, current, invalid, verify_plan
@@ -95,10 +95,9 @@ def run_business(
     }
 
 
-def recompute(db: Session, project_id: int, run_id: str, *, use_current: bool) -> dict[str, Any]:
-    """Never refresh external data during what-if analysis."""
+def load_frozen(db: Session, project_id: int, run_id: str) -> tuple[KnowledgeScope, FrozenPlan, dict, dict]:
+    """Read one projection, verify its scope, digest and reproducibility before comparing any revisions."""
     from app.qa_agent.engine.runtime import agent_runtime
-    from app.qa_agent.business.registry import resolve
 
     snap = agent_runtime.get_run_snapshot(db, project_id=project_id, run_id=run_id)
     data = snap["session"]
@@ -107,7 +106,7 @@ def recompute(db: Session, project_id: int, run_id: str, *, use_current: bool) -
         invalid("该任务没有单一、可重算的检查计划", 422)
     original = FrozenPlan.model_validate(goals[0]["business_plan"])
     scope = KnowledgeScope(project_id, snap["pack_slug"], snap["version_id"], snap["environment"])
-    if original.project_id != project_id:
+    if scope != KnowledgeScope(original.project_id, original.pack_slug, original.version_id, original.environment):
         invalid("任务范围不匹配")
     report = (snap.get("report") or {}).get("sub_goal_results") or []
     result = (report[0].get("evidence") or {}).get("business_result") if report else None
@@ -119,24 +118,38 @@ def recompute(db: Session, project_id: int, run_id: str, *, use_current: bool) -
     stored = json.loads(file.read_text(encoding="utf8"))
     if stable_digest(stored) != result.get("evidence_digest"):
         invalid("历史证据摘要不匹配")
-    plan = original
+    previous = evaluate(original, replay_reader(stored))
+    previous.pop("snapshots")
+    if previous["outcome"] != result["outcome"] or stable_digest(previous["checks"]) != stable_digest(result["checks"]):
+        invalid("冻结重算不一致，需核对历史证据")
+    return scope, original, previous, stored
+
+
+def require_same_projection(original: FrozenPlan, target: Definition) -> None:
+    if (
+        original.definition.sources != target.sources
+        or original.definition.lines != target.lines
+        or original.definition.identity != target.identity
+        or original.definition.line_key != target.line_key
+        or not original.subject.startswith(target.subject_prefix)
+    ):
+        invalid("关联路径或来源结构已变更，请重新采集证据")
+
+
+def recompute(db: Session, project_id: int, run_id: str, *, use_current: bool) -> dict[str, Any]:
+    """Never refresh external data during what-if analysis."""
+    from app.qa_agent.business.registry import resolve
+
+    scope, original, result, stored = load_frozen(db, project_id, run_id)
+    calculated = result
     if use_current and original.revision:
         active = current(db, scope, original.definition.rule_key)
         if not active:
             invalid("没有生效中的对应规则")
         plan = build_plan(db, scope, resolve(db, scope), active, original.subject)
-        # Schema / source / page shape changes cannot be inferred from an old projection.
-        if (
-            original.definition.sources != plan.definition.sources
-            or original.definition.lines != plan.definition.lines
-            or original.definition.identity != plan.definition.identity
-            or original.definition.line_key != plan.definition.line_key
-        ):
-            invalid("关联路径或来源结构已变更，请重新采集证据")
-    calculated = evaluate(plan, replay_reader(stored))
-    calculated.pop("snapshots")
-    if not use_current and stable_digest(calculated["checks"]) != stable_digest(result["checks"]):
-        invalid("冻结重算不一致，需核对历史证据")
+        require_same_projection(original, plan.definition)
+        calculated = evaluate(plan, replay_reader(stored))
+        calculated.pop("snapshots")
     before = {c["id"]: c for c in result["checks"]}
     after = {c["id"]: c for c in calculated["checks"]}
     changed = [

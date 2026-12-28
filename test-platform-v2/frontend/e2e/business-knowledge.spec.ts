@@ -100,14 +100,20 @@ async function propose(page: Page) {
   return candidate.id
 }
 
-async function approve(page: Page, id: string, simulate = false) {
+async function approve(page: Page, id: string, simulate: 'change' | 'alias' | false = false) {
   const { post } = ui(page)
   await page.getByRole('button', { name: /候选评审/ }).click()
   const row = page.locator('article').filter({ hasText: id.slice(0, 8) })
   const click = (title: string) => row.getByText(title, { exact: true }).click()
   if (simulate) {
     const diff = await post('/simulate', () => click('用历史证据试算候选'))
-    expect(diff.flipped).toBeGreaterThanOrEqual(1)
+    expect(diff.historical_flipped).toBeGreaterThanOrEqual(1)
+    if (simulate === 'alias') {
+      expect(diff.flipped).toBe(0)
+      await expect(row.getByText('候选与当前规则相比，判定变化 0 次。')).toBeVisible()
+    } else {
+      expect(diff.flipped).toBeGreaterThanOrEqual(1)
+    }
   }
   await click('批准生效')
   const approved = await post('/review', () => click('确认批准生效'))
@@ -179,7 +185,7 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   expect(pending.status).toBe('pending')
   await run(boundary, 'NO_GO')
   await click('项目知识库')
-  await approve(page, pending.id, true)
+  await approve(page, pending.id, 'change')
   await run(boundary, 'GO')
   expect((await history(late.run_id)).report.release_verdict).toBe('NO_GO')
   await click('版本档案')
@@ -192,7 +198,7 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   const learned = unseen.report.learning.find((r: { kind: string }) => r.kind === 'expression')
   expect(learned).toBeTruthy()
   await click('项目知识库')
-  await approve(page, learned.id)
+  await approve(page, learned.id, 'alias')
   await run(unknown, 'GO')
   await click('版本验收')
   await click('新建版本')

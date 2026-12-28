@@ -118,9 +118,11 @@ export function BusinessReview({ row, scope, impact, edit, saved }: {
       </GlassButton>
       {trial.error && <p role="alert">{trial.error.message}</p>}
       {trial.data && <div className="space-y-2" aria-live="polite">
-        <p>试算最近 {trial.data.items.length} / {trial.data.total} 次任务，结论变化 {trial.data.flipped} 次，缺证 {trial.data.unavailable} 次。不会修改原报告或放行状态。</p>
+        <p>试算最近 {trial.data.items.length} / {trial.data.total} 次任务，缺证 {trial.data.unavailable} 次。不会修改原报告或放行状态。</p>
+        <p className="font-semibold">候选与当前规则相比，判定变化 {trial.data.flipped} 次。</p>
+        <p className="lg-muted">与原报告相比变化 {trial.data.historical_flipped} 次，包含此前修订的影响。当前修订 {trial.data.baseline.slice(0, 8)}</p>
         {trial.data.items.map(item => <div key={item.run_id} className="glass-sub rounded-xl p-2">
-          <HistoryLink id={item.run_id} />　{item.reason || (item.before + ' → ' + item.after)}
+          <HistoryLink id={item.run_id} />　{item.reason || <>原报告 {item.original} · 当前 {item.before} → 候选 {item.after}</>}
           {item.changes?.map(c => <p key={c.check_id} className="break-all">
             {c.check_id} · {c.before || '新增'} → {c.after || '移除'}　预期 {display(c.expected)}，实测 {display(c.actual)}
           </p>)}

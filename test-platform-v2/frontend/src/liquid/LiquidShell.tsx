@@ -99,7 +99,7 @@ export default function LiquidShell() {
           <span className="truncate">{activePack?.display_name || 'AIQE'}</span>
           <span className="lg-muted ml-auto text-xs">{activeEnvName}</span>
         </header>
-        <dialog className="m-0 h-dvh max-h-dvh w-80 max-w-[90vw] border-0 bg-transparent p-0 backdrop:bg-black/40"
+        <dialog className="m-0 h-dvh max-h-dvh w-80 max-w-[90vw] border-0 bg-transparent p-0 backdrop:bg-[var(--lg-backdrop)]"
           style={{ color: 'var(--lg-text)', background: 'var(--lg-surface-strong)' }}
           aria-label="项目与导航" ref={menu} onClick={e => {
             if (e.target === e.currentTarget && e.clientX > e.currentTarget.getBoundingClientRect().right) {

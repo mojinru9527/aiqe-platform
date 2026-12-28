@@ -164,9 +164,11 @@ export const recompute = (id: string, use_current: boolean) =>
 
 export type Simulation = {
   total: number
+  baseline: string
   flipped: number
+  historical_flipped: number
   unavailable: number
-  items: { run_id: string; before?: string; after?: string; reason?: string
+  items: { run_id: string; original_revision?: string; original?: string; before?: string; after?: string; reason?: string
     changes?: { check_id: string; before?: string; after?: string; actual?: unknown; expected?: unknown }[]
   }[]
 }
