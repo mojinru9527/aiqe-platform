@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.deps import CurrentUser, require_permission
+from app.core.deps import CurrentUser, project_owner_grants, require_permission
 from app.qa_agent import onboarding
 from app.qa_agent.business import drafting, execution, findings, learning, planning, registry, workspace
 from app.qa_agent.business.contracts import Definition, Term, Title
@@ -116,6 +116,35 @@ class PreviewBody(ScopeBody):
     client_targets: list[str] = Field(default_factory=list, max_length=20)
     parent_run_id: str | None = None
     attachments: list[dict] = Field(default_factory=list, max_length=5)
+
+
+class BusinessAccess(BaseModel):
+    project_id: int
+    user_id: int
+    execute: bool
+    review: bool
+    onboard: bool
+    private_targets: bool
+
+
+@router.get("/business/access", response_model=R[BusinessAccess])
+def business_access(current: CurrentUser = Depends(_read), db: Session = Depends(get_db)):
+    """UI hints for this principal and project. Every write still has its own permission guard."""
+    from app.services.rbac_service import has_permission
+
+    grants = [*current.permissions, *project_owner_grants(current, db)]
+    execute = has_permission(grants, "mission:execute")
+    onboard = execute and has_permission(grants, "project:manage")
+    return R.ok(
+        BusinessAccess(
+            project_id=current.project_id or 0,
+            user_id=current.user.id,
+            execute=execute,
+            review=has_permission(grants, "knowledge:manage"),
+            onboard=onboard,
+            private_targets=onboard and has_permission(grants, "execution:manage"),
+        )
+    )
 
 
 @router.get("/business/workspace", response_model=R[dict])

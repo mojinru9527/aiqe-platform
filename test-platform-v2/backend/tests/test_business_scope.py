@@ -175,3 +175,48 @@ def test_sync_runtime_freezes_redacted_input_and_denies_unscoped_continuations(d
             rt.start_run(db, **{**kwargs, **change}, parent_run_id=sid)
     with pytest.raises(APIException, match="12,000"):
         rt.start_run(db, **kwargs, attachments=[{"filename": "input.txt", "excerpt": "z" * 12001}])
+
+
+def test_business_access_matches_member_role_and_owner_across_projects(client, db_session, admin_user):
+    from app.core.deps import CurrentUser, get_current_user
+    from app.models.project import Project, ProjectMember
+
+    db = db_session
+    db.add(Project(id=2, code="other", name="Other project", owner_id=0, status=1))
+    db.add(ProjectMember(project_id=1, user_id=admin_user.id))
+    db.commit()
+    actor = CurrentUser(user=admin_user, project_id=1, permissions=["mission:list"], system_permissions=[])
+    client.app.dependency_overrides[get_current_user] = lambda: actor
+    base = "/api/v1/qa-agent/business/"
+
+    def check(*, execute=False, review=False, onboard=False, private=False):
+        response = client.get(base + "access")
+        assert response.status_code == 200
+        assert response.json()["data"] == {
+            "user_id": admin_user.id,
+            "project_id": actor.project_id,
+            "execute": execute,
+            "review": review,
+            "onboard": onboard,
+            "private_targets": private,
+        }
+
+    check(execute=True, review=True, onboard=True, private=True)
+    actor.project_id = 2
+    assert client.get(base + "access").status_code == 403
+    db.add(ProjectMember(project_id=2, user_id=admin_user.id))
+    db.commit()
+    check()
+    scope = {"pack_slug": "order"}
+    assert client.post(base + "preview", json={**scope, "instruction": "核对工单"}).status_code == 403
+    actor.permissions.append("mission:execute")
+    check(execute=True)
+    action = client.post(base + "revisions/pending/review", json={**scope, "action": "approve"})
+    assert action.status_code == 403
+    assert client.post(base + "signals/pending/dismiss", json=scope).status_code == 403
+    actor.permissions.append("project:manage")
+    check(execute=True, onboard=True)
+    actor.permissions = ["mission:list", "knowledge:manage"]
+    check(review=True)
+    actor.permissions = ["*"]
+    check(execute=True, review=True, onboard=True, private=True)
