@@ -760,7 +760,10 @@ class DeclarativeScenarioRunner:
                     allowed_origins.add(normalize_origin(u))
 
         cases: list[dict[str, Any]] = []
+        from app.qa_agent.engine.dataset_replay import dataset_keys
+
         observed: dict[str, str] = {}
+        datasets = dataset_keys(suite.steps)
         producers: dict[str, str] = {}
         completed: set[str] = set()
         auth_sessions: dict[str, dict[str, Any]] = {}
@@ -810,6 +813,7 @@ class DeclarativeScenarioRunner:
                     project_id=project_id,
                     lease_guard=lease_guard,
                     observed=observed,
+                    datasets=datasets,
                     recovery=recoveries.get(step.id),
                     release_after_read=bool(step.auth_profile) and all(
                         later.auth_profile != step.auth_profile
@@ -903,6 +907,9 @@ class DeclarativeScenarioRunner:
             overall = "BLOCKED"
         elif failed > 0:
             overall = "FAIL"
+        elif any(c.get("error_code") == "ENTITY_JOIN_BLOCKED" for c in cases):
+            # Fetches are prerequisites. A failed prerequisite cannot substitute for the join.
+            overall = "BLOCKED"
         elif not teardown_verified or cleanup_failed:
             overall = "BLOCKED"
         elif blocked > 0:
@@ -1188,6 +1195,7 @@ class DeclarativeScenarioRunner:
         allowed_origins: set[str],
         auth_sessions: dict[str, dict[str, Any]],
         is_prod: bool,
+        datasets: dict | None = None,
         release_after_read: bool = False,
     ) -> dict[str, Any]:
         started = time.perf_counter()
@@ -1238,7 +1246,7 @@ class DeclarativeScenarioRunner:
                         recovery.prepare(snapshot, runtime_vars)
                 if step.auth_profile and lease_guard and not lease_guard(step.auth_profile):
                     raise ValueError("请求前租约失效")
-                out = self._run_http(pack, step, env_vars, runtime_vars, secrets, auth_headers, recorder, allowed_origins)
+                out = self._run_http(pack, step, env_vars, runtime_vars, secrets, auth_headers, recorder, allowed_origins, datasets)
                 if recovery and step.restore:
                     restored = recovery.snapshot(pack, env_vars, auth_headers, self._http_client_factory)
                     recovery.verified = restored == recovery.initial and out["outcome"] == "PASS"
@@ -1283,7 +1291,12 @@ class DeclarativeScenarioRunner:
             artifact = recorder.save_json(step.id, "verification.json", "business_observations", out)
             out["artifact_ids"] = [artifact["id"]]
         elif step.kind == "cross_end_check":
-            out = self._run_cross_end_check(step, runtime_vars, recorder, observed)
+            from app.qa_agent.engine.dataset_replay import ENTITY_PAIR, replay_pair
+
+            if step.patrol_config and step.patrol_config.entity_type == ENTITY_PAIR:
+                out = replay_pair(step, datasets or {}, recorder)
+            else:
+                out = self._run_cross_end_check(step, runtime_vars, recorder, observed)
         else:
             out = {"outcome": "BLOCKED", "error_code": "UNSUPPORTED_KIND", "reasons": [f"Unknown kind {step.kind}"], "assertions": [], "artifact_ids": []}
 
@@ -1374,7 +1387,10 @@ class DeclarativeScenarioRunner:
         auth_headers: dict[str, str],
         recorder: ArtifactRecorder,
         allowed_origins: set[str],
+        datasets: dict | None = None,
     ) -> dict[str, Any]:
+        from app.qa_agent.engine.evidence_policy import response_rejected
+
         url = interpolate(step.url, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
         params = interpolate(step.params, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets)
         body = interpolate(step.json_body, env_vars=env_vars, runtime_vars=runtime_vars, secrets_collector=secrets) if step.json_body is not None else None
@@ -1438,6 +1454,10 @@ class DeclarativeScenarioRunner:
             return {"outcome": "BLOCKED", "error_code": "MISSING_ASSERTIONS",
                     "reasons": ["未配置可验证断言"], "assertions": [], "artifact_ids": art_ids}
         failed_asserts = [a for a in assertions if a["status"] != "PASS"]
+        if (datasets is not None and step.id in datasets and resp.is_success and not failed_asserts
+                and body_json is not None and not response_rejected(body_json)):
+            key = stable_digest([step.auth_profile, step.method, url, params, body])
+            datasets[step.id] = (key, redact(body_json, known_secrets=secrets))
         return {
             "rejected": resp.status_code in (400, 422) or (isinstance(body_json, dict) and
                          (body_json.get("status") in (400, 422) or body_json.get("code") in (400, 422))),

@@ -298,30 +298,12 @@ def _compact_entity(item: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _collect_ids_and_names(entity: dict[str, Any]) -> tuple[set[str], set[str]]:
-    ids: set[str] = set()
-    names: set[str] = set()
-
-    def _scan(obj: Any) -> None:
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                kl = k.lower()
-                if isinstance(v, (str, int)) and str(v).strip():
-                    sv = str(v).strip()
-                    if _entity_identifier(k):
-                        if len(sv) >= 3 and sv not in ("0", "1", "2", "3", "4", "5", "6", "7", "8"):
-                            ids.add(sv)
-                    elif "name" in kl and "logo" not in kl and "url" not in kl:
-                        names.add(sv.lower())
-                elif isinstance(v, dict):
-                    _scan(v)
-        elif isinstance(obj, list):
-            for it in obj[:5]:
-                if isinstance(it, dict):
-                    _scan(it)
-
-    _scan(entity)
-    return ids, names
+def _requests_suite(instruction: str, suite_id: str) -> bool:
+    """Only a literal request to run this suite is fully answered by its outcome."""
+    return bool(suite_id and re.fullmatch(
+        r"(?:请)?(?:仅|只)?(?:执行|运行|回放|run\s+)(?:(?:测试|回归)?套件|\s*suite\s+)?[：:\s]*"
+        + re.escape(suite_id) + r"[。.!！\s]*", instruction.strip(), re.I,
+    ))
 
 
 def cross_check_datasets(
@@ -331,47 +313,57 @@ def cross_check_datasets(
     left_path: str = "",
     right_path: str = "",
     label: str = "交叉核对",
+    frozen_keys: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     l_root = json_path_get(left_data, left_path) if left_path else left_data
     r_root = json_path_get(right_data, right_path) if right_path else right_data
     l_items = _extract_entities_recursive(l_root, max_items=301)
     r_items = _extract_entities_recursive(r_root, max_items=301)
     limited = len(l_items) > 300 or len(r_items) > 300
-    r_id_map: dict[str, set[int]] = {}
-    r_name_map: dict[str, set[int]] = {}
-    for idx, rit in enumerate(r_items):
-        rids, rnames = _collect_ids_and_names(rit)
-        for rid in rids:
-            r_id_map.setdefault(rid, set()).add(idx)
-        for rn in rnames:
-            if len(rn) >= 3:
-                r_name_map.setdefault(rn, set()).add(idx)
+    keys_l = {k for r in l_items for k in r if _entity_identifier(k)}
+    keys_r = {k for r in r_items for k in r if _entity_identifier(k)}
+    # The envelope adapter flattens a nested parent into an explicit foreign key.
+    keys = {k: k for k in sorted(keys_l & keys_r)}
+    if "_competition_id" in keys_l and "id" in keys_r and "_competition_id" not in keys_r:
+        keys = {"_competition_id": "id"}
+    if frozen_keys is not None:
+        keys = frozen_keys
 
+    def index(row, names):
+        values = tuple(row.get(k) for k in names)
+        if values and all(type(v) in (int, str) and str(v).strip() and len(str(v)) <= 200 for v in values):
+            return values
+        return None
+
+    lookup: dict[tuple, list] = {}
+    incomplete = not keys
+    for row in r_items:
+        key = index(row, keys.values())
+        if key is None:
+            incomplete = True
+        else:
+            lookup.setdefault(key, []).append(row)
     matched, ambiguous, missing = [], [], []
     for lit in l_items:
-        lids, lnames = _collect_ids_and_names(lit)
-        hit_ids = sorted(lids & r_id_map.keys())
-        hit_names = sorted(lnames & r_name_map.keys())
-        # A shared name or member is a lead, not proof of an order/transaction.
-        groups = [r_id_map[i] for i in hit_ids] or [r_name_map[n] for n in hit_names]
-        if not groups:
+        key = index(lit, keys)
+        if key is None:
+            incomplete = True
+        references = lookup.get(key, [])
+        if not references:
             missing.append(_compact_entity(lit))
-            continue
-        candidates = set.intersection(*groups)
-        if len(candidates) != 1 or not hit_ids:
-            ambiguous.append({"item": _compact_entity(lit), "candidates": len(candidates)})
-            continue
-        matched.append({
-            "left_item": _compact_entity(lit),
-            "matched_by": {"ids": hit_ids[:5], "names": hit_names[:5]},
-            "right_reference": _compact_entity(r_items[next(iter(candidates))]),
-        })
+        elif len(references) != 1:
+            ambiguous.append({"item": _compact_entity(lit), "candidates": len(references)})
+        else:
+            matched.append({"left_item": _compact_entity(lit),
+                            "matched_by": {"ids": list(key), "fields": keys},
+                            "right_reference": _compact_entity(references[0])})
 
     return {
         "label": label, "left_count": len(l_items), "right_count": len(r_items),
         "matched_count": len(matched), "has_match": bool(matched), "matched_items": matched[:25],
         "ambiguous_count": len(ambiguous), "ambiguous": ambiguous[:5], "truncated": limited,
-        "left_sample_unmatched": missing[:5], "complete": bool(matched) and not (limited or ambiguous or missing),
+        "keys": keys, "incomplete": incomplete, "left_sample_unmatched": missing[:5],
+        "complete": bool(matched) and not (limited or ambiguous or missing or incomplete),
     }
 
 
@@ -405,8 +397,11 @@ def crystallize_react_trace_to_yaml(
 ) -> tuple[SuiteSpec, str]:
     """Compile verified ReAct API & Browser steps into a schema-valid declarative YAML SuiteSpec."""
     clean_sid = re.sub(r"[^a-z0-9-]+", "-", (suite_id or "gen-react-suite").lower()).strip("-")[:48] or "gen-react-suite"
+    from app.qa_agent.engine.dataset_replay import compile_pair
+
     steps: list[dict[str, Any]] = []
     idx = 0
+    datasets: dict[str, str] = {}
 
     for t in react_trace:
         if t.get("status") != "PASS":
@@ -456,6 +451,13 @@ def crystallize_react_trace_to_yaml(
             if args.get("json_body") is not None:
                 step_obj["json_body"] = args["json_body"]
             steps.append(step_obj)
+            key = str(args.get("save_as") or f"api_{t.get('turn')}").strip()
+            if key:
+                datasets[key] = step_obj["id"]
+
+        elif act == "cross_check_datasets":
+            idx += 1
+            steps.append(compile_pair(args, datasets, idx, t.get("relationship")))
 
         elif act in ("inspect_live_page", "browser_execute_flow"):
             raw_u = str(args.get("url_or_path") or args.get("start_url_or_path") or "/").strip()
@@ -480,6 +482,8 @@ def crystallize_react_trace_to_yaml(
             }
             steps.append(step_obj)
 
+    if len(steps) > 20:
+        raise ValueError("完整轨迹超过 20 步，不能裁剪断言后固化")
     if not steps:
         raise ValueError("本次 ReAct 轨迹中没有可固化的通过接口或页面步骤")
 
@@ -492,7 +496,7 @@ def crystallize_react_trace_to_yaml(
             "risk_level": "L0",
             "environment": environment,
             "tags": ["react-crystallized", "auto-generated"],
-            "steps": steps[:20],
+            "steps": steps,
         }
     )
     yaml_spec = dump_suite_yaml(suite)
@@ -560,6 +564,8 @@ def run_react_qa_session(
 
     cached_data: dict[str, Any] = {}
     dataset_sources: dict[str, str] = {}
+    dataset_paths: dict[str, str] = {}
+    legacy_membership = False
     original = original_instruction or instruction
     required = _required_observations(pack, original) | _required_observations(pack, instruction)
     failed_tools: set[str] = set()
@@ -807,6 +813,7 @@ def run_react_qa_session(
                         raise ValueError("查询业务状态失败")
                     parsed = redact(parsed, known_secrets=secrets)
                     cached_data[save_as] = parsed
+                    dataset_paths[save_as] = rel_path
                     dataset_sources[save_as] = stable_digest([auth_profile, method, target_url, params, json_body])
                     observed.add("接口")
                     if auth_profile == "admin_test":
@@ -872,6 +879,17 @@ def run_react_qa_session(
                         step_status = "BLOCKED"
                     else:
                         observed.add("按业务模板关联完整目标")
+                        if not original_instruction:
+                            from app.qa_agent.engine.dataset_replay import documented_membership
+                            from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+
+                            legacy_membership |= documented_membership(
+                                original, [dataset_paths.get(k, "") for k in (lk, rk)], observation["keys"],
+                                load_effective_knowledge_rules(
+                                    db, project_id=project_id, pack_slug=pack.slug, pack=pack,
+                                    version_id=version_id, environment=environment, max_rules=None,
+                                ),
+                            )
                     art = recorder.save_json(f"REACT-{turn:02d}", "crosscheck.json", "crosscheck", observation)
                     step_art_ids.append(art["id"])
 
@@ -1099,6 +1117,8 @@ def run_react_qa_session(
                 "artifact_ids": step_art_ids,
                 "observation_summary": obs_preview,
             }
+            if action == "cross_check_datasets" and step_status == "PASS":
+                trace_entry["relationship"] = observation.get("keys")
             react_trace.append(trace_entry)
             cases.append(
                 {
@@ -1195,17 +1215,25 @@ def run_react_qa_session(
     missing = sorted((required - observed) | (set(required_roles or []) - used_roles))
     # A model's summary is not evidence. A real failed assertion still wins
     # even if another required channel could not be observed.
+    def requested_suite(case):
+        detail = case["detail"]
+        if detail["action"] != "run_declarative_suite":
+            return False
+        observation = detail.get("observation") or {}
+        return _requests_suite(original, str(observation.get("suite_id") or ""))
+
+    transport = transport_question(original)
+    verified_scope = transport or legacy_membership or any(
+        c["outcome"] == "PASS" and requested_suite(c) for c in cases
+    )
     proven_failure = any(
-        c["outcome"] == "FAIL" and (any(a.get("passed") is False for a in c["assertions"])
-                                  or c["detail"]["action"] == "run_declarative_suite")
+        c["outcome"] == "FAIL" and (
+            requested_suite(c) or (
+                (transport or legacy_membership) and any(a.get("passed") is False for a in c["assertions"])
+            )
+        )
         for c in cases
     )
-    verified_scope = transport_question(original) or any(
-        c["outcome"] == "PASS" and c["detail"]["action"] == "run_declarative_suite"
-        and str(c["detail"]["observation"].get("suite_id") or "<missing suite>") in original for c in cases
-    )
-    if not original_instruction and "按业务模板关联完整目标" in observed:
-        verified_scope = True
     if proven_failure:
         verdict = "FAIL"
     elif not verified_scope:
