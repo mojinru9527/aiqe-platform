@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
 from app.qa_agent.business.contracts import Definition, Source
-from app.qa_agent.business.drafting import _fields, _key_field, _parameter_names, _scalar_fields, check_label
+from app.qa_agent.business.catalog_fields import _fields, _key_field, _parameter_names, _scalar_fields
+from app.qa_agent.business.drafting import check_label
 from app.qa_agent.business.evaluate import fields_used
 from app.qa_agent.business.learning import _record
 from app.qa_agent.business.registry import catalog, dependency_digest, operation_binding, propose, resolve, scoped
@@ -65,7 +66,7 @@ def _rewrite(data: dict, name: str, changes: dict, fields: dict) -> None:
         check["reference"] = rewrite_ref(check["reference"])
 
 
-def _update_fields(data: dict, name: str, old: dict, new: dict, mapping: dict) -> list[str]:
+def _update_fields(data: dict, name: str, old: dict, new: dict, mapping: dict[str, dict[str, str]]) -> list[str]:
     used = fields_used(Definition.model_validate(data))[name]
     for key in used & old.keys() & new.keys():
         if any(old[key].get(k) != new[key].get(k) for k in ("type", "format")):
@@ -127,7 +128,7 @@ def _bridge(src: dict, missing: str, old: dict, new: dict, apis: dict, excluded:
 def _adapt(data: dict, before: dict, after: dict) -> dict:
     """Preserve the obligations. If a used field disappears, do not propose a broken rule."""
     changed: list[str] = []
-    mapping = {}
+    mapping: dict[str, dict[str, str]] = {}
     bridges = []
     excluded = {s["path"] for s in data["sources"]}
     for src in list(data["sources"]):

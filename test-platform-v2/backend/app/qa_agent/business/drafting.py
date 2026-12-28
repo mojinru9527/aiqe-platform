@@ -8,6 +8,18 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.qa_agent.business import model_hints
+from app.qa_agent.business.catalog_fields import (
+    _fields,
+    _join_ref,
+    _key,
+    _key_field,
+    _match,
+    _parameter_names,
+    _single,
+    _subject_fields,
+    upstream_index,
+    upstream_path,
+)
 from app.qa_agent.business.registry import catalog, invalid, resolve
 from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
@@ -32,62 +44,6 @@ def seconds_in(text: str) -> set[int]:
     return results
 
 
-def _key(name: str) -> str:
-    value = re.sub(r"[_\s.-]", "", name).lower()
-    return re.sub(r"^(?:source|origin(?:al)?|related|parent)", "", value)
-
-
-def _key_field(name: str) -> bool:
-    return bool(
-        re.search(r"(?:_id|_no|_key|_code|_number|_ref|Id|No|Code|Key|Number|Ref)$", name)
-        or name.lower() in ("id", "code", "number", "ref", "sku", "key")
-    )
-
-
-def _single(values):
-    return values[0] if len(values) == 1 else None
-
-
-def _match(name: str, fields: dict[str, dict]) -> str | None:
-    if name in fields:
-        return name
-    exact = _single([k for k in fields if _key(k) == _key(name)])
-    if exact:
-        return exact
-    stem = re.sub(r"(?:id|no|number|key|code|ref)$", "", _key(name))
-    return _single(
-        [k for k in fields if stem and _key_field(k) and re.sub(r"(?:id|no|number|key|code|ref)$", "", _key(k)) == stem]
-    )
-
-
-def _scalar_fields(op: dict, prefix: str = "") -> dict:
-    """Return scalar paths at one level, never flatten a nested collection."""
-    return {
-        f["path"].removeprefix(prefix): f
-        for f in op.get("fields") or []
-        if f["path"].startswith(prefix)
-        and f.get("type") not in ("array", "object")
-        and "[]" not in f["path"].removeprefix(prefix)
-    }
-
-
-def _fields(op: dict) -> tuple[str | None, dict, bool]:
-    arrays = {f["path"].split("[]")[0] for f in op.get("fields") or [] if "[]" in f["path"]}
-    rows = _single(sorted(arrays))
-    return rows or None, _scalar_fields(op, f"{rows}[]." if rows is not None else ""), rows is not None
-
-
-def _subject_fields(op: dict) -> tuple[str | None, dict, bool]:
-    rows, fields, many = _fields(op)
-    params = _parameter_names(op)
-    if rows and len(params) == 1:
-        outer = _scalar_fields(op)
-        if _match(params[0], outer):
-            # A detail response can own an array without being a paged result.
-            return None, outer, False
-    return rows, fields, many
-
-
 def _line_schema(op: dict, text: str) -> tuple[str | None, str | None, dict]:
     if not _PER_LINE.search(text):
         return None, None, {}
@@ -103,20 +59,6 @@ def _line_schema(op: dict, text: str) -> tuple[str | None, str | None, dict]:
         ]
     )
     return rows, key, fields if key else {}
-
-
-def _join_ref(key: str, subject: dict, detail: dict, hint: str | None) -> str | None:
-    """A child record cannot supply its parent's identity or vice versa."""
-    matches = [
-        f"{owner}.{found}" for owner, schema in (("main", subject), ("line", detail)) if (found := _match(key, schema))
-    ]
-    if matches:
-        return _single(matches)
-    return f"main.{hint}" if hint and hint in subject else None
-
-
-def _parameter_names(ep: dict) -> list[str]:
-    return [p["name"] for p in ep.get("params") or [] if p.get("in") == "path" or p.get("required")]
 
 
 def _timestamp(fields: dict) -> str | None:
@@ -238,7 +180,7 @@ def _build(
     required = _parameter_names(apis[root])
     identity = _match(required[0], subject_fields) if len(required) == 1 else None
     identity = identity or _single([k for k in subject_fields if _key_field(k)]) or ""
-    entry = {
+    entry: dict[str, Any] = {
         "name": "main",
         "path": root,
         "bindings": {name: "$subject" for name in required},
@@ -262,7 +204,15 @@ def _build(
         notes.append("请确认详情响应中的对象编号字段")
     threshold = _single(sorted(seconds_in(text)))
     start = _timestamp(subject_fields)
-    for path, ep in apis.items():
+    index = {} if per_line or many else upstream_index(apis, root, subject_fields, identity)
+    prose = "\n".join(line for line in text.splitlines() if not re.match(r"^(GET|POST|PUT|PATCH|DELETE) /", line))
+
+    # Process reachable operations first so a directly tested lookup can be reused.
+    def deferred(path: str) -> bool:
+        return any(not _match(k, subject_fields) for k in _parameter_names(apis[path]))
+
+    for path in sorted(apis, key=deferred) if index else apis:
+        ep = apis[path]
         if path == root or (per_line and not line_key):
             continue
         rows, fields, many = _fields(ep)
@@ -271,8 +221,7 @@ def _build(
             return _join_ref(key, subject_fields, detail, (hints or {}).get((path, key)))
 
         params = {key: link(key) for key in _parameter_names(ep)}
-        if any(not v for v in params.values()):
-            continue
+        unresolved = [key for key, ref in params.items() if not ref]
         joins = {
             key: ref
             for key in fields
@@ -281,9 +230,35 @@ def _build(
         if line_key and not {"main." + identity, "line." + line_key} <= set(joins.values()):
             notes.append(f"{path} 未同时证明主对象和明细行号，未自动关联")
             continue
-        if not joins:
+        extra = None
+        message = ""
+        if unresolved:
+            key = unresolved[0]
+            via = upstream_path(index, identity, subject_fields, ep, fields, key) if len(unresolved) == 1 else None
+            if via:
+                lookup = next((s for s in sources if s["path"] == via["path"]), None)
+                if lookup is None:
+                    lookup = extra = {**via, "name": f"related_{len(sources)}"}
+                params[key] = joins[key] = lookup["name"] + "." + key
+                message = f"{path} 需要 {key}，建议先用 {identity} 查 {via['path']} 并回查归属，请复核关联"
+            elif not per_line and any(
+                re.search(r"(?<![a-zA-Z0-9_])" + re.escape(k) + r"(?![a-zA-Z0-9_])", prose, re.I) for k in unresolved
+            ):
+                # Keep explicit but ambiguous dependencies visibly unbound. They
+                # are editable and intentionally fail Definition validation.
+                for missing_key in unresolved:
+                    params[missing_key] = ""
+                    if missing_key in fields:
+                        joins[missing_key] = ""
+                message = f"{path} 无法唯一验证 {'、'.join(unresolved)} 的上游来源，请先补充请求参数及关联键"
+            else:
+                continue
+        if not joins and not message:
             continue
-        alias = f"related_{len(sources)}"
+        if extra and len(sources) > 10:
+            notes.append("新增中间来源将超过 12 个来源上限，请拆分检查")
+            continue
+        alias = f"related_{len(sources) + int(extra is not None)}"
         src: dict[str, Any] = {
             "name": alias,
             "path": path,
@@ -356,6 +331,10 @@ def _build(
                 }
             )
         if any(c["source"] == alias for c in checks):
+            if extra:
+                sources.append(extra)
+            if message:
+                notes.append(message)
             sources.append(src)
         if len(sources) == 12:
             notes.append("已达到 12 个来源上限，请拆分其他业务关系")

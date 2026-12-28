@@ -25,7 +25,7 @@ TERM_PROMPT = (
 
 
 def context(apis: dict, root: str, text: str, draft: dict) -> tuple[str, dict]:
-    from .drafting import _fields, _key, _key_field, _match, _parameter_names, _subject_fields
+    from .catalog_fields import _fields, _key, _key_field, _match, _parameter_names, _subject_fields
 
     _, fields, _ = _subject_fields(apis[root])
     detail = _fields(apis[root])[1] if draft.get("lines") else {}
