@@ -7,14 +7,35 @@ import pytest
 
 from app.core.exceptions import APIException
 from app.qa_agent import react_agent
+from app.qa_agent.business.execution import _record_projection
 from app.qa_agent.engine.executors import build_react_runner
 from app.qa_agent.engine.flywheel import derive_run_feedback_candidates
 from app.qa_agent.engine.runtime import AgentRuntime
 from app.qa_agent.orchestrator import SubGoalSpec
-from app.qa_agent.pack_loader import discover_packs
+from app.qa_agent.pack_loader import discover_packs, stable_digest
 from app.qa_agent.primitives.evidence_auditors import audit_notification_channel
 from app.qa_agent.runner import ArtifactRecorder
 from app.services import ai_client
+
+
+def test_collector_digests_are_not_customer_numbers_and_observed_values_must_be_redacted(tmp_path):
+    from pathlib import Path
+
+    marker = "1" + "8" * 10
+    key = marker.ljust(24, "a")
+    checksum = marker.rjust(64, "b")
+    shot = "art-" + marker.ljust(32, "c")
+    payload = {key: {"id": key, "pages": [{"sha256": checksum}], "screenshot": shot, "rows": [{"units": 2}]}}
+    recorder = ArtifactRecorder("snap", artifacts_root=tmp_path)
+    file = _record_projection(recorder, payload, stable_digest(payload))
+    assert file and json.loads(Path(file["path"]).read_text("utf8")) == payload
+    for name, observed in (("id", key), ("sha256", checksum), ("screenshot", shot), ("recipient", marker)):
+        payload[key]["rows"] = [{name: observed}]
+        assert _record_projection(recorder, payload, stable_digest(payload)) is None
+    payload[key]["rows"] = []
+    recorder.secrets.append(checksum)
+    assert _record_projection(recorder, payload, stable_digest(payload)) is None
+    assert len(recorder.records) == 1
 
 
 @pytest.mark.parametrize("invalid", [None, True, "1", 0.5, -1, [], {}])

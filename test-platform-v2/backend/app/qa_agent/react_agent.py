@@ -118,8 +118,10 @@ def load_pack_api_catalog(pack: ProjectPackConfig) -> list[dict[str, Any]]:
         files = data.get("endpoints") if isinstance(data, dict) else data
         if isinstance(files, list):
             return merge_sources({"api_catalog": files}, {"api_catalog": persisted})["api_catalog"]
-    except (OSError, ValueError):
-        pass
+    except FileNotFoundError:
+        return persisted
+    except (OSError, ValueError) as exc:
+        logging.getLogger(__name__).warning("Optional catalog unavailable (%s), using imported endpoints", type(exc).__name__)
     return persisted
 
 

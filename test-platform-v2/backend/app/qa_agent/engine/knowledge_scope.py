@@ -20,11 +20,9 @@ def metadata(value: str | dict | None) -> dict:
         return value
     try:
         result = json.loads(value or "{}")
-        if isinstance(result, dict):
-            return result
     except (ValueError, TypeError):
-        pass
-    return {"review_status": "invalid"}
+        return {"review_status": "invalid"}
+    return result if isinstance(result, dict) else {"review_status": "invalid"}
 
 
 def assert_version(db: Session, project_id: int, pack_slug: str, version_id: str | None) -> None:

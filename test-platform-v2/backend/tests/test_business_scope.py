@@ -14,6 +14,19 @@ from app.qa_agent.engine.runtime import AgentRuntime
 from app.qa_agent.react_agent import search_knowledge_and_requirements
 
 
+def test_relation_hits_keep_the_contract_without_counting_it_twice():
+    from app.qa_agent.engine.knowledge_hub import _merge_endpoints
+
+    route = {"method": "GET", "path": "/stock"}
+    link = {**route, "relation_id": 3}
+    catalog = {**route, "service": "east", "params": ["sku"]}
+    hits = _merge_endpoints([link, link, {**link, "relation_id": 4}], [catalog])
+    assert hits == [{**catalog, "relation_id": 3, "relation_ids": [3, 4]}]
+    assert "relation_id" not in catalog
+    other = {**catalog, "service": "west"}
+    assert _merge_endpoints([link], [catalog, other]) == [catalog, other]
+
+
 def seed(db):
     service.upsert_pack(
         db,

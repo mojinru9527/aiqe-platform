@@ -233,6 +233,31 @@ def _safe_api_matches(pack: ProjectPackConfig | None, query: str, limit: int = 6
         return []
 
 
+def _merge_endpoints(related: list[dict], catalog: list[dict]) -> list[dict]:
+    """Count each endpoint once without losing evidence or conflating distinct services."""
+    by_route: dict[tuple[str, str], dict[str, dict]] = {}
+    for entry in related + catalog:
+        route = (str(entry["method"]).upper(), entry["path"])
+        by_route.setdefault(route, {})
+    for entry in catalog:
+        route = (str(entry["method"]).upper(), entry["path"])
+        by_route[route].setdefault(entry.get("service") or "", dict(entry))
+    for link in related:
+        route = (link["method"], link["path"])
+        services = by_route[route]
+        if len(services) > 1:
+            # The relationship has no service identity. Keep it in the graph only.
+            continue
+        if not services:
+            services[""] = {"method": route[0], "path": route[1]}
+        endpoint = next(iter(services.values()))
+        endpoint.setdefault("relation_id", link["relation_id"])
+        ids = endpoint.setdefault("relation_ids", [])
+        if link["relation_id"] not in ids:
+            ids.append(link["relation_id"])
+    return [ep for services in by_route.values() for ep in services.values()]
+
+
 def retrieve_test_knowledge(
     db: Session | None,
     *,
@@ -439,7 +464,7 @@ def retrieve_test_knowledge(
         for side in ("from", "to"):
             if edge[f"{side}_type"] == "api" and (m := re.fullmatch(r"(GET|HEAD) (/[^\s]*)", edge[side])):
                 related.append({"method": m.group(1), "path": m.group(2), "relation_id": edge["id"]})
-    matched_endpoints = related + matched_endpoints
+    matched_endpoints = _merge_endpoints(related, matched_endpoints)
     stats["relations"] = len(paths)
     stats["endpoints"] = len(matched_endpoints)
     approved_selectors = load_approved_selector_overrides(db, project_id=project_id, pack_slug=pack_slug,

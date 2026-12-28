@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,31 @@ def blocked(reason: str) -> dict:
         "teardown_verified": True,
         "assertions": [{"label": "可执行性", "status": "BLOCKED", "reason": reason, "passed": False}],
     }
+
+
+def _record_projection(recorder: ArtifactRecorder, snapshot: dict, digest: str) -> dict | None:
+    """Retain collector-generated provenance while redacting every value from the target."""
+    cleaned = recorder.redact_json(snapshot)
+
+    def preserve(target: dict, field: str, value: str, pattern: str) -> None:
+        # Hex digests can contain substrings resembling telephone numbers.
+        # Never restore user fields (including a "sha256" in an API result row).
+        if re.fullmatch(pattern, value) and not any(s and s in value for s in recorder.secrets):
+            target[field] = value
+
+    for key, packet in snapshot.items():
+        target = cleaned[key]
+        if key == packet["id"]:
+            preserve(target, "id", key, r"[a-f0-9]{24}")
+        if "screenshot" in packet:
+            preserve(target, "screenshot", packet["screenshot"], r"art-[a-f0-9]{32}")
+        for page, safe_page in zip(packet["pages"], target["pages"], strict=True):
+            preserve(safe_page, "sha256", page["sha256"], r"[a-f0-9]{64}")
+
+    if stable_digest(cleaned) != digest:
+        return None
+    raw = json.dumps(cleaned, ensure_ascii=False, indent=2, default=str).encode()
+    return recorder.save_bytes("business", "observations.json", "business_observations", "application/json", raw)
 
 
 def run_business(
@@ -65,10 +91,8 @@ def run_business(
     except APIException as exc:
         return blocked(exc.msg)
     snapshot = evaluated.pop("snapshots")
-    evidence = recorder.save_json("business", "observations.json", "business_observations", snapshot)
-    # Redaction must not silently invalidate the proof that is about to be released.
-    stored = json.loads(Path(evidence["path"]).read_text(encoding="utf-8"))
-    if stable_digest(stored) != evaluated["evidence_digest"]:
+    evidence = _record_projection(recorder, snapshot, evaluated["evidence_digest"])
+    if evidence is None:
         return blocked("字段脱敏后无法重算，需改用非敏感的业务标识")
     evaluated["artifact_id"] = evidence["id"]
     assertions = [

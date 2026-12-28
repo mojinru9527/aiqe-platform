@@ -87,12 +87,15 @@ class ArtifactRecorder:
         self.secrets = secrets if secrets is not None else []
         self.records: list[dict[str, Any]] = []
 
-    def save_json(self, step_id: str, name: str, kind: str, payload: Any) -> dict[str, Any]:
-        cleaned = redact(
+    def redact_json(self, payload: Any) -> Any:
+        return redact(
             payload,
             known_secrets=self.secrets,
             extra_sensitive_fields=("accessToken", "password", "token", "cookie", "Authorization", "userSig"),
         )
+
+    def save_json(self, step_id: str, name: str, kind: str, payload: Any) -> dict[str, Any]:
+        cleaned = self.redact_json(payload)
         raw = json.dumps(cleaned, ensure_ascii=False, indent=2, default=str).encode("utf-8")
         return self._write_bytes(step_id, name, kind, "application/json", raw)
 

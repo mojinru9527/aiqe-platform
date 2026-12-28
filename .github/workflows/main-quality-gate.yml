@@ -118,9 +118,10 @@ jobs:
           npm ci
           npx playwright install chromium
           export ADMIN_PASSWORD="$(openssl rand -hex 24)"
+          export TESTER_PASSWORD="$(openssl rand -hex 24)"
           export QA_FIXTURE_READ="$(openssl rand -hex 24)"
           export SECRET_KEY="$(openssl rand -hex 48)"
-          for value in "$ADMIN_PASSWORD" "$QA_FIXTURE_READ" "$SECRET_KEY"; do echo "::add-mask::$value"; done
+          for value in "$ADMIN_PASSWORD" "$TESTER_PASSWORD" "$QA_FIXTURE_READ" "$SECRET_KEY"; do echo "::add-mask::$value"; done
           export LIBRARY_FILE="$RUNNER_TEMP/lending.sqlite"
           export LIBRARY_URL=http://127.0.0.1:8542
           export VITE_PROXY_TARGET=http://127.0.0.1:8536
