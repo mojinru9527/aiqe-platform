@@ -298,7 +298,7 @@ def record_run_flywheel_feedback(
             if not isinstance(raw, dict):
                 continue
             payload = dict(raw.get("payload") or {}) if isinstance(raw.get("payload"), dict) else {}
-            payload["pack_slug"] = pack_slug
+            payload.setdefault("pack_slug", pack_slug)
             payload["source"] = "runtime_feedback"
             payload["review_status"] = "pending"
             resolved_items.append(

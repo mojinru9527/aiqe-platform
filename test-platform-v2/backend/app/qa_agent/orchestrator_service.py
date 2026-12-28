@@ -280,19 +280,13 @@ def apply_session_feedback(
 ) -> dict[str, Any]:
     if db is None:
         raise APIException(code=500, msg="DB_SESSION_REQUIRED", http_status=500)
-    sess_pack = ""
-    try:
-        sess_pack = _load_session(project_id, session_id, db=db).pack_slug
-    except APIException:
-        sess_pack = ""
-    enriched: list[dict[str, Any]] = []
-    for raw in items:
-        entry = dict(raw)
-        payload = dict(entry.get("payload") or {}) if isinstance(entry.get("payload"), dict) else {}
-        if sess_pack and not payload.get("pack_slug"):
-            payload["pack_slug"] = sess_pack
-        entry["payload"] = payload
-        enriched.append(entry)
+    # A selected experience is a planning clue. Its provenance and review status are server-owned.
+    enriched = []
+    for item in items:
+        payload = dict(mapping_or_empty(item.get("payload")))
+        for key in ("review_status", "revoked", "superseded_by", "authority", "revision", "redline", "aliases"):
+            payload.pop(key, None)
+        enriched.append({**item, "payload": {**payload, "source": "session_feedback"}})
     return governance_store.record_knowledge_feedback(
         db,
         project_id=project_id,

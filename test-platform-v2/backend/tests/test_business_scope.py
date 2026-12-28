@@ -220,3 +220,68 @@ def test_business_access_matches_member_role_and_owner_across_projects(client, d
     check(review=True)
     actor.permissions = ["*"]
     check(execute=True, review=True, onboard=True, private=True)
+
+
+@pytest.mark.parametrize("endpoint", ["orchestrate", "v2/runs"])
+@pytest.mark.parametrize("case", ["valid", "version", "unknown", "environment", "pack", "unversioned"])
+def test_feedback_follows_the_original_session(client, db_session, auth_headers, admin_user, endpoint, case):
+    from app.models.qa_governance import QaReleaseVersion
+    from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
+
+    db = db_session
+    pack, version = seed(db)
+    other = governance_store.create_release_version(db, project_id=1, pack_slug=pack.slug, title="2", version_code="2")
+    sid = "run-feedback-scope"
+    if case != "unknown":
+        governance_store.upsert_orchestration_session(
+            db,
+            project_id=1,
+            session_dict={
+                "session_id": sid,
+                "pack_slug": pack.slug,
+                "environment": "test",
+                "instruction": "核对借阅",
+                "state": "REPORT",
+            },
+            version_id=None if case == "unversioned" else version,
+            mode="unified_run" if endpoint == "v2/runs" else "orchestrate",
+        )
+    db.commit()
+    item = {"title": "会话中的借阅经验", "payload": {"detail": "仅适用于本版本"}}
+    if case == "valid":
+        # Client-provided labels cannot upgrade a session clue to a manually authored rule.
+        item["payload"].update({"source": "manual_rule", "review_status": "approved", "redline": True})
+    body = {"items": [item]}
+    if case in ("version", "unversioned"):
+        body["version_id"] = other["id"]
+    elif case == "environment":
+        body["items"].append({"title": "其他环境", "payload": {"environment": "prod"}})
+    elif case == "pack":
+        body["items"].append({"title": "其他范围", "payload": {"pack_slug": "elsewhere"}})
+    response = client.post(f"/api/v1/qa-agent/{endpoint}/{sid}/feedback", json=body, headers=auth_headers)
+    assert db.get(QaReleaseVersion, other["id"]).fed_back_count == 0
+    if case != "valid":
+        assert response.status_code == (404 if case == "unknown" else 409)
+        assert not db.query(Feedback).filter_by(session_id=sid).count()
+        assert db.get(QaReleaseVersion, version).fed_back_count == 0
+        return
+    assert response.status_code == (201 if endpoint == "v2/runs" else 200)
+    row = db.query(Feedback).filter_by(session_id=sid).one()
+    assert row.applied_by == admin_user.username and row.version_id == version
+    assert row.payload_json["environment"] == "test" and row.payload_json["pack_slug"] == pack.slug
+    assert db.get(QaReleaseVersion, version).fed_back_count == 1
+
+    def rules(vid, env):
+        return [
+            r
+            for r in load_effective_knowledge_rules(db, project_id=1, pack_slug=pack.slug, version_id=vid, environment=env)
+            if r["title"] == item["title"]
+        ]
+
+    assert not rules(other["id"], "test") and not rules(version, "prod")
+    if endpoint == "orchestrate":
+        assert row.payload_json["source"] == "session_feedback"
+        assert "redline" not in row.payload_json and "review_status" not in row.payload_json
+        assert rules(version, "test")[0]["authority"] == "lead"
+    else:
+        assert row.payload_json["review_status"] == "pending" and not rules(version, "test")

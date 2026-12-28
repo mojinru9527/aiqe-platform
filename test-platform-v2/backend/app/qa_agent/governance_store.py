@@ -547,21 +547,41 @@ def record_knowledge_feedback(
     applied_by: str,
     version_id: str | None = None,
 ) -> dict[str, Any]:
+    """Write experience only into the domain where the source session actually ran."""
+    from app.qa_agent.engine.knowledge_scope import assert_version
+
+    row = db.scalar(
+        select(QaOrchestrationSessionRecord).filter_by(project_id=project_id, session_id=session_id)
+    )
+    if not row:
+        raise APIException(code=404, msg="FEEDBACK_SESSION_MISSING: 未找到当前项目的会话", http_status=404)
+    if not row.pack_slug or not row.environment or (version_id and version_id != row.version_id):
+        raise APIException(code=409, msg="FEEDBACK_SCOPE_MISMATCH: 请在原任务所属版本提交经验", http_status=409)
+    assert_version(db, project_id, row.pack_slug, row.version_id)
+    scope = {"pack_slug": row.pack_slug, "version_id": row.version_id, "environment": row.environment}
+    scoped = []
+    for item in items:
+        payload = mapping_or_empty(item.get("payload"))
+        if any(payload.get(k) not in (None, "", v) for k, v in scope.items()):
+            raise APIException(code=409, msg="FEEDBACK_SCOPE_MISMATCH: 条目与来源任务的范围不符", http_status=409)
+        scoped.append({**item, "payload": {**payload, **scope}})
+    return _save_feedback(
+        db, project_id=project_id, session_id=session_id, items=scoped, applied_by=applied_by, version_id=row.version_id
+    )
+
+
+def _save_feedback(
+    db: Session,
+    *,
+    project_id: int,
+    session_id: str,
+    items: Sequence[dict[str, Any]],
+    applied_by: str,
+    version_id: str | None = None,
+) -> dict[str, Any]:
     if not items:
         raise APIException(code=400, msg="FEEDBACK_ITEMS_REQUIRED: 至少提供一条反哺条目", http_status=400)
     actor = (applied_by or "qa-engineer").strip()[:120]
-
-    # Resolve version_id from persisted session if omitted
-    resolved_vid = version_id
-    if not resolved_vid:
-        sess_row = db.execute(
-            select(QaOrchestrationSessionRecord).where(
-                QaOrchestrationSessionRecord.project_id == int(project_id),
-                QaOrchestrationSessionRecord.session_id == session_id,
-            )
-        ).scalar_one_or_none()
-        if sess_row is not None:
-            resolved_vid = sess_row.version_id
 
     created: list[dict[str, Any]] = []
     for raw in items:
@@ -575,7 +595,7 @@ def record_knowledge_feedback(
         safe_payload = dict(redact_result(payload).value)
         row = QaKnowledgeFeedbackLog(
             project_id=int(project_id),
-            version_id=resolved_vid,
+            version_id=version_id,
             session_id=session_id,
             item_type=itype,
             title=title,
@@ -597,10 +617,10 @@ def record_knowledge_feedback(
             }
         )
 
-    if resolved_vid:
+    if version_id:
         ver_row = db.execute(
             select(QaReleaseVersion).where(
-                QaReleaseVersion.id == resolved_vid,
+                QaReleaseVersion.id == version_id,
                 QaReleaseVersion.project_id == int(project_id),
             )
         ).scalar_one_or_none()
@@ -611,7 +631,7 @@ def record_knowledge_feedback(
 
     return {
         "session_id": session_id,
-        "version_id": resolved_vid,
+        "version_id": version_id,
         "applied_count": len(created),
         "items": created,
     }
@@ -701,7 +721,7 @@ def save_onboarding_rules(
             formatted.append({"item_type": "rule", "title": title[:240], "payload": payload})
     if not formatted:
         raise APIException(code=400, msg="RULES_REQUIRED: 至少提供一条有效业务规则", http_status=400)
-    return record_knowledge_feedback(
+    return _save_feedback(
         db,
         project_id=project_id,
         session_id=f"onboarding:{slug}",
