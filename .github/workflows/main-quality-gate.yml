@@ -139,7 +139,7 @@ jobs:
           web=$!
           trap 'kill "$web" "$library" "$api" 2>/dev/null || true' EXIT
           for url in "$VITE_PROXY_TARGET/health" "$LIBRARY_URL/v2" "$BASE_URL/"; do
-            curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "$url" -o /dev/null
+            curl -fsS --retry 120 --retry-delay 1 --retry-all-errors "$url" -o /dev/null
           done
           npx playwright test e2e/business-knowledge.spec.ts --project=chromium --retries=0 --reporter=list
 
@@ -180,12 +180,8 @@ jobs:
 
       - name: Liquid Glass v3 Playwright E2E 回归
         working-directory: test-platform-v2/frontend
-        run: |
-          npx vite preview --host 127.0.0.1 --port 4173 --strictPort &
-          PREVIEW_PID=$!
-          trap "kill $PREVIEW_PID 2>/dev/null || true" EXIT
-          for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:4173/ >/dev/null; then break; fi
-            sleep 1
-          done
-          BASE_URL=http://127.0.0.1:4173 npx playwright test e2e/liquid-v3-workspace.spec.ts --project=chromium
+        run: npx playwright test e2e/liquid-v3-workspace.spec.ts --config=playwright.a11y.config.ts --project=chromium --retries=0 --reporter=list
+
+      - name: 验证三种屏宽的键盘导航、业务计划预览和 WCAG A/AA
+        working-directory: test-platform-v2/frontend
+        run: npm run test:a11y:ci -- --retries=0 --reporter=list
