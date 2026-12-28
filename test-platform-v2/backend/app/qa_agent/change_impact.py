@@ -454,8 +454,4 @@ def analyze_change_impact(
         "uncovered_risk_areas": uncovered,
         "suggested_nl_instruction": suggested,
     }
-    report = ChangeImpactReport(
-        **report_data,
-        impact_proof=stable_digest(report_data),
-    )
-    return report
+    return ChangeImpactReport.model_validate({**report_data, "impact_proof": stable_digest(report_data)})

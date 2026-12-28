@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from app.aiqe.services.evidence_redactor import redact_result
 from app.core.exceptions import APIException
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.target_access import check_target, onboarding_guard
 from app.models.qa_agent import QaAgentPack
 from app.models.qa_governance import (
@@ -858,7 +859,7 @@ def get_pack_automation_prefs(
         )
     ).scalar_one_or_none()
     override = (row.config_override_json or {}) if row is not None else {}
-    prefs = override.get("automation_prefs") if isinstance(override.get("automation_prefs"), dict) else {}
+    prefs = mapping_or_empty(override.get("automation_prefs"))
     return {
         "pack_slug": pack_slug,
         "required_suite_ids": list(prefs.get("required_suite_ids") or []),

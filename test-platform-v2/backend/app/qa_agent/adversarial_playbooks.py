@@ -423,7 +423,8 @@ def evaluate_optimistic_lock(
     low_headers = {k.lower(): v for k, v in (headers or {}).items()}
     has_etag = bool(low_headers.get("etag"))
     body = json_body if isinstance(json_body, dict) else {}
-    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    nested = body.get("data")
+    data = nested if isinstance(nested, dict) else body
     version_keys = [k for k in ("version", "revision", "etag", "lock_version", "row_version") if k in data]
     ok = has_etag or bool(version_keys)
     return {

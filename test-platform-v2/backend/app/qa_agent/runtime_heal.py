@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.pack_loader import stable_digest
 
 HealStatus = Literal["NOT_HEALED", "SELF_HEALED_PENDING_REVIEW"]
@@ -173,7 +174,7 @@ def _tokenize(text: str) -> set[str]:
 
 
 def _normalize_element(elem: dict[str, Any]) -> dict[str, Any]:
-    attrs = elem.get("attrs") if isinstance(elem.get("attrs"), dict) else {}
+    attrs = mapping_or_empty(elem.get("attrs"))
     raw_classes = elem.get("classes")
     if isinstance(raw_classes, str):
         classes = [c.strip() for c in raw_classes.split() if c.strip()]

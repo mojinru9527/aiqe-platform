@@ -12,8 +12,18 @@ from app.qa_agent.engine.flywheel import derive_run_feedback_candidates
 from app.qa_agent.engine.runtime import AgentRuntime
 from app.qa_agent.orchestrator import SubGoalSpec
 from app.qa_agent.pack_loader import discover_packs
+from app.qa_agent.primitives.evidence_auditors import audit_notification_channel
 from app.qa_agent.runner import ArtifactRecorder
 from app.services import ai_client
+
+
+@pytest.mark.parametrize("invalid", [None, True, "1", 0.5, -1, [], {}])
+def test_invalid_counts_cannot_certify_notification_evidence(invalid):
+    data = {"shown": 1, "matched": 1, "trusted_click": 1}
+    assert audit_notification_channel(data)["system_notification_verified"] is True
+    for field in ("shown", "trusted_click"):
+        result = audit_notification_channel({**data, field: invalid}, dom_toast_clicked=True)
+        assert result[field] == 0 and not result["system_notification_verified"]
 
 
 @pytest.fixture

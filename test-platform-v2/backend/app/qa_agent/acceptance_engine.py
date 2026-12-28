@@ -60,7 +60,7 @@ def _utcnow_iso() -> str:
 
 
 def _case_fingerprint(pack_slug: str, case_id: str) -> str:
-    return hashlib.sha256(f"{pack_slug}::{case_id}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{pack_slug}::{case_id}".encode()).hexdigest()
 
 
 # ── 1. Onboarding PRD / OpenAPI Document Parser ─────────────────────────────

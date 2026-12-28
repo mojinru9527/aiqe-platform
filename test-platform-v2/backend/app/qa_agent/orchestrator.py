@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.pack_loader import stable_digest, validate_pack_security
 from app.qa_agent.primitives.executor import PackV2ScenarioExecutor
 from app.qa_agent.repro_pack import build_fullstack_repro_pack, compute_defect_fingerprint
@@ -437,7 +438,7 @@ def _collect_resilience_and_telemetry(
     for container in containers:
         if not isinstance(container, dict):
             continue
-        rs = container.get("resilience") if isinstance(container.get("resilience"), dict) else {}
+        rs = mapping_or_empty(container.get("resilience"))
         self_heal_events.extend(rs.get("self_heal_events") or [])
         flaky_events.extend(rs.get("flaky_events") or [])
         if isinstance(container.get("self_heal"), dict):
@@ -548,6 +549,7 @@ async def execute_frozen_plan(
             )
             continue
 
+        res: dict[str, Any]
         if goal.mode == "pack_v2_scenario":
             if scenario_executor is None:
                 res = {"outcome": "BLOCKED", "reason": "scenario_executor_not_bound", "teardown_verified": False}
@@ -668,10 +670,12 @@ async def execute_frozen_plan(
             }
             if outcome == "FAIL":
                 ev_http_status = int(res.get("http_status") or 0)
-                ev_headers = res.get("response_headers") if isinstance(res.get("response_headers"), dict) else {}
+                ev_headers = mapping_or_empty(res.get("response_headers"))
                 ev_body = str(res.get("response_body") or "")
-                ev_ws = res.get("ws_frames") if isinstance(res.get("ws_frames"), list) else []
-                ev_refs = [str(x) for x in (res.get("evidence_refs") or [])] if isinstance(res.get("evidence_refs"), list) else []
+                frames = res.get("ws_frames")
+                ev_ws = frames if isinstance(frames, list) else []
+                refs = res.get("evidence_refs")
+                ev_refs = [str(x) for x in refs] if isinstance(refs, list) else []
                 # Also extract first failing network event if top-level fields are empty
                 if not ev_http_status and network_events:
                     last_net = network_events[-1]
@@ -717,7 +721,7 @@ async def execute_frozen_plan(
     if circuit_breaker is not None and circuit_breaker.is_open():
         advisories.append(f"Circuit breaker tripped: {circuit_breaker.tripped_reason}")
 
-    resilience_summary = {
+    resilience_summary: dict[str, Any] = {
         "self_heal_events": self_heal_events,
         "flaky_events": flaky_events,
         "circuit_breaker": circuit_breaker.snapshot() if circuit_breaker is not None else None,

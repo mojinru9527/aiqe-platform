@@ -356,7 +356,7 @@ class SandboxHttpGuard:
 
         def _handle(route: Any) -> Any:
             url = str(getattr(route.request, "url", ""))
-            ok, reason = self.check_url(url)
+            ok, _reason = self.check_url(url)
             if not ok:
                 return route.abort("blockedbyclient")
             return route.continue_()

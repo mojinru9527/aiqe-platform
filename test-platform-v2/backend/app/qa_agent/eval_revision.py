@@ -205,8 +205,8 @@ def _build_lifecycle_expansion_cases(
             f"【状态机·续费与重激活】{entity}生效中续费顺延、过期后重新开通即时恢复",
             f"准备生效中与已过期两类{entity}测试账号（受控测试环境，严禁生产真实扣费，pack={pack_slug}）",
             [
-                f"核验生效中账号续费后到期时间在原截止时间基础上正确顺延累加",
-                f"核验已过期账号重新激活后状态立即由 EXPIRED 转为 ACTIVE，前端与接口同步恢复特权",
+                "核验生效中账号续费后到期时间在原截止时间基础上正确顺延累加",
+                "核验已过期账号重新激活后状态立即由 EXPIRED 转为 ACTIVE，前端与接口同步恢复特权",
                 "验证接口异常/超时场景下不重复扣费且状态最终一致",
             ],
             {
@@ -512,7 +512,7 @@ def generate_eval_suite(
         )
     else:
         # 1. Functional cases mapped 1:1 to every requirement point (business-aware!)
-        for idx, pt in enumerate(points, start=1):
+        for pt in points:
             pre, steps, oracle = _build_business_case_spec(pt, pack_slug)
             cases.append(
                 EvalCaseItem(
@@ -645,9 +645,7 @@ def diff_eval_revisions(
             and (prev_pts_by_id.get(pt.point_id) is None or prev_pts_by_id[pt.point_id].text.strip() == pt.text.strip())
         ):
             # UNCHANGED: inherit previous PASS / MANUAL_PASS & evidence cleanly!
-            inherited_status: CaseExecStatus = (
-                prev_case.status if prev_case.status in ("PASS", "MANUAL_PASS") else prev_case.status
-            )
+            inherited_status: CaseExecStatus = prev_case.status
             merged_cases.append(
                 prev_case.model_copy(
                     update={

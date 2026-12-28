@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import APIException
 from app.qa_agent import governance_store
+from app.qa_agent.evidence_values import mapping_or_empty
 from app.qa_agent.change_impact import analyze_change_impact
 from app.qa_agent.code_sandbox import (
     CodeActSandboxRunner,
@@ -141,14 +142,13 @@ def _persist_report_artifacts(
     for idx, row in enumerate(session.report.get("sub_goal_results") or []):
         if not isinstance(row, dict):
             continue
-        ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+        ev = mapping_or_empty(row.get("evidence"))
+        outcome = row.get("outcome")
         trace_steps.append(
             RunTraceStep(
                 step_index=idx,
                 step_id=str(row.get("sub_goal_id") or f"SG-{idx + 1:02d}"),
-                status=str(row.get("outcome") or "BLOCKED")
-                if str(row.get("outcome") or "") in ("PASS", "FAIL", "BLOCKED", "SKIPPED")
-                else "BLOCKED",
+                status=outcome if outcome in ("PASS", "FAIL", "BLOCKED", "SKIPPED") else "BLOCKED",
                 thought=f"执行子目标：{row.get('title', '')}（模式={row.get('mode', '')}，风险={row.get('risk_level', 'L0')}）",
                 action={
                     "mode": row.get("mode", ""),
@@ -334,7 +334,7 @@ def get_session_feedback_candidates(
             }
         )
 
-    resilience = report.get("resilience") if isinstance(report.get("resilience"), dict) else {}
+    resilience = mapping_or_empty(report.get("resilience"))
     for idx, heal in enumerate(resilience.get("self_heal_events") or [], start=1):
         if not isinstance(heal, dict):
             continue
