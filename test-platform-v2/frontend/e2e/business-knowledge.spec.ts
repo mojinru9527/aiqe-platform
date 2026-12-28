@@ -36,8 +36,13 @@ async function onboard(page: Page, code: string) {
   await page.goto('/login')
   await page.locator('#username').fill('admin')
   await page.locator('#password').fill(admin!)
-  await page.locator('button[type=submit]').click()
-  await page.waitForURL('**/v3/**')
+  const [login] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname.endsWith('/auth/login')
+      && r.request().method() === 'POST', { timeout: 30_000 }),
+    page.locator('button[type=submit]').click(),
+  ])
+  expect(login.status(), 'Check BASE_URL, ALLOWED_ORIGINS and the test account').toBe(200)
+  await page.waitForURL('**/v3/**', { timeout: 30_000 })
   await label('我的项目').click()
   await page.getByRole('button', { name: '新建项目', exact: true }).first().click()
   await label('项目编码').fill(code)

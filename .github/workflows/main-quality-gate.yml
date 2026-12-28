@@ -127,6 +127,7 @@ jobs:
           export LIBRARY_URL=http://127.0.0.1:8542
           export VITE_PROXY_TARGET=http://127.0.0.1:8536
           export BASE_URL=http://127.0.0.1:5226
+          export ALLOWED_ORIGINS="$BASE_URL"
           export DATABASE_URL="sqlite:///$RUNNER_TEMP/qa-live.sqlite"
           export QA_AGENT_ARTIFACTS_DIR="$RUNNER_TEMP/evidence"
           (
