@@ -160,6 +160,7 @@ def build_react_runner(
             run_id=sub_run_id,
             instruction=instruction,
             original_instruction=original,
+            version_id=getattr(goal, "version_id", None),
             user_id=user_id,
             environment=environment,
             client_target=client_target,

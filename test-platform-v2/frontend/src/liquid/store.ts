@@ -73,7 +73,7 @@ interface LiquidState {
   resetSessionState: () => void
 }
 
-export const useLiquidStore = create<LiquidState>((set) => ({
+export const useLiquidStore = create<LiquidState>((set, get) => ({
   theme: readStoredTheme(),
   activePackSlug: readStoredPackSlug(),
   activeEnvName: 'test',
@@ -109,7 +109,10 @@ export const useLiquidStore = create<LiquidState>((set) => ({
     } catch {
       /* noop */
     }
-    set({ activePackSlug: slug })
+    if (get().activePackSlug !== slug) {
+      get().setActiveRunId('')
+      set({ activePackSlug: slug, activeVersionId: '' })
+    }
   },
   setActiveEnvName: (env) => set({ activeEnvName: env }),
   setActiveVersionId: (versionId) => set({ activeVersionId: versionId }),

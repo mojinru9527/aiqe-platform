@@ -1,0 +1,164 @@
+"""Knowledge causality, retrieval isolation, source retirement and frozen context."""
+
+import json
+
+import httpx
+import pytest
+
+from app.core.exceptions import APIException
+from app.models.knowledge import KnowledgeChunk, KnowledgeEntity, KnowledgeRelation, KnowledgeSource
+from app.models.qa_governance import QaKnowledgeFeedbackLog as Feedback
+from app.qa_agent import governance_store, service
+from app.qa_agent.engine.knowledge_hub import effective_catalog, retrieve_test_knowledge, revoke_reference
+from app.qa_agent.engine.runtime import AgentRuntime
+from app.qa_agent.react_agent import search_knowledge_and_requirements
+
+
+def seed(db):
+    service.upsert_pack(
+        db,
+        1,
+        1,
+        slug="catalog",
+        display_name="索引",
+        environments={"test": {"name": "test", "api_url": "https://catalog.example.test"}},
+        sources={"business_rules": [{"id": "A", "title": "借阅的唯一凭据"}]},
+    )
+    pack = service.resolve_pack_for_project(db, 1, "catalog")
+    ver = governance_store.create_release_version(db, project_id=1, pack_slug=pack.slug, title="1", version_code="1")
+    return pack, ver["id"]
+
+
+def test_both_retrievers_follow_approved_paths_and_ignore_archives(db_session):
+    db = db_session
+    pack, version = seed(db)
+    db.add_all(
+        [
+            KnowledgeSource(id=1, project_id=1, module_name=pack.slug, status="indexed", title="borrow"),
+            KnowledgeSource(id=2, project_id=1, module_name="elsewhere", status="indexed", title="decoy"),
+            KnowledgeChunk(id=1, source_id=1, project_id=1, title="读者服务", content="排队预约图书"),
+            KnowledgeChunk(id=2, source_id=2, project_id=1, title="排队预约", content="排队预约不应出现"),
+            KnowledgeEntity(
+                id=1, project_id=1, entity_type="page", name="排队预约", source_id=1, review_status="approved"
+            ),
+            KnowledgeEntity(
+                id=2,
+                project_id=1,
+                entity_type="api",
+                name="GET /available/{slot}",
+                source_id=1,
+                review_status="approved",
+            ),
+            KnowledgeRelation(
+                id=1,
+                project_id=1,
+                from_entity_id=1,
+                to_entity_id=2,
+                relation_type="calls_api",
+                metadata_json=json.dumps({"version_id": version}),
+            ),
+        ]
+    )
+
+    def both(vid=version):
+        db.flush()
+        hub = retrieve_test_knowledge(db, project_id=1, pack=pack, query="排队预约", version_id=vid)
+        tool = search_knowledge_and_requirements(db, 1, pack, "排队预约", version_id=vid)
+        assert "不应出现" not in str(hub) + str(tool)
+        assert hub["relations"] == tool["relations"]
+        assert hub["matched_endpoints"] == tool["matched_endpoints"]
+        return hub
+
+    assert both()["stats"]["rag_chunks"] == 1 and not both()["relations"]
+    db.get(KnowledgeRelation, 1).review_status = "approved"
+    assert both()["matched_endpoints"][0]["path"] == "/available/{slot}"
+    assert not both(None)["relations"]
+    db.get(KnowledgeEntity, 2).name = "GET /v2/{number}"
+    assert both()["matched_endpoints"][0]["path"] == "/v2/{number}"
+    db.get(KnowledgeEntity, 1).review_status = "rejected"
+    assert not both()["relations"]
+    db.get(KnowledgeEntity, 1).review_status = "approved"
+    db.get(KnowledgeSource, 1).is_deleted = True
+    assert not both()["relations"] and not both()["stats"]["rag_chunks"]
+
+
+def test_rank_before_cap_scope_and_revocation_shadow_old_baseline(db_session):
+    db = db_session
+    pack, version = seed(db)
+
+    def record(title, *, project=1, slug=pack.slug, vid=None, **extra):
+        db.add(
+            Feedback(
+                project_id=project,
+                version_id=vid,
+                item_type="rule",
+                session_id="review",
+                title=title,
+                payload_json={"source": "manual_rule", "pack_slug": slug, **extra},
+            )
+        )
+
+    record("KZR29819 核验")
+    record("借阅的唯一凭据", detail="新定义", vid=version)
+    for idx in range(1001):
+        record(f"书架{idx}", slug=pack.slug if idx % 2 else "sibling")
+    for kwargs in (
+        {"project": 2},
+        {"slug": "sibling"},
+        {"vid": "wrong"},
+        {"environment": "prod"},
+        {"review_status": "pending"},
+        {"expires_at": "2000-01-01"},
+        {"review_status": "rejected"},
+    ):
+        record("KZR29819 不应出现", **kwargs)
+    db.flush()
+    hits = retrieve_test_knowledge(db, project_id=1, pack=pack, query="KZR29819", version_id=version)
+    assert [item["title"] for item in hits["items"]] == ["KZR29819 核验"]
+    assert search_knowledge_and_requirements(db, 1, pack, "KZR29819", version_id=version)["candidates"]
+    active = [r for r in effective_catalog(db, 1, pack.slug, version, "test") if "借阅" in r["title"]]
+    assert len(active) == 1 and active[0]["detail"] == "新定义"
+    revoke_reference(
+        db,
+        project_id=1,
+        pack_slug=pack.slug,
+        rule_id=active[0]["id"],
+        version_id=version,
+        environment="test",
+        actor="reviewer",
+    )
+    assert not retrieve_test_knowledge(db, project_id=1, pack=pack, query="借阅", version_id=version)["items"]
+    assert not search_knowledge_and_requirements(db, 1, pack, "借阅", version_id=version)["candidates"]
+    assert retrieve_test_knowledge(db, project_id=1, pack=pack, query="借阅")["items"]
+    with pytest.raises(APIException, match="VERSION_SCOPE_MISMATCH"):
+        retrieve_test_knowledge(db, project_id=1, pack=pack, query="借阅", version_id="not-a-version")
+
+
+def test_sync_runtime_freezes_redacted_input_and_denies_unscoped_continuations(db_session):
+    db = db_session
+    pack, version = seed(db)
+    rt = AgentRuntime()
+    kwargs = dict(
+        project_id=1,
+        user_id=8,
+        pack_slug=pack.slug,
+        version_id=version,
+        sync_mode=True,
+        instruction="只检查服务探活",
+        http_client_factory=lambda _: httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200))),
+    )
+    result = rt.start_run(
+        db, **kwargs, attachments=[{"filename": "input.txt", "excerpt": "token=fake-only\n借阅的唯一凭据"}]
+    )
+    sid = result["run_id"]
+    snap = rt.get_run_snapshot(db, project_id=1, run_id=sid)
+    session = snap["session"]
+    assert session["attachments"][0]["sha256"] and "fake-only" not in str(session)
+    assert session["planning_provenance"]["scope"]["version_id"] == version
+    assert any(hit["id"] == "A" for hit in session["planning_provenance"]["knowledge_snapshot"])
+    assert snap["report"]["release_verdict"] != "GO"
+    for change in (dict(user_id=12), dict(version_id=None), dict(environment="other")):
+        with pytest.raises(APIException, match="上次任务"):
+            rt.start_run(db, **{**kwargs, **change}, parent_run_id=sid)
+    with pytest.raises(APIException, match="12,000"):
+        rt.start_run(db, **kwargs, attachments=[{"filename": "input.txt", "excerpt": "z" * 12001}])

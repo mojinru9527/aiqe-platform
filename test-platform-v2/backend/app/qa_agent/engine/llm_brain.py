@@ -230,6 +230,7 @@ def generate_eval_cases_with_llm(
     *,
     pack: ProjectPackConfig | None,
     version_code: str,
+    version_id: str | None = None,
     points: Sequence[RequirementPoint],
     changed_files: Sequence[str] = (),
     pack_business_rules: Sequence[dict[str, Any]] = (),
@@ -256,10 +257,10 @@ def generate_eval_cases_with_llm(
     )
 
     effective_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=30
+        db, project_id=project_id, pack_slug=pack_slug, pack=pack, max_rules=None, version_id=version_id
     )
     selector_overrides = load_approved_selector_overrides(
-        db, project_id=project_id, pack_slug=pack_slug
+        db, project_id=project_id, pack_slug=pack_slug, version_id=version_id
     )
     flywheel_rules = [
         r for r in effective_rules if r.get("source") in ("feedback_flywheel", "approved_heal", "manual_rule", "onboarding_review")
@@ -276,7 +277,9 @@ def generate_eval_cases_with_llm(
     from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
     from app.services import ai_errors
 
-    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=8)
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query_text, top_k=8, version_id=version_id)
+    priorities = {hit["id"]: idx for idx, hit in enumerate(retrieval["items"])}
+    merged_rules.sort(key=lambda r: priorities.get(r.get("id"), 999))
     retrieved_knowledge = [
         {"title": it["title"], "source": it["source"], "snippet": str(it["snippet"])[:240]}
         for it in (retrieval.get("items") or [])[:6]
@@ -493,6 +496,8 @@ def plan_mission_with_knowledge(
     environment: str = "test",
     client_targets: list[str] | None = None,
     session_id: str | None = None,
+    version_id: str | None = None,
+    request_context: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Retrieve unified knowledge, then plan via LLM while preserving all safety gates."""
     from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
@@ -505,7 +510,8 @@ def plan_mission_with_knowledge(
         client_targets=client_targets,
         session_id=session_id,
     )
-    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=8)
+    retrieval = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=8,
+                                        version_id=version_id, environment=environment)
     hits_brief = [
         {"id": it["id"], "title": it["title"], "source": it["source"], "score": it["score"]}
         for it in (retrieval.get("items") or [])[:6]
@@ -516,6 +522,8 @@ def plan_mission_with_knowledge(
         "degraded_reason": "",
         "rationale": "",
         "knowledge_hits": hits_brief,
+        "scope": {"project_id": project_id, "pack_slug": pack.slug, "environment": environment, "version_id": version_id},
+        "knowledge_snapshot": retrieval["items"], "relations": retrieval.get("relations", []),
         "matched_endpoints_count": len(retrieval.get("matched_endpoints") or ()),
         "stats": dict(retrieval.get("stats") or {}),
     }
@@ -532,6 +540,8 @@ def plan_mission_with_knowledge(
 
     plan_payload = {
         "instruction": instruction,
+        "approved_relations": retrieval.get("relations", [])[:5],
+        "follow_up_subject": (request_context or {}).get("subject"),
         "environment": environment,
         "available_scenarios": [
             {"id": sid, "name": sc.name, "risk_level": sc.risk_level}
@@ -624,6 +634,7 @@ def plan_mission_with_knowledge(
     baseline.plan_digest = _compute_plan_digest(baseline)
 
     prov = {
+        **base_prov,
         "mode": "LLM_KNOWLEDGE_PLAN",
         "model_used": model_used,
         "degraded_reason": "",

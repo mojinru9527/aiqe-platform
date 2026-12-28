@@ -350,7 +350,7 @@ class AgentRuntime:
             session=session,
             status="RUNNING",
             version_id=version_id,
-            extra={"revision_id": revision_id, "attachments": list(attachments or ())},
+            extra={"revision_id": revision_id or session.revision_id, "attachments": attachments or session.attachments},
         )
         # Never hold a SQLite writer lock while waiting for a browser, model or user.
         db.commit()
@@ -761,11 +761,21 @@ class AgentRuntime:
         environment: str = "test",
         client_targets: list[str] | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        parent_run_id: str | None = None,
         sync_mode: bool = False,
         http_client_factory: Callable[[int], httpx.Client] | None = None,
         browser_visitor: Callable[..., dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
+        from app.qa_agent.engine.knowledge_scope import assert_version
+        from app.qa_agent.engine.request_context import bind_request, prepare_attachments
+
         pack = self._resolve_pack(db, project_id, pack_slug)
+        assert_version(db, project_id, pack_slug, version_id)
+        attachments = prepare_attachments(attachments)
+        instruction, context = bind_request(
+            db, project_id=project_id, user_id=user_id, pack_slug=pack_slug, environment=environment,
+            version_id=version_id, instruction=instruction, attachments=attachments, parent_run_id=parent_run_id,
+        )
         run_id = f"run-{uuid.uuid4().hex[:12]}"
         ctrl = self._get_or_create_control(run_id)
         targets = list(client_targets or ["desktop_chromium"])
@@ -779,8 +789,12 @@ class AgentRuntime:
                 case_ids=case_ids,
                 client_targets=targets,
             )
-            if rev_slug and rev_slug != pack.slug:
-                pack = self._resolve_pack(db, project_id, rev_slug)
+            rev_row = db.get(QaEvalRevision, revision_id)
+            if (rev_slug and rev_slug != pack.slug) or not rev_row or rev_row.pack_slug != pack.slug or (
+                    rev_row.version_id and rev_row.version_id != version_id):
+                raise APIException(code=409, msg="评测修订与配置包或目标版本不一致", http_status=409)
+            for goal in sub_goals:
+                goal.original_instruction = "\n".join(v for v in (instruction, goal.instruction_excerpt) if v)
             eff_inst = (instruction or derived_inst).strip()
             session = OrchestrationSession(
                 session_id=run_id,
@@ -809,15 +823,30 @@ class AgentRuntime:
                     environment=environment,
                     client_targets=targets,
                     session_id=run_id,
+                    version_id=version_id,
+                    request_context=context,
                 )
             except ValueError as exc:
                 raise APIException(code=400, msg=str(exc), http_status=400) from exc
 
         from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 
+        from app.qa_agent.orchestrator import _compute_plan_digest
+
+        session.planning_provenance = planning_provenance or {}
+        session.request_context = context
+        session.attachments = attachments
+        session.revision_id = revision_id
+        session.case_ids = list(case_ids or [])
+        for goal in session.sub_goals:
+            goal.version_id = version_id
+            goal.original_instruction = goal.original_instruction or session.instruction
+        session.plan_digest = _compute_plan_digest(session)
+
         flywheel_rules = [
             r
-            for r in load_effective_knowledge_rules(db, project_id=project_id, pack_slug=pack.slug, pack=pack, max_rules=40)
+            for r in load_effective_knowledge_rules(db, project_id=project_id, pack_slug=pack.slug, pack=pack,
+                                                   max_rules=None, version_id=version_id, environment=environment)
             if r.get("source") in ("feedback_flywheel", "approved_heal")
         ]
         self._emit_and_buffer(
@@ -1625,11 +1654,14 @@ class AgentRuntime:
         pack_slug: str,
         query: str,
         top_k: int = 8,
+        version_id: str | None = None,
+        environment: str = "test",
     ) -> dict[str, Any]:
         from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
         pack = self._resolve_pack(db, project_id, pack_slug) if pack_slug else None
-        return retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k)
+        return retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k,
+                                       version_id=version_id, environment=environment)
 
     def create_knowledge_rule(
         self,
@@ -1640,6 +1672,7 @@ class AgentRuntime:
         title: str,
         detail: str = "",
         redline: bool = False,
+        version_id: str | None = None,
         applied_by: str = "qa-engineer",
     ) -> dict[str, Any]:
         from app.qa_agent.engine.knowledge_hub import create_custom_knowledge_rule
@@ -1651,6 +1684,7 @@ class AgentRuntime:
             title=title,
             detail=detail,
             redline=redline,
+            version_id=version_id,
             applied_by=applied_by,
         )
 

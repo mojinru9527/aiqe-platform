@@ -118,6 +118,7 @@ export default function AgentWorkspacePage() {
         environment: payload.environment || activeEnvName || 'test',
         client_targets: payload.client_targets || ['desktop_chromium'],
         attachments: payload.attachments,
+        parent_run_id: activeRunId || undefined,
         version_id: activeVersionId || undefined,
       })
       setActiveRunId(created.run_id)

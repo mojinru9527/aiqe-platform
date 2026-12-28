@@ -23,20 +23,16 @@ import json
 import logging
 import re
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.aiqe.services.evidence_redactor import redact
 from app.core.exceptions import APIException
-from app.models.lanhu_evidence import LanhuEvidenceJob, LanhuEvidencePage
-from app.models.requirement import RequirementDocument
 from app.qa_agent.engine.evidence_policy import api_target, response_rejected, transport_question
 from app.qa_agent.pack_loader import dump_suite_yaml, json_path_get, parse_suite_yaml, stable_digest
 from app.qa_agent.risk_policy import evaluate_autonomy, normalize_origin
@@ -50,7 +46,7 @@ from app.qa_agent.runner import (
 from app.qa_agent.schema import ProjectPackConfig, StepSpec, SuiteSpec
 from app.qa_agent.verification.news import ADMIN_QUERY
 from app.qa_agent.verification.planning import business_plan
-from app.qa_agent.verification.retrieval import contains, relevant_excerpt, rule_hits
+from app.qa_agent.verification.retrieval import contains
 from app.services import ai_client
 
 MAX_REACT_TURNS = 10
@@ -129,14 +125,12 @@ def load_pack_api_catalog(pack: ProjectPackConfig) -> list[dict[str, Any]]:
 
 def load_pack_knowledge_context(pack: ProjectPackConfig, *, max_chars: int = 14000) -> str:
     parts: list[str] = []
-    if pack.sources.business_rules:
-        rules_txt = "\n".join(f"- [{r.get('id', '')}] {r.get('title', '')}: {r.get('detail', '')}" for r in pack.sources.business_rules[:25])
-        parts.append(f"## 项目已确认业务规则（Oracle）\n{rules_txt}")
-
     if pack.pack_dir:
         kdir = Path(pack.pack_dir) / "knowledge"
         if kdir.is_dir():
             for md_file in sorted(kdir.glob("*.md")):
+                if md_file.name == "learned_memory.md":
+                    continue
                 try:
                     txt = md_file.read_text(encoding="utf-8", errors="ignore").strip()
                     if txt:
@@ -145,22 +139,6 @@ def load_pack_knowledge_context(pack: ProjectPackConfig, *, max_chars: int = 140
                     continue
 
     return "\n\n".join(parts)[:max_chars]
-
-
-def append_learned_facts(pack: ProjectPackConfig, *, instruction: str, facts: list[str]) -> list[str]:
-    clean = [str(f).strip() for f in (facts or []) if str(f).strip() and len(str(f).strip()) >= 6][:5]
-    if not clean or not pack.pack_dir:
-        return []
-    kdir = Path(pack.pack_dir) / "knowledge"
-    kdir.mkdir(parents=True, exist_ok=True)
-    mem_file = kdir / "learned_memory.md"
-    existing = mem_file.read_text(encoding="utf-8", errors="ignore") if mem_file.is_file() else "# Agent 持续学习业务记忆\n\n"
-    added = [f for f in clean if f not in existing]
-    if added:
-        ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-        block = f"\n### [{ts}] 任务：{instruction[:80]}\n" + "\n".join(f"- {a}" for a in added) + "\n"
-        mem_file.write_text(existing.rstrip() + "\n" + block, encoding="utf-8")
-    return added
 
 
 def _search_catalog(catalog: list[dict[str, Any]], query: str, service: str = "", limit: int = 15) -> list[dict[str, Any]]:
@@ -197,120 +175,34 @@ def _search_catalog(catalog: list[dict[str, Any]], query: str, service: str = ""
     ]
 
 
-def _search_knowledge_and_reqs(db: Session, project_id: int, pack: ProjectPackConfig, query: str, top_k: int = 5) -> dict[str, Any]:
-    """Query platform RAG hybrid search + RequirementDocument + LanhuEvidenceJob + pack knowledge files."""
-    from app.services.knowledge import search_service
+def _search_knowledge_and_reqs(
+    db: Session, project_id: int, pack: ProjectPackConfig, query: str, top_k: int = 5, *,
+    version_id: str | None = None, environment: str = "test",
+) -> dict[str, Any]:
+    """The interactive tool consumes the same filtered hits as the mission planner."""
+    from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
     limit = min(3, max(1, top_k))
-    rules = rule_hits(pack, query, limit=limit)
-    unavailable: list[str] = []
-    tokens = sorted(set(search_service._tokenize(query)), key=lambda term: (-len(term), term))[:36]
-    rag_hits: list[dict[str, Any]] = []
-    try:
-        remaining = limit - len(rules)
-        hits = search_service.hybrid_search(db, project_id=project_id, query=query, top_k=remaining) if remaining else []
-        for h in hits[:remaining]:
-            if any(hit["source_id"] == h.source_id and hit["chunk_id"] == h.chunk_id for hit in rag_hits):
-                continue
-            rag_hits.append({
-                "title": h.title, "score": round(h.score, 4), "excerpt": h.snippet[:450],
-                "source_id": h.source_id, "chunk_id": h.chunk_id, "source": h.source_name,
-            })
-    except Exception:
-        unavailable.append("hybrid_search")
+    hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=query, top_k=top_k,
+                                  version_id=version_id, environment=environment, tool_limit=limit)
 
-    req_hits: list[dict[str, Any]] = []
-    try:
-        reqs = list(
-            db.scalars(
-                select(RequirementDocument)
-                .where(RequirementDocument.project_id == int(project_id))
-                .order_by(RequirementDocument.id.desc())
-                .limit(10)
-            )
-        )
-        for r in reqs:
-            txt = str(getattr(r, "content", None) or getattr(r, "parsed_text", None) or getattr(r, "raw_text", None) or "")
-            title = str(getattr(r, "title", "") or getattr(r, "filename", "") or f"需求 #{r.id}")
-            excerpt = relevant_excerpt(txt, tokens, 400)
-            if excerpt or relevant_excerpt(title, tokens, 120):
-                req_hits.append({"type": "requirement", "id": r.id, "title": title, "excerpt": excerpt or txt[:400]})
-    except Exception:
-        unavailable.append("requirements")
+    def brief(item: dict) -> dict:
+        source = "sources.yaml" if item["source"] == "pack_baseline" and pack.pack_dir else item["source"]
+        return {**item, "source": source, "excerpt": item["snippet"]}
 
-    lanhu_hits: list[dict[str, Any]] = []
-    try:
-        pages = list(
-            db.scalars(
-                select(LanhuEvidencePage)
-                .where(LanhuEvidencePage.project_id == int(project_id))
-                .order_by(LanhuEvidencePage.id.desc())
-                .limit(25)
-            )
-        )
-        for p in pages:
-            page_txt = str(p.merged_text or p.dom_text or p.ocr_text or "")
-            page_title = str(p.page_name or p.page_path or f"蓝湖页 #{p.id}")
-            excerpt = relevant_excerpt(page_txt, tokens, 360)
-            if excerpt or relevant_excerpt(page_title, tokens, 120):
-                lanhu_hits.append(
-                    {
-                        "type": "lanhu_page",
-                        "id": p.id,
-                        "job_id": p.job_id,
-                        "name": page_title[:120],
-                        "folder": str(p.folder or ""),
-                        "excerpt": excerpt or page_txt[:360],
-                    }
-                )
-        if not lanhu_hits:
-            jobs = list(
-                db.scalars(
-                    select(LanhuEvidenceJob)
-                    .where(LanhuEvidenceJob.project_id == int(project_id))
-                    .order_by(LanhuEvidenceJob.id.desc())
-                    .limit(10)
-                )
-            )
-            for j in jobs:
-                if not relevant_excerpt(str(getattr(j, "document_name", "") or getattr(j, "source_url", "")), tokens, 120):
-                    continue
-                lanhu_hits.append(
-                    {
-                        "type": "lanhu_job",
-                        "id": j.id,
-                        "name": str(getattr(j, "document_name", "") or getattr(j, "source_url", "") or f"蓝湖 #{j.id}")[:120],
-                        "status": str(getattr(j, "status", "")),
-                    }
-                )
-    except Exception:
-        unavailable.append("lanhu")
-
-    pack_doc_hits: list[dict[str, Any]] = []
-    if pack.pack_dir:
-        kdir = Path(pack.pack_dir) / "knowledge"
-        if kdir.is_dir():
-            for md in sorted(kdir.glob("*.md")):
-                txt = md.read_text(encoding="utf-8", errors="ignore")
-                excerpt = relevant_excerpt(txt, tokens, 600)
-                if excerpt:
-                    pack_doc_hits.append({"file": md.name, "excerpt": excerpt})
-
-    candidates = [
-        *rules, *rag_hits,
-        *({**hit, "source": "requirement"} for hit in req_hits),
-        *({**hit, "source": hit["file"]} for hit in pack_doc_hits),
-        *({**hit, "source": "lanhu"} for hit in lanhu_hits),
-    ]
+    groups = hub["groups"]
+    hits = sorted(hub["items"], key=lambda x: (
+        not x.get("exact", False), x["source"] not in ("approved_relation", "rag_chunk"), -x["score"]
+    ))
     return {
-        "query": query,
-        "candidates": candidates[:limit],
-        "unavailable_sources": unavailable,
-        "rule_hits": rules,
-        "rag_hits": rag_hits,
-        "requirement_hits": req_hits[:limit],
-        "lanhu_jobs": lanhu_hits[:limit],
-        "pack_knowledge_hits": pack_doc_hits[:limit],
+        "query": query, "candidates": [brief(h) for h in hits[:limit]],
+        "unavailable_sources": hub["unavailable_sources"],
+        "rule_hits": [brief(h) for h in hits if h.get("exact")][:limit],
+        "rag_hits": [brief(h) for h in groups["rag_chunk"][:limit]],
+        "requirement_hits": [brief(h) for h in groups["requirement"][:limit]],
+        "lanhu_jobs": [brief(h) for h in groups["lanhu"][:limit]],
+        "pack_knowledge_hits": [brief(h) for h in groups["doc_chunk"][:limit]],
+        "relations": hub["relations"], "matched_endpoints": hub["matched_endpoints"],
     }
 
 
@@ -633,6 +525,7 @@ def run_react_qa_session(
     required_roles: list[str] | None = None,
     max_turns: int = MAX_REACT_TURNS,
     original_instruction: str = "",
+    version_id: str | None = None,
     artifacts_root: Path | None = None,
     http_client_factory: Callable[[int], httpx.Client] | None = None,
     browser_visitor: Callable[..., dict[str, Any]] | None = None,
@@ -652,7 +545,7 @@ def run_react_qa_session(
     allowed_origins = {normalize_origin(o) for o in pack.target_boundary.allowed_origins if normalize_origin(o)}
 
     catalog = load_pack_api_catalog(pack)
-    knowledge_ctx = load_pack_knowledge_context(pack)
+    hub: dict[str, Any] = {}
     secrets: list[str] = []
     recorder = ArtifactRecorder(run_id, artifacts_root=artifacts_root or default_artifacts_root(), secrets=secrets)
     visitor = browser_visitor or _default_browser_visit
@@ -702,7 +595,8 @@ def run_react_qa_session(
     try:
         from app.qa_agent.engine.knowledge_hub import retrieve_test_knowledge
 
-        hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=10)
+        hub = retrieve_test_knowledge(db, project_id=project_id, pack=pack, query=instruction, top_k=10,
+                                      version_id=version_id, environment=environment)
         retrieved_knowledge = [
             {"title": it["title"], "source": it["source"], "snippet": it["snippet"]}
             for it in (hub.get("items") or [])
@@ -717,7 +611,8 @@ def run_react_qa_session(
         retrieved_knowledge = []
 
     initial_context = {
-        "matched_rules": rule_hits(pack, instruction),
+        "matched_rules": [h for h in hub.get("items", []) if h.get("exact")][:3],
+        "approved_relations": hub.get("relations", [])[:5],
         "retrieved_knowledge": retrieved_knowledge,
         "learned_flywheel_rules": flywheel_rules,
         "approved_selectors": approved_selectors,
@@ -733,7 +628,7 @@ def run_react_qa_session(
             "available_suites": suite_catalog_brief,
             "default_client_target": client_target,
         },
-        "domain_knowledge": knowledge_ctx[:2000],
+        "domain_knowledge": "\n".join(h["snippet"] for h in retrieved_knowledge)[:2000],
         "user_instruction": original,
         "step_instruction": instruction,
     }
@@ -838,7 +733,8 @@ def run_react_qa_session(
 
             elif action == "search_knowledge_and_requirements":
                 candidates = _search_knowledge_and_reqs(
-                    db, project_id, pack, query=str(args.get("query") or instruction[:60]), top_k=int(args.get("top_k") or 5)
+                    db, project_id, pack, query=str(args.get("query") or instruction[:60]), top_k=int(args.get("top_k") or 5),
+                    version_id=version_id, environment=environment,
                 )
                 observation = {"query": candidates["query"], "candidates": candidates["candidates"]}
 
@@ -1309,15 +1205,11 @@ def run_react_qa_session(
     elif (not finished or not executed or not asserted or not cleanup_ok or missing or verdict != "PASS"
           or any(t["status"] != "PASS" for t in react_trace)):
         verdict = "BLOCKED"
-    learned_saved = (append_learned_facts(pack, instruction=instruction, facts=list(final_payload.get("learned_facts") or []))
-                     if verdict == "PASS" else [])
-    if learned_saved:
-        try:
-            from app.services.knowledge.business_kb_service import sync_learned_facts_to_kb
-
-            sync_learned_facts_to_kb(db, project_id, pack_slug=pack.slug, instruction=instruction, facts=learned_saved)
-        except Exception as exc:
-            logging.getLogger(__name__).debug("Learned facts were saved but knowledge sync failed: %s", type(exc).__name__)
+    # Never mutate a shared pack from model output. Candidate review is scoped to the run.
+    learned_suggestions = [
+        str(v).strip()[:500] for v in final_payload.get("learned_facts") or []
+        if isinstance(v, str) and len(v.strip()) >= 6
+    ][:5]
     if verdict == "FAIL":
         if not str(final_payload.get("summary") or "").strip():
             final_payload["summary"] = "核验未通过，存在失败步骤"
@@ -1388,7 +1280,8 @@ def run_react_qa_session(
             "agent_summary": str(final_payload.get("summary") or ""),
             "agent_answer_markdown": str(final_payload.get("answer_markdown") or ""),
             "findings": list(final_payload.get("findings") or []),
-            "learned_facts_saved": learned_saved,
+            "learned_facts_saved": [],
+            "learning_suggestions": learned_suggestions,
             "react_trace": react_trace,
             "latest_screenshot_artifact_id": latest_screenshot_id,
             "auth_cleanup": cleanup,

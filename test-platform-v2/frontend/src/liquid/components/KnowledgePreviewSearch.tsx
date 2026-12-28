@@ -1,11 +1,13 @@
 import { useState } from 'react'
+import { useLiquidStore } from '../store'
 import { Search, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { searchTestKnowledge, type KnowledgeSearchResponse } from '../apiKnowledge'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 
 const SOURCE_LABELS: Record<string, { label: string; tone: 'accent' | 'success' | 'warning' | 'danger' | 'neutral' }> = {
-  feedback_flywheel: { label: '飞轮规则', tone: 'success' },
+  feedback_flywheel: { label: '历史线索', tone: 'neutral' },
+  approved_relation: { label: '已审批关系', tone: 'success' },
   manual_rule: { label: '人工新增', tone: 'accent' },
   onboarding_review: { label: '认知校对', tone: 'accent' },
   approved_heal: { label: '自愈选择器', tone: 'success' },
@@ -17,6 +19,7 @@ const SOURCE_LABELS: Record<string, { label: string; tone: 'accent' | 'success' 
 }
 
 export function KnowledgePreviewSearch({ packSlug }: { packSlug: string }) {
+  const { activeVersionId, activeEnvName } = useLiquidStore()
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(false)
   const [result, setResult] = useState<KnowledgeSearchResponse | null>(null)
@@ -26,7 +29,7 @@ export function KnowledgePreviewSearch({ packSlug }: { packSlug: string }) {
     if (!clean) return
     setLoading(true)
     try {
-      const res = await searchTestKnowledge({ pack_slug: packSlug, query: clean, top_k: 8 })
+      const res = await searchTestKnowledge({ pack_slug: packSlug, query: clean, top_k: 8, version_id: activeVersionId || undefined, environment: activeEnvName || 'test' })
       setResult(res)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '知识试搜失败')

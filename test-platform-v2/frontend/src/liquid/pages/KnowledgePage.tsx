@@ -3,8 +3,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Brain, Check, Download, FileCode2, ShieldCheck, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { fetchQaPackDetail } from '@/api/qaAgent'
-import { listHealProposals, listKnowledgeFeedback, reviewHealProposal } from '../api'
-import { previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
+import { listHealProposals, reviewHealProposal } from '../api'
+import { effectiveKnowledge, previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
 import { KnowledgeDocPreviewModal } from '../components/KnowledgeDocPreviewModal'
 import { KnowledgePreviewSearch } from '../components/KnowledgePreviewSearch'
 import { KnowledgeRulesPanel, type KnowledgeRuleItem } from '../components/KnowledgeRulesPanel'
@@ -14,7 +14,7 @@ import { useLiquidStore } from '../store'
 
 export default function KnowledgePage() {
   const queryClient = useQueryClient()
-  const { activePackSlug, openOnboarding } = useLiquidStore()
+  const { activePackSlug, activeEnvName, activeVersionId, openOnboarding } = useLiquidStore()
   const [previewDoc, setPreviewDoc] = useState<KnowledgeDocPreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
 
@@ -35,8 +35,10 @@ export default function KnowledgePage() {
   })
 
   const { data: feedbackData, isLoading: feedbackLoading } = useQuery({
-    queryKey: ['liquid-knowledge-feedback', activePackSlug],
-    queryFn: () => listKnowledgeFeedback({ pack_slug: activePackSlug }),
+    queryKey: ['liquid-knowledge-feedback', activePackSlug, activeEnvName, activeVersionId],
+    queryFn: () => effectiveKnowledge({
+      pack_slug: activePackSlug, environment: activeEnvName || 'test', version_id: activeVersionId || undefined,
+    }),
     enabled: Boolean(activePackSlug),
     staleTime: 30_000,
     retry: false,
@@ -65,27 +67,13 @@ export default function KnowledgePage() {
     }
   }
 
-  const packRules: KnowledgeRuleItem[] = (packDetail?.sources?.business_rules || []).map((r) => ({
-    id: r.id,
-    title: r.title,
-    detail: r.detail,
-    sourceLabel: '初始导入',
-    tone: 'neutral',
+  const rules: KnowledgeRuleItem[] = (feedbackData?.items || []).map((item) => ({
+    id: item.id, title: item.title, detail: item.detail,
+    sourceLabel: item.source === 'manual_rule' ? '人工新增' : item.source === 'onboarding_review'
+      ? '认知校对' : item.source === 'pack_baseline' ? '初始导入' : '评测反哺',
+    tone: item.source === 'manual_rule' ? 'accent' : 'neutral',
+    deletable: item.source !== 'approved_heal',
   }))
-  const persistedRules: KnowledgeRuleItem[] = (feedbackData?.items || []).map((fb) => {
-    const src = String(fb.payload?.source || '')
-    const isOnboarding = src === 'onboarding_review'
-    const isManual = src === 'manual_rule'
-    return {
-      id: `fb-${fb.id}`,
-      title: fb.title,
-      detail: String(fb.payload?.detail || `由 ${fb.applied_by} 反哺入库 (${fb.item_type})`),
-      sourceLabel: isManual ? '人工新增' : isOnboarding ? '认知校对' : '评测反哺',
-      tone: isManual ? 'accent' : isOnboarding ? 'accent' : 'success',
-      deletable: true,
-    }
-  })
-  const rules = [...persistedRules, ...packRules]
   const docs = packDetail?.sources?.knowledge_docs || []
   const openapis = [...(packDetail?.sources?.openapi_files || []), ...(packDetail?.sources?.swagger_urls || [])]
   const proposals = healData?.items || []
@@ -128,7 +116,7 @@ export default function KnowledgePage() {
         </div>
       </GlassPanel>
 
-      {activePackSlug && <KnowledgePreviewSearch packSlug={activePackSlug} />}
+      {activePackSlug && <KnowledgePreviewSearch key={[activePackSlug, activeEnvName, activeVersionId].join('/')} packSlug={activePackSlug} />}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <KnowledgeRulesPanel

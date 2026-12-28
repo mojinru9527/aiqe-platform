@@ -82,6 +82,7 @@ class SubGoalSpec(BaseModel):
     step_budget: int = Field(default=6, ge=1, le=20)
     instruction_excerpt: str = ""
     original_instruction: str = ""
+    version_id: str | None = None
 
 
 class OrchestrationSession(BaseModel):
@@ -95,6 +96,11 @@ class OrchestrationSession(BaseModel):
     sub_goals: list[SubGoalSpec] = Field(default_factory=list)
     clarifications: list[ClarificationQuestion] = Field(default_factory=list)
     plan_digest: str = ""
+    planning_provenance: dict[str, Any] = Field(default_factory=dict)
+    attachments: list[dict[str, Any]] = Field(default_factory=list)
+    request_context: dict[str, Any] = Field(default_factory=dict)
+    revision_id: str | None = None
+    case_ids: list[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     updated_at: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
     report: dict[str, Any] | None = None
@@ -133,6 +139,9 @@ def _compute_plan_digest(session: OrchestrationSession) -> str:
         "environment": session.environment,
         "risk_level": session.risk_level,
         "client_targets": session.client_targets,
+        "instruction": session.instruction,
+        "inputs": session.request_context,
+        "knowledge": session.planning_provenance,
         "sub_goals": [g.model_dump(mode="json") for g in session.sub_goals],
         "resolved_clarifications": {c.question_id: c.answer for c in session.clarifications if c.resolved},
     }

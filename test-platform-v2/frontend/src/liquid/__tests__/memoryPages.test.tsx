@@ -55,6 +55,14 @@ vi.mock('@/api/qaAgent', () => ({
   toggleQaSchedule: (...args: unknown[]) => mockToggleSchedule(...args),
 }))
 
+vi.mock('../apiKnowledge', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../apiKnowledge')>()),
+  effectiveKnowledge: vi.fn().mockResolvedValue({ items: [
+    { id: 'rule-1', title: '多账号零串号红线', detail: '切号后不得残留草稿', source: 'pack_baseline' },
+    { id: 'kfb-1', title: '持久化反哺规则：配置保存需带 ETag', detail: '评测反哺入库', source: 'feedback_flywheel' },
+  ] }),
+}))
+
 vi.mock('../api', () => ({
   listHealProposals: vi.fn().mockResolvedValue({
     total: 1,
@@ -155,6 +163,7 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
     expect(screen.getAllByText('初始导入').length).toBeGreaterThanOrEqual(1)
     await waitFor(() => expect(screen.getByText('持久化反哺规则：配置保存需带 ETag')).toBeTruthy())
     expect(screen.getAllByText('评测反哺')).toHaveLength(2)
+    expect(screen.queryByText('配置保存需带 ETag')).toBeNull()
 
     fireEvent.click(screen.getByText('批准'))
     await waitFor(() => expect(mockReviewHeal).toHaveBeenCalledWith('heal-1', 'APPROVED', '已人工确认选择器有效'))

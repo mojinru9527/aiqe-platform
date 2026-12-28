@@ -99,6 +99,7 @@ export interface UnifiedRunSnapshot {
 }
 
 export interface UnifiedRunCreatePayload {
+  parent_run_id?: string
   pack_slug: string
   instruction?: string
   version_id?: string

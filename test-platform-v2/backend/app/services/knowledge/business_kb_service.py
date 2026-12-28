@@ -544,11 +544,10 @@ def sync_pack_to_knowledge_base(
     packs_root: Path | None = None,
 ) -> dict[str, Any]:
     """Sync a Project Pack (knowledge/*.md, business_rules, api_catalog.json, suites) into unified KB."""
-    from app.qa_agent.pack_loader import discover_packs
+    from app.qa_agent.service import resolve_pack_for_project
     from app.qa_agent.react_agent import load_pack_api_catalog
 
-    packs = discover_packs(packs_root=packs_root)
-    pack = packs.get(pack_slug)
+    pack = resolve_pack_for_project(db, project_id, pack_slug, packs_root=packs_root)
     if pack is None:
         raise FileNotFoundError(f"Pack not found: {pack_slug}")
     synced_sources = 0
@@ -559,6 +558,8 @@ def sync_pack_to_knowledge_base(
         kdir = Path(pack.pack_dir) / "knowledge"
         if kdir.is_dir():
             for md_file in sorted(kdir.glob("*.md")):
+                if md_file.name == "learned_memory.md":
+                    continue
                 txt = sanitize(md_file.read_text(encoding="utf-8", errors="ignore").strip())
                 if not txt:
                     continue

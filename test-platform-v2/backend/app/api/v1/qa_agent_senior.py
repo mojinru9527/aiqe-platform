@@ -40,7 +40,7 @@ from app.qa_agent.engine.llm_brain import (
     diagnose_root_cause_with_llm,
     generate_eval_cases_with_llm,
 )
-from app.qa_agent.pack_loader import discover_packs, load_pack_business_rules
+from app.qa_agent.engine.knowledge_scope import assert_version
 from app.schemas.common import R
 
 router = APIRouter(prefix="/qa-agent", tags=["Senior QA Brain 资深测试思维引擎"])
@@ -157,15 +157,17 @@ def generate_eval_revision(
     pack_obj = service.resolve_pack_for_project(db, project_id, body.pack_slug)
     from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 
+    assert_version(db, project_id, body.pack_slug, body.version_id)
     pack_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=body.pack_slug, pack=pack_obj, max_rules=40
-    ) or load_pack_business_rules(body.pack_slug)
+        db, project_id=project_id, pack_slug=body.pack_slug, pack=pack_obj, max_rules=None, version_id=body.version_id
+    )
     points = parse_requirement_points(body.requirements)
     llm_result = generate_eval_cases_with_llm(
         db,
         project_id,
         pack=pack_obj,
         version_code=body.version_code,
+        version_id=body.version_id,
         points=points,
         changed_files=body.changed_files,
         pack_business_rules=pack_rules,
@@ -209,9 +211,10 @@ def diff_eval_revision(
     pack_obj = service.resolve_pack_for_project(db, project_id, prev.pack_slug)
     from app.qa_agent.engine.flywheel import load_effective_knowledge_rules
 
+    assert_version(db, project_id, prev.pack_slug, body.version_id)
     eff_rules = load_effective_knowledge_rules(
-        db, project_id=project_id, pack_slug=prev.pack_slug, pack=pack_obj, max_rules=40
-    ) or load_pack_business_rules(prev.pack_slug)
+        db, project_id=project_id, pack_slug=prev.pack_slug, pack=pack_obj, max_rules=None, version_id=body.version_id
+    )
     nxt = diff_eval_revisions(
         prev,
         body.new_requirements,
@@ -414,7 +417,7 @@ def run_live_dual_attribution(
 ):
     guard = None
     if body.pack_slug:
-        pack = discover_packs().get(body.pack_slug) or service.resolve_pack_for_project(
+        pack = service.resolve_pack_for_project(
             db, current.project_id or 0, body.pack_slug
         )
         if pack is None:

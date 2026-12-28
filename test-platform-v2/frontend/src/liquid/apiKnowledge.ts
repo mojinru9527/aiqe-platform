@@ -26,10 +26,10 @@ export interface KnowledgeDocPreview {
   char_count: number
 }
 
-export const searchTestKnowledge = (body: { pack_slug: string; query: string; top_k?: number }) =>
+export const searchTestKnowledge = (body: { pack_slug: string; query: string; top_k?: number; version_id?: string; environment?: string }) =>
   client.post<unknown, KnowledgeSearchResponse>('/qa-agent/knowledge/search', body)
 
-export const createKnowledgeRule = (body: { pack_slug: string; title: string; detail?: string; redline?: boolean }) =>
+export const createKnowledgeRule = (body: { pack_slug: string; title: string; detail?: string; redline?: boolean; version_id?: string }) =>
   client.post<unknown, { id: string; title: string; detail: string; redline: boolean }>('/qa-agent/knowledge/rules', body)
 
 export const deleteKnowledgeRule = (ruleId: string) =>
@@ -57,3 +57,16 @@ export const inheritDefaultAiProvider = () =>
       connectivity?: { ok: boolean; latency_ms?: number; error?: string; model?: string }
     }
   >('/qa-agent/ai-providers/inherit-default')
+
+interface EvidenceScope {
+  pack_slug: string
+  environment: string
+  version_id?: string
+}
+export const effectiveKnowledge = (params: EvidenceScope) =>
+  client.get<unknown, { items: Array<{ id: string; title: string; detail: string; source: string }> }>(
+    '/qa-agent/knowledge/effective', { params },
+  )
+
+export const revokeKnowledge = (params: EvidenceScope & { rule_id: string }) =>
+  client.post<unknown, { deleted: boolean }>('/qa-agent/knowledge/revoke', null, { params })

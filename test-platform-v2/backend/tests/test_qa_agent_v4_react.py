@@ -423,7 +423,13 @@ def test_hybrid_candidates_keep_rule_number_and_source_ids(db_session, monkeypat
 
     requests = []
 
-    def hybrid(db, *, project_id, query, top_k):
+    from app.models.knowledge import KnowledgeSource
+
+    db_session.add(KnowledgeSource(id=4, project_id=1, status="indexed", module_name="demo-webapp"))
+    db_session.flush()
+
+    def hybrid(db, *, project_id, query, top_k, source_ids):
+        assert source_ids == {4}
         requests.append((project_id, top_k))
         return [
             search_service.SearchHit(i, "text", "rule", "snippet", 0.8, 4, "verified")

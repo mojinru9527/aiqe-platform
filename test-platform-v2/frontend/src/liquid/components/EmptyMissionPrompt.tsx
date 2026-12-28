@@ -1,5 +1,6 @@
 import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { ArrowUp, Paperclip, X } from 'lucide-react'
 import { fetchQaPacks } from '@/api/qaAgent'
 import { useAuthStore } from '@/stores/auth'
@@ -61,7 +62,15 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const text = (await file.text()).slice(0, 2000)
+    const text = file.size > 48000 ? '' : await file.text()
+    if (attachments.length >= 5 || text.length + attachments.reduce((n, a) => n + a.excerpt.length, 0) > 12000 || file.size > 48000) {
+      toast.error('最多 5 份附件，合计不超过 12,000 字符，请拆分任务')
+      return
+    }
+    if (!text.trim() || /[\uFFFD]/u.test(text) || text.includes(String.fromCharCode(0))) {
+      toast.error('仅支持非空的 UTF-8 文本附件')
+      return
+    }
     setAttachments((prev) => [...prev, { filename: file.name, excerpt: text }])
   }
 

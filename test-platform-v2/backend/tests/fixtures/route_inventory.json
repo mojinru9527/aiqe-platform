@@ -1,5 +1,5 @@
 {
-  "count": 538,
+  "count": 540,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1140,6 +1140,14 @@
     {
       "path": "/api/v1/qa-agent/knowledge/doc-preview",
       "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/effective",
+      "method": "GET"
+    },
+    {
+      "path": "/api/v1/qa-agent/knowledge/revoke",
+      "method": "POST"
     },
     {
       "path": "/api/v1/qa-agent/knowledge/rules",

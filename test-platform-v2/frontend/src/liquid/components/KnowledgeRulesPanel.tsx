@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Plus, Search, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { createKnowledgeRule, deleteKnowledgeRule } from '../apiKnowledge'
+import { createKnowledgeRule, revokeKnowledge } from '../apiKnowledge'
+import { useLiquidStore } from '../store'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
 
 export interface KnowledgeRuleItem {
@@ -32,6 +33,7 @@ export function KnowledgeRulesPanel({
   loading: boolean
   onMutated: () => void
 }) {
+  const { activeVersionId, activeEnvName } = useLiquidStore()
   const [keyword, setKeyword] = useState('')
   const [sourceFilter, setSourceFilter] = useState<'全部' | '评测反哺' | '人工新增' | '认知校对' | '初始导入'>('全部')
   const [adding, setAdding] = useState(false)
@@ -55,6 +57,7 @@ export function KnowledgeRulesPanel({
     try {
       await createKnowledgeRule({
         pack_slug: packSlug,
+        version_id: activeVersionId || undefined,
         title: newTitle.trim(),
         detail: newDetail.trim() || newTitle.trim(),
         redline: newRedline,
@@ -64,7 +67,7 @@ export function KnowledgeRulesPanel({
       setNewRedline(false)
       setAdding(false)
       onMutated()
-      toast.success('已新增业务规则并自动纳入 LLM 规划检索')
+      toast.success('已添加检索资料。业务判定需单独发布检查规则')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '新增规则失败')
     } finally {
@@ -75,9 +78,10 @@ export function KnowledgeRulesPanel({
   const handleDelete = async (id: string) => {
     setBusy(true)
     try {
-      await deleteKnowledgeRule(id)
+      await revokeKnowledge({ rule_id: id, pack_slug: packSlug, environment: activeEnvName || 'test',
+        version_id: activeVersionId || undefined })
       onMutated()
-      toast.success('已删除规则')
+      toast.success('已从当前范围撤销规则，历史记录保留')
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '删除规则失败')
     } finally {
