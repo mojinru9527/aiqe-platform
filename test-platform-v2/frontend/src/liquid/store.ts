@@ -114,8 +114,14 @@ export const useLiquidStore = create<LiquidState>((set, get) => ({
       set({ activePackSlug: slug, activeVersionId: '' })
     }
   },
-  setActiveEnvName: (env) => set({ activeEnvName: env }),
-  setActiveVersionId: (versionId) => set({ activeVersionId: versionId }),
+  setActiveEnvName: (env) => {
+    if (env !== get().activeEnvName) get().setActiveRunId('')
+    set({ activeEnvName: env })
+  },
+  setActiveVersionId: (versionId) => {
+    if (get().activeVersionId && get().activeVersionId !== versionId) get().setActiveRunId('')
+    set({ activeVersionId: versionId })
+  },
   setActiveRunId: (runId) => {
     try {
       if (runId) sessionStorage.setItem(STORAGE_ACTIVE_RUN_KEY, runId)

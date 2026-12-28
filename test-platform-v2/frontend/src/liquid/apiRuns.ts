@@ -94,6 +94,7 @@ export interface UnifiedRunSnapshot {
     summary?: { total_sub_goals?: number; passed?: number; failed?: number; blocked?: number }
     findings?: Array<Record<string, unknown>>
     sub_goal_results?: Array<Record<string, unknown>>
+    learning?: { id?: string; title: string; kind: string }[]
   } | null
   stream_url: string
 }

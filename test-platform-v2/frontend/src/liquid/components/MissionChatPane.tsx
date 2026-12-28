@@ -5,15 +5,11 @@ import { type UnifiedRunClarification, type UnifiedRunStepRecord } from '../apiR
 import { PlanProvenanceBar, type PlanProvenance } from './PlanProvenanceBar'
 import { RunCompletionBar } from './RunCompletionBar'
 
-const CLARIFY_OPTION_LABELS: Record<string, string> = {
-  confirm_execute: '确认执行（含自动回滚）',
-  downgrade_readonly: '降级为纯只读检查',
-  confirm_prod_canary: '确认生产受控金丝雀执行',
-  switch_to_test: '切换至测试环境执行',
-  readonly_only: '仅执行只读检查',
-}
+import { BusinessClarification } from './BusinessClarification'
+import type { ReactNode } from 'react'
 
 interface Props {
+  children?: ReactNode
   runId: string
   title: string
   status: string
@@ -38,7 +34,7 @@ interface Props {
 }
 
 export function MissionChatPane({
-  runId, title, status, releaseVerdict = '', environment, clientTargets, steps, subGoals = [],
+  children, runId, title, status, releaseVerdict = '', environment, clientTargets, steps, subGoals = [],
   findings = [], failureError = '', canCrystallize = false, hasFeedbackCandidates = true,
   provenance = null, selectedStepIdx, clarifications, summaryText, screenVisible,
   onSelectStep, onReopenScreen, onIntervene, onStartNewRun,
@@ -55,7 +51,9 @@ export function MissionChatPane({
     const clean = input.trim()
     if (!clean) return
     setInput('')
-    if (isActive || isPaused) {
+    if (isGate && blockingQuestions[0]?.question_id === 'business_subject') {
+      void onIntervene('clarify', { answers: { business_subject: clean } })
+    } else if (isActive || isPaused) {
       void onIntervene('steer', { instruction: clean })
     } else {
       onStartNewRun(clean)
@@ -137,7 +135,7 @@ export function MissionChatPane({
                         type="button"
                         onClick={() => onSelectStep(idx)}
                         className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors"
-                        style={{ background: active ? 'var(--lg-surface-strong)' : 'transparent', color: active ? 'var(--lg-text)' : 'var(--lg-muted)' }}
+                        style={{ backgroundColor: active ? 'var(--lg-surface-strong)' : 'transparent', color: active ? 'var(--lg-text)' : 'var(--lg-muted)' }}
                       >
                         <span className="flex min-w-0 items-center gap-2">
                           <span className="w-3.5 shrink-0 text-center" style={{ color: ok ? 'var(--lg-success)' : failed ? 'var(--lg-danger)' : 'var(--lg-warning)' }}>
@@ -155,6 +153,7 @@ export function MissionChatPane({
             </div>
           )}
 
+          {children}
           {summaryText && <p className="text-sm leading-relaxed">{summaryText}</p>}
 
           {(status === 'FAILED' || status === 'CANCELLED') && failureError && (
@@ -192,11 +191,8 @@ export function MissionChatPane({
                     </div>
                   )}
                   <div className="flex flex-wrap gap-2">
-                    {(q.options.length > 0 ? q.options : ['confirm_execute']).map((opt, idx) => (
-                      <button key={opt} type="button" onClick={() => void onIntervene('clarify', { answers: { [q.question_id]: opt } })} className={idx === 0 ? 'glass-btn-primary rounded-lg px-3 py-1.5 text-xs font-medium' : 'glass-sub rounded-lg px-3 py-1.5 text-xs font-medium'}>
-                        {CLARIFY_OPTION_LABELS[opt] || opt}
-                      </button>
-                    ))}
+                    <BusinessClarification q={q} provenance={provenance}
+                      send={opt => onIntervene('clarify', { answers: { [q.question_id]: opt } })} />
                     <button type="button" onClick={() => void onIntervene('cancel')} className="glass-sub rounded-lg px-3 py-1.5 text-xs font-medium" style={{ color: 'var(--lg-danger)' }}>
                       终止任务
                     </button>

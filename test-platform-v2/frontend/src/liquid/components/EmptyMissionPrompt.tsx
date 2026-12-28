@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { ArrowUp, Paperclip, X } from 'lucide-react'
 import { fetchQaPacks } from '@/api/qaAgent'
 import { useAuthStore } from '@/stores/auth'
+import { BusinessPreview } from './BusinessReport'
 import { listQaDevices } from '../apiRuns'
 import { useLiquidStore } from '../store'
 
@@ -29,7 +30,7 @@ interface Props {
 }
 
 export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
-  const { activePackSlug, activeEnvName, setActiveEnvName } = useLiquidStore()
+  const { activePackSlug, activeEnvName, activeVersionId, setActiveEnvName } = useLiquidStore()
   const currentProjectId = useAuthStore((s) => s.currentProjectId)
   const [prompt, setPrompt] = useState('')
   const [targets, setTargets] = useState<string[]>(['desktop_chromium'])
@@ -97,14 +98,14 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
   }
 
   return (
-    <div className="flex h-full w-full flex-col items-center justify-center px-6">
-      <div className="w-full max-w-2xl space-y-6">
+    <div className="flex h-full w-full flex-col items-center overflow-y-auto px-6 py-8">
+      <div className="my-auto w-full max-w-2xl space-y-6">
         <div className="space-y-1.5 text-center">
           <h1 className="text-2xl font-semibold tracking-tight" style={{ color: 'var(--lg-text)' }}>
             今天要测试什么？
           </h1>
           <p className="lg-muted text-sm">
-            输入自然语言目标或挂载 PRD / OpenAPI 文档，Agent 将自动实测并实时展示过程画面。
+            写明测试对象、业务要求或预期值。可附上需求文本，先预览检查再执行。
           </p>
         </div>
 
@@ -207,6 +208,8 @@ export function EmptyMissionPrompt({ submitting, onSubmit }: Props) {
           </div>
         </div>
 
+        <BusinessPreview body={{ instruction: prompt, environment: activeEnvName || 'test', pack_slug: activePackSlug,
+          version_id: activeVersionId || undefined, client_targets: targets, attachments }} />
         <div className="flex flex-wrap justify-center gap-2 text-xs">
           {STARTER_PROMPTS.map((chip) => (
             <button

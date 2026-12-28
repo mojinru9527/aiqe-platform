@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { fetchQaPackDetail } from '@/api/qaAgent'
 import { listHealProposals, reviewHealProposal } from '../api'
 import { effectiveKnowledge, previewKnowledgeDoc, type KnowledgeDocPreview } from '../apiKnowledge'
+import { BusinessKnowledge } from '../components/BusinessKnowledge'
 import { KnowledgeDocPreviewModal } from '../components/KnowledgeDocPreviewModal'
 import { KnowledgePreviewSearch } from '../components/KnowledgePreviewSearch'
 import { KnowledgeRulesPanel, type KnowledgeRuleItem } from '../components/KnowledgeRulesPanel'
@@ -103,7 +104,7 @@ export default function KnowledgePage() {
             <Brain className="size-5" style={{ color: 'var(--lg-accent)' }} aria-hidden="true" />
             <h1 className="text-lg font-bold">项目知识库（业务规则 · 勘探索引 · 元素自愈审批）</h1>
           </div>
-          <p className="lg-muted">区分初始导入与评测反哺溯源；支持语义试搜预览 Agent 召回与新增自定义规则。</p>
+          <p className="lg-muted">导入需求和接口，复核业务关系，查看测试观察与变更历史。</p>
         </div>
         <div className="flex items-center gap-2">
           <GlassButton size="sm" disabled={approvedCount === 0} title={approvedCount === 0 ? '暂无已批准的自愈补丁可导出' : '导出已批准的 ui_map.yaml 补丁'} onClick={handleExportYaml}>
@@ -116,6 +117,8 @@ export default function KnowledgePage() {
         </div>
       </GlassPanel>
 
+      {activePackSlug && <BusinessKnowledge key={["business", activePackSlug, activeEnvName, activeVersionId].join('/')}
+        scope={{ pack_slug: activePackSlug, version_id: activeVersionId || undefined, environment: activeEnvName || 'test' }} />}
       {activePackSlug && <KnowledgePreviewSearch key={[activePackSlug, activeEnvName, activeVersionId].join('/')} packSlug={activePackSlug} />}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">

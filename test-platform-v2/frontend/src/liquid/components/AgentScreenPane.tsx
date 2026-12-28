@@ -199,7 +199,7 @@ export function AgentScreenPane({
                 onClick={() => onSelectStep(idx)}
                 className="flex size-6 items-center justify-center rounded-md font-mono text-xs"
                 style={{
-                  background: idx === selectedStepIdx ? 'var(--lg-accent)' : 'transparent',
+                  backgroundColor: idx === selectedStepIdx ? 'var(--lg-accent)' : 'transparent',
                   color: idx === selectedStepIdx ? 'var(--lg-on-accent)' : 'var(--lg-muted)',
                 }}
               >

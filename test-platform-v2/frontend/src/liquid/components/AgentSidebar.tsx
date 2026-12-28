@@ -5,6 +5,7 @@ import type { QaPackSummary } from '@/api/qaAgent'
 import { useAuthStore } from '@/stores/auth'
 import { getQaHealthSummary, listUnifiedRuns, type UnifiedRunSummary } from '../apiRuns'
 import { useLiquidStore } from '../store'
+import { VersionScope } from './VersionScope'
 import { SidebarFooter } from './SidebarFooter'
 
 function statusDotColor(run: Pick<UnifiedRunSummary, 'status' | 'release_verdict' | 'failed_count' | 'blocked_count'>): string {
@@ -25,6 +26,7 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
     activePackSlug,
     setActivePackSlug,
     activeEnvName,
+    activeVersionId,
     activeRunId,
     setActiveRunId,
     sidebarCollapsed,
@@ -36,8 +38,8 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
   const currentProjectId = useAuthStore((s) => s.currentProjectId)
 
   const { data: runsData } = useQuery({
-    queryKey: ['liquid-unified-runs', currentProjectId ?? 0, activePackSlug],
-    queryFn: () => listUnifiedRuns({ pack_slug: activePackSlug || undefined, limit: 30 }),
+    queryKey: ['liquid-unified-runs', currentProjectId ?? 0, activePackSlug, activeVersionId],
+    queryFn: () => listUnifiedRuns({ pack_slug: activePackSlug || undefined, version_id: activeVersionId || undefined, limit: 30 }),
     enabled: Boolean(currentProjectId && activePackSlug),
     retry: false,
   })
@@ -133,6 +135,7 @@ export function AgentSidebar({ packs, packsLoading = false }: { packs: QaPackSum
         </div>
       </div>
 
+      <VersionScope />
       <div className="px-2.5 pb-2">
         <button type="button" onClick={handleNewMission} className="glass-sub flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium" style={{ color: 'var(--lg-text)' }}>
           <Plus className="size-3.5" style={{ color: 'var(--lg-muted)' }} aria-hidden="true" />

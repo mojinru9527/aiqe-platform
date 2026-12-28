@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, ChevronUp, Sparkles } from 'lucide-react'
 
 export interface PlanProvenance {
+  choices?: { key: string; title: string; words: string[]; rationale?: string }[]
   mode?: string
   model_used?: string
   degraded_reason?: string
@@ -27,7 +28,7 @@ export function PlanProvenanceBar({ provenance }: { provenance?: PlanProvenance 
       >
         <Sparkles className="size-3 shrink-0" aria-hidden="true" />
         <span>
-          {isLlm ? `LLM 规划 (${provenance.model_used || 'configured'})` : provenance.mode === 'CASE_TARGETED' ? '定向用例实测' : '规则规划'}
+          {isLlm ? `LLM 规划 (${provenance.model_used || 'configured'})` : provenance.mode === 'CASE_TARGETED' ? '定向用例实测' : provenance.mode === 'BUSINESS_CHECK' ? '业务关系核验' : '规则规划'}
           {' · '}命中 {hits.length} 条知识{epCount > 0 ? ` · ${epCount} 个接口` : ''}
         </span>
         {open ? <ChevronUp className="size-3" aria-hidden="true" /> : <ChevronDown className="size-3" aria-hidden="true" />}

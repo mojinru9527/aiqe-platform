@@ -8,6 +8,7 @@ import {
   type UnifiedRunStepRecord,
 } from '../apiRuns'
 import { AgentScreenPane } from '../components/AgentScreenPane'
+import { BusinessReport } from '../components/BusinessReport'
 import { EmptyMissionPrompt } from '../components/EmptyMissionPrompt'
 import { MissionChatPane } from '../components/MissionChatPane'
 import { useLiquidStore } from '../store'
@@ -201,7 +202,7 @@ export default function AgentWorkspacePage() {
         findings={findings}
         failureError={failureError}
         canCrystallize={canCrystallize}
-        hasFeedbackCandidates={hasFeedbackCandidates}
+        hasFeedbackCandidates={hasFeedbackCandidates && planProvenance?.mode !== 'BUSINESS_CHECK'}
         provenance={planProvenance}
         selectedStepIdx={selectedStepIdx}
         clarifications={snapshot?.session?.clarifications || []}
@@ -218,7 +219,9 @@ export default function AgentWorkspacePage() {
         onReopenScreen={() => setScreenVisible(true)}
         onIntervene={handleIntervene}
         onStartNewRun={(instruction) => void handleStartRun({ instruction })}
-      />
+      >
+        {snapshot && <BusinessReport key={"report-" + activeRunId} snapshot={snapshot} />}
+      </MissionChatPane>
       {screenVisible && (
         <AgentScreenPane
           runId={activeRunId}
