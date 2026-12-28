@@ -55,6 +55,14 @@ vi.mock('@/api/qaAgent', () => ({
   toggleQaSchedule: (...args: unknown[]) => mockToggleSchedule(...args),
 }))
 
+vi.mock('../apiBusiness', async origin => ({
+  ...await origin<typeof import('../apiBusiness')>(),
+  businessWorkspace: vi.fn().mockResolvedValue({
+    pack_slug: 'demo-webapp', environment: 'test', documents: [], signals: [], roles: [],
+    endpoints: [], revisions: [], impacts: {},
+  }),
+}))
+
 vi.mock('../apiKnowledge', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../apiKnowledge')>()),
   effectiveKnowledge: vi.fn().mockResolvedValue({ items: [
@@ -159,7 +167,8 @@ describe('PR-E FE-3 Memory Asset Pages', () => {
 
   it('renders KnowledgePage provenance tags and approves self-heal selector proposals', async () => {
     render(wrap(<KnowledgePage />))
-    await waitFor(() => expect(screen.getByText('多账号零串号红线')).toBeTruthy())
+    await screen.findByRole('button', { name: '生效规则 0' })
+    await screen.findByText('多账号零串号红线')
     expect(screen.getAllByText('初始导入').length).toBeGreaterThanOrEqual(1)
     await waitFor(() => expect(screen.getByText('持久化反哺规则：配置保存需带 ETag')).toBeTruthy())
     expect(screen.getAllByText('评测反哺')).toHaveLength(2)

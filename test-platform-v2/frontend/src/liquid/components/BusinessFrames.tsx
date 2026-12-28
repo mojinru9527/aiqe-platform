@@ -1,3 +1,4 @@
+import { assertionResult } from '../assertionResult'
 import type { Binding } from '../apiBusiness'
 import { buildArtifactUrl, type UnifiedRunSnapshot, type UnifiedRunStepRecord } from '../apiRuns'
 import { GlassBadge } from '../primitives'
@@ -19,8 +20,8 @@ export function BusinessFrames({ snapshot, step }: { snapshot: UnifiedRunSnapsho
           <strong>{title}</strong>
           <span className="lg-muted break-all">{source?.path}</span>
           {results.map((a, i) => (
-            <GlassBadge key={i} tone={a.passed ? 'success' : a.status === 'BLOCKED' ? 'warning' : 'danger'}>
-              {a.label} · {a.passed ? '通过' : a.status === 'BLOCKED' ? '缺证' : '失败'}
+            <GlassBadge key={i} tone={assertionResult(a).tone}>
+              {a.label} · {assertionResult(a).label}
             </GlassBadge>
           ))}
         </figcaption>

@@ -1,3 +1,5 @@
+import { assertionCounts } from '../assertionResult'
+import { AssertionCounts } from './AssertionStatus'
 import { runStatus } from '../runStatus'
 import { useState, type KeyboardEvent } from 'react'
 import { ArrowUp, Check, ChevronDown, ChevronUp, Monitor, Pause, Play, Square, X } from 'lucide-react'
@@ -126,9 +128,9 @@ export function MissionChatPane({
                 <div className="space-y-0.5">
                   {steps.map((step, idx) => {
                     const active = idx === selectedStepIdx
-                    const failedAsserts = (step.assertions || []).filter((a) => a.passed === false).length
-                    const failed = step.status === 'FAIL' || failedAsserts > 0
-                    const ok = step.status === 'PASS' && failedAsserts === 0
+                    const counts = assertionCounts(step.assertions || [])
+                    const failed = step.status === 'FAIL' || counts.failed > 0
+                    const ok = step.status === 'PASS' && !failed && !counts.blocked && !counts.skipped
                     return (
                       <button
                         key={`${step.step_id}-${idx}`}
@@ -142,7 +144,7 @@ export function MissionChatPane({
                             {ok ? <Check className="size-3.5" aria-hidden="true" /> : failed ? <X className="size-3.5" aria-hidden="true" /> : '•'}
                           </span>
                           <span className="truncate">{step.thought || step.step_id}</span>
-                          {failedAsserts > 0 && <span className="shrink-0 font-mono text-[11px]" style={{ color: 'var(--lg-danger)' }}>({failedAsserts} 失败)</span>}
+                          <AssertionCounts counts={counts} />
                         </span>
                         <span className="lg-muted shrink-0 font-mono">{step.duration_ms ? `${(step.duration_ms / 1000).toFixed(1)}s` : ''}</span>
                       </button>

@@ -72,6 +72,7 @@ export type Revision = {
   created_at: string
   edge_ids: number[]
   provenance: { origin: string; text?: string; run_id?: string; paths?: string[]; rollback_from?: string
+    bridges?: { target: string; path: string; upstream: string; removed: string; key: string }[]
     source_revision?: string; source_version_id?: string; source_version_code?: string }
   changes?: { field: string; before: unknown; after: unknown }[]
   issue?: string

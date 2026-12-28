@@ -47,6 +47,34 @@ export function Relations({ rule }: { rule: Binding | Definition }) {
   </div>
 }
 
+function Change({ item }: { item: NonNullable<Revision['changes']>[number] }) {
+  const { before, after, field } = item
+  if (field === 'binding_digest') return <details className="break-all">
+    <summary className="cursor-pointer">依赖已变更，查看前后摘要</summary>
+    <p>原摘要 <code>{display(before)}</code></p>
+    <p>新摘要 <code>{display(after)}</code></p>
+  </details>
+  if (field === 'sources.order' || field === 'checks.order') {
+    const sequence = (v: unknown) => Array.isArray(v) ? v.join(' → ') : display(v)
+    return <details className="break-all">
+      <summary className="cursor-pointer">{field === 'sources.order' ? '取数顺序' : '检查顺序'}已变更</summary>
+      <p>原顺序　{sequence(before)}</p>
+      <p>新顺序　{sequence(after)}</p>
+    </details>
+  }
+  const object = after ?? before
+  if (/^(sources|checks)\.[^.]+$/.test(field) && object && typeof object === 'object') {
+    const value = object as Record<string, unknown>
+    return <details className="break-all">
+      <summary className="cursor-pointer">
+        {before == null ? '新增' : '移除'}{field.startsWith('sources.') ? '来源' : '检查'}　{String(value.path || value.label || field)}
+      </summary>
+      <code>{display(value)}</code>
+    </details>
+  }
+  return <p className="break-all"><code>{field}</code>　<del>{display(before)}</del> → <strong>{display(after)}</strong></p>
+}
+
 export function Correction({ scope, revision, run, saved }: {
   scope: Scope; revision: string; run?: string; saved?: (v: Revision) => void
 }) {
@@ -94,9 +122,12 @@ export function BusinessReview({ row, scope, impact, edit, saved }: {
     {p.text && <p>变更依据 · {p.text}</p>}
     {p.run_id?.startsWith('run-') && <p>来自任务 <HistoryLink id={p.run_id} /></p>}
     {p.paths?.map(path => <p key={path}>契约变化 · {path}</p>)}
-    {row.changes?.map(c => <p className="break-all" key={c.field}>
-      <code>{c.field}</code>　<del>{display(c.before)}</del> → <strong>{display(c.after)}</strong>
-    </p>)}
+    {p.bridges?.map(link => <section className="glass-sub space-y-1 rounded-xl p-3" key={link.target + link.removed}>
+      <strong>关联路径变更</strong>
+      <p>{link.target} 已移除 {link.removed}。使用 {link.upstream} 查询 {link.path}，核验归属后用 {link.key} 关联 {link.target}。</p>
+      <p>请复核中间记录的唯一性、授权和关联键。旧证据不能证明新路径有效。</p>
+    </section>)}
+    {row.changes?.map(c => <Change key={c.field} item={c} />)}
     <details open={row.status === 'pending' || undefined} className="space-y-2">
       <summary className="cursor-pointer font-semibold">复核 {row.definition.sources.length} 个数据来源和 {row.definition.checks.length} 条断言</summary>
       {row.definition.rationale && <p className="whitespace-pre-wrap">{row.definition.rationale}</p>}
@@ -119,14 +150,18 @@ export function BusinessReview({ row, scope, impact, edit, saved }: {
       {trial.error && <p role="alert">{trial.error.message}</p>}
       {trial.data && <div className="space-y-2" aria-live="polite">
         <p>试算最近 {trial.data.items.length} / {trial.data.total} 次任务，缺证 {trial.data.unavailable} 次。不会修改原报告或放行状态。</p>
-        <p className="font-semibold">候选与当前规则相比，判定变化 {trial.data.flipped} 次。</p>
-        <p className="lg-muted">与原报告相比变化 {trial.data.historical_flipped} 次，包含此前修订的影响。当前修订 {trial.data.baseline.slice(0, 8)}</p>
+        {trial.data.items.length > trial.data.unavailable ? <>
+          <p className="font-semibold">候选与当前规则相比，判定变化 {trial.data.flipped} 次。</p>
+          <p className="lg-muted">与原报告相比变化 {trial.data.historical_flipped} 次，包含此前修订的影响。当前修订 {trial.data.baseline.slice(0, 8)}</p>
+        </> : <p className="font-semibold">没有可用于比较的历史证据，需按新规则重新取数。</p>}
+        <div className="max-h-64 space-y-2 overflow-y-auto" tabIndex={0} role="region" aria-label="试算明细">
         {trial.data.items.map(item => <div key={item.run_id} className="glass-sub rounded-xl p-2">
           <HistoryLink id={item.run_id} />　{item.reason || <>原报告 {item.original} · 当前 {item.before} → 候选 {item.after}</>}
           {item.changes?.map(c => <p key={c.check_id} className="break-all">
             {c.check_id} · {c.before || '新增'} → {c.after || '移除'}　预期 {display(c.expected)}，实测 {display(c.actual)}
           </p>)}
         </div>)}
+        </div>
       </div>}
     </>}
     {row.status === 'approved' && !row.issue && <Correction scope={scope} revision={row.id} saved={saved} />}

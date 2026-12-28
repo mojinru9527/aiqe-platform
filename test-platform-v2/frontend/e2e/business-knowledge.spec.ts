@@ -139,8 +139,11 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
     return JSON.parse(text).data
   }
   const finish = async (id: string, expected: string) => {
-    await expect.poll(async () => (await history(id)).status, { timeout: 30_000 }).toBe('COMPLETED')
+    await expect.poll(async () => (await history(id)).status, { timeout: 30_000 }).toMatch(/^(COMPLETED|FAILED|CANCELLED)$/)
     const result = await history(id)
+    expect(result.status).toBe('COMPLETED')
+    expect(result.report.learning.some((event: { kind: string }) => event.kind === 'error')).toBe(false)
+    expect(result.session.events.at(-1)?.event_type).toBe('run_completed')
     expect(result.version_id).toBe(version)
     expect(result.report.release_verdict).toBe(expected)
     return result
@@ -177,6 +180,10 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   for (const [id, expected] of [[103, 'NO_GO'], [104, 'NO_GO'], [105, 'NO_GO'], [106, 'NO_GO'],
     [107, 'GO'], [108, 'GO'], [109, 'NEEDS_INFO'], [114, 'NEEDS_INFO'], [115, 'NEEDS_INFO'], [116, 'NEEDS_INFO']] as const) {
     await run('只读检查 L-' + id + ' 还书有没有还对', expected)
+    if (id === 109) {
+      await expect(page.getByText('缺证 1 项', { exact: true }).first()).toBeVisible()
+      await expect(page.getByText('失败 1 项', { exact: true })).toHaveCount(0)
+    }
   }
   const boundary = '帮我看看 L-102 书还了额度到账没'
   const late = await run(boundary, 'NO_GO')
@@ -218,6 +225,21 @@ test('从空项目接入认证接口，生成业务关系，通过复核后的�
   await approve(page, copied.id)
   const reused = await run(unknown, 'GO')
   expect(reused.session.planning_provenance.business_binding.revision).toBe(copied.id)
+  // Concurrent clients write evidence and learning into the same project and database.
+  const parallel = await Promise.all([101, 103, 107, 104].map(async id => {
+    const response = await page.request.post(runs.slice(0, -1), {
+      headers: { ...headers, Origin: new URL(page.url()).origin },
+      data: { pack_slug: code, version_id: version, environment: 'test', client_targets: ['desktop_chromium'],
+        instruction: '请检查 L-' + id + ' 核销还架' },
+    })
+    expect(response.ok()).toBe(true)
+    const runId = (await response.json()).data.run_id
+    const valid = id === 101 || id === 107
+    const snapshot = await finish(runId, valid ? 'GO' : 'NO_GO')
+    expect(snapshot.report.learning[0].kind).toBe(valid ? 'verified' : 'counterexample')
+    return runId
+  }))
+  expect(new Set(parallel).size).toBe(4)
   expect((await history(late.run_id)).report.release_verdict).toBe('NO_GO')
   expect(errors).toEqual([])
 })

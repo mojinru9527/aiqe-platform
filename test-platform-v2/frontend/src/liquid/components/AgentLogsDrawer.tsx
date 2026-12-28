@@ -1,3 +1,5 @@
+import { assertionLabel } from '../assertionResult'
+import { AssertionStatus } from './AssertionStatus'
 import { useState } from 'react'
 import type { UnifiedRunEvent, UnifiedRunStepRecord } from '../apiRuns'
 
@@ -62,10 +64,8 @@ export function AgentLogsDrawer({ step, selectedStepIdx, events, onClose }: Prop
             ) : (
               (step?.assertions || []).map((a, i) => (
                 <div key={i} className="flex items-center justify-between gap-2">
-                  <span>{String(a.label || a.expected || `断言 #${i + 1}`)}</span>
-                  <span className="font-mono" style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>
-                    {a.passed ? 'PASS' : 'FAIL'}
-                  </span>
+                  <span>{assertionLabel(a, i)}</span>
+                  <AssertionStatus item={a} />
                 </div>
               ))
             )}

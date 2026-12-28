@@ -1,3 +1,5 @@
+import { assertionLabel } from '../assertionResult'
+import { AssertionStatus } from './AssertionStatus'
 import { useEffect, useState } from 'react'
 import { Bug, Download, FileSearch, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
@@ -113,7 +115,7 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
           <div className="glass-sub space-y-2 rounded-2xl p-3">
             <div className="flex items-center justify-between font-semibold">
               <span className="font-mono">{selectedStep.step_id}</span>
-              <GlassBadge tone={selectedStep.status === 'PASS' ? 'success' : 'danger'}>{selectedStep.status}</GlassBadge>
+              <GlassBadge tone={selectedStep.status === 'PASS' ? 'success' : selectedStep.status === 'FAIL' ? 'danger' : 'warning'}>{selectedStep.status}</GlassBadge>
             </div>
             <p className="lg-muted">{selectedStep.thought}</p>
             {selectedStep.screenshot_path && (
@@ -125,8 +127,8 @@ export function EvidenceRootCauseInspector({ selectedStep, reproPack, releaseDec
               <div className="space-y-1 rounded-xl px-2.5 py-1.5" style={{ background: 'var(--lg-code-bg)' }}>
                 {(selectedStep.assertions || []).map((a, i) => (
                   <div key={i} className="flex items-center justify-between gap-2 font-mono">
-                    <span className="truncate">{String(a.expected || `断言 #${i + 1}`)}</span>
-                    <span style={{ color: a.passed ? 'var(--lg-success)' : 'var(--lg-danger)' }}>{a.passed ? 'PASS' : 'FAIL'}</span>
+                    <span className="truncate">{assertionLabel(a, i)}</span>
+                    <AssertionStatus item={a} />
                   </div>
                 ))}
               </div>

@@ -3,10 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  amendBusiness, businessWorkspace, inheritBusiness, reviewBusiness, submitBusiness,
+  amendBusiness, businessWorkspace, inheritBusiness, reviewBusiness, simulateCandidate, submitBusiness,
   type BusinessData, type Revision,
 } from '../apiBusiness'
 import type { UnifiedRunSnapshot, UnifiedRunStepRecord } from '../apiRuns'
+import { assertionCounts, assertionLabel, assertionResult } from '../assertionResult'
+import { AssertionCounts } from '../components/AssertionStatus'
+import { AgentLogsDrawer } from '../components/AgentLogsDrawer'
+import { BusinessKnowledge } from '../components/BusinessKnowledge'
 import { BusinessEditor } from '../components/BusinessEditor'
 import { BusinessFrames } from '../components/BusinessFrames'
 import { BusinessImport } from '../components/BusinessImport'
@@ -15,7 +19,7 @@ import { BusinessReview, Correction } from '../components/BusinessReview'
 vi.mock('../apiBusiness', async original => ({
   ...await original<typeof import('../apiBusiness')>(),
   amendBusiness: vi.fn(), reviewBusiness: vi.fn(), submitBusiness: vi.fn(),
-  businessWorkspace: vi.fn(), inheritBusiness: vi.fn(),
+  businessWorkspace: vi.fn(), inheritBusiness: vi.fn(), simulateCandidate: vi.fn(),
 }))
 vi.mock('../api', () => ({
   listReleaseVersions: async () => ({ items: [
@@ -51,6 +55,45 @@ function setup() {
 
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 describe('业务知识在测试中的使用边界', () => {
+  it('缺少证据和跳过不计作业务失败，步骤计数与日志状态一致', () => {
+    const assertions = [
+      { passed: false, status: 'BLOCKED', label: '回单未找到' },
+      { passed: false, status: 'SKIPPED', expected: 0 },
+      { status: 'PASS', expected: { score: 1 } },
+      { passed: false, status: 'FAIL' },
+    ]
+    const counts = assertionCounts(assertions)
+    expect(counts).toEqual({ blocked: 1, failed: 1, skipped: 1 })
+    expect(assertionCounts([{ passed: true }, { passed: false }, {}])).toEqual({ blocked: 1, failed: 1, skipped: 0 })
+    expect(assertionResult({ status: 'FAIL', passed: true }).label).toBe('失败')
+    expect(assertionLabel({}, 2)).toBe('断言 #3')
+    const step = { step_id: 'check', step_index: 0, status: 'BLOCKED', assertions }
+    render(<><AssertionCounts counts={counts} />
+      <AgentLogsDrawer step={step} selectedStepIdx={0} events={[]} onClose={() => {}} /></>)
+    for (const text of ['失败 1 项', '缺证 1 项', '跳过 1 项', '缺证', '跳过', '0', '{"score":1}', 'PASS', 'FAIL']) {
+      expect(screen.getByText(text)).toBeTruthy()
+    }
+  })
+
+  it('过期依赖不计入生效规则，无兼容历史证据时提示重新取数', async () => {
+    vi.mocked(businessWorkspace).mockResolvedValue({
+      ...data, revisions: [{ ...live, issue: '依赖失效' }, pending],
+      impacts: { transfer: { run_count: 1, run_ids: ['run-1'], suite_ids: [] } },
+    })
+    vi.mocked(simulateCandidate).mockResolvedValue({
+      total: 1, unavailable: 1, baseline: live.id, flipped: 0, historical_flipped: 0,
+      items: [{ run_id: 'run-1', reason: '旧投影与新契约不兼容' }],
+    })
+    render(<BusinessKnowledge scope={scope} />, { wrapper: setup() })
+    await screen.findByText('生效规则 0')
+    fireEvent.click(screen.getByText('用历史证据试算候选'))
+    await screen.findByText('没有可用于比较的历史证据，需按新规则重新取数。')
+    expect(screen.queryByText(/判定变化 0 次/)).toBeNull()
+    fireEvent.click(screen.getByText('需复核 1'))
+    expect(screen.getByText('依赖失效')).toBeTruthy()
+    expect(screen.queryByText('提交纠错')).toBeNull()
+  })
+
   it('编辑时基线发生变化，不能悄悄换成新父修订', () => {
     const component = (item: BusinessData) => <BusinessEditor scope={scope} data={item} editing={{ source: live }}
       saved={vi.fn()} close={vi.fn()} />
