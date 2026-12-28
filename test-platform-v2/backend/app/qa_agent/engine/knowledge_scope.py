@@ -49,6 +49,8 @@ class KnowledgeScope:
             return False
         if not owner and not bound and meta.get("scope") != "project":
             return False
+        if meta.get("revision") and meta.get("version_id") != self.version_id:
+            return False
         if meta.get("version_id") and meta["version_id"] != self.version_id:
             return False
         if meta.get("environment") and meta["environment"] != self.environment:

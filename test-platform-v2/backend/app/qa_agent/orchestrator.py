@@ -34,7 +34,7 @@ OrchestratorState = Literal[
     "REPORT",
     "CANCELLED",
 ]
-SubGoalMode = Literal["pack_v2_scenario", "declarative_suite", "react_subgoal", "code_act_sandbox"]
+SubGoalMode = Literal["business_check", "pack_v2_scenario", "declarative_suite", "react_subgoal", "code_act_sandbox"]
 ReleaseVerdict = Literal["GO", "NO_GO", "NEEDS_INFO"]
 
 _STATEFUL_HINT_RE = re.compile(
@@ -82,6 +82,8 @@ class SubGoalSpec(BaseModel):
     step_budget: int = Field(default=6, ge=1, le=20)
     instruction_excerpt: str = ""
     original_instruction: str = ""
+    business_plan: dict[str, Any] | None = None
+    block_reason: str = ""
     version_id: str | None = None
 
 

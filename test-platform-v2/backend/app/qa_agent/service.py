@@ -485,6 +485,10 @@ def save_suite_to_pack(
         suite = parse_suite_yaml(yaml_spec)
     except Exception as exc:
         _err("SUITE_YAML_INVALID", f"套件 YAML 校验失败：{exc}", 422)
+    if suite.business_plan:
+        from app.qa_agent.business.regression import validate_suite
+
+        validate_suite(db, project_id, pack, suite, suite.environment)
     decision = evaluate_autonomy(pack, suite, environment=suite.environment)
     if decision.blocked_reasons:
         _err("SUITE_POLICY_DENIED", "; ".join(decision.blocked_reasons), 422)
@@ -818,7 +822,7 @@ def launch_suite_run(
     db.add(row)
     # Persist ownership before opening a session. A terminated worker must leave an
     # expiring lease, not an uncommitted lock that silently rolls back to FREE.
-    durable = async_mode or bool(acquired_leases)
+    durable = async_mode or bool(acquired_leases) or bool(suite.business_plan)
     if durable:
         db.commit()
     else:
@@ -844,6 +848,7 @@ def launch_suite_run(
                 pack, suite, run_id=run_id, environment=env_name, extra_vars=extra_vars, project_id=project_id,
                 lease_guard=_lease_guard(active_db, acquired_leases, run_id, require_registered=not mock_template),
                 approved_hash=decision.template_hash,
+                **({"business_db": active_db} if suite.business_plan else {}),
                 on_step_progress=_on_progress if async_mode else None,
                 is_cancelled=_is_canceled if async_mode else None,
             )
@@ -1213,6 +1218,8 @@ def sandbox_run_compiled_case(
         suite = parse_suite_yaml(yaml_text)
     except Exception as exc:
         _err("SUITE_YAML_INVALID", f"YAML 校验失败：{exc}", 422)
+    if (row.parsed_spec_json or {}).get("business_plan") and not suite.business_plan:
+        _err("BUSINESS_PROOF_REQUIRED", "不得移除固化任务的业务断言", 422)
     row.yaml_spec = yaml_text
     row.parsed_spec_json = suite.model_dump(mode="json")
 

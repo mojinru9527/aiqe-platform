@@ -410,6 +410,7 @@ def build_suite_runner(
                 run_id=sub_run_id,
                 project_id=project_id,
                 lease_guard=lease_guard,
+                **({"business_db": db} if suite.business_plan else {}),
                 environment=environment,
                 on_step_progress=_step_cb,
             )

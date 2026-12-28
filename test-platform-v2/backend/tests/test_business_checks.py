@@ -1,0 +1,538 @@
+"""Independent counterexamples for scoped joins, event identity, clocks, and replay."""
+
+from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+
+import httpx
+import pytest
+from pydantic import ValidationError
+
+from app.qa_agent.business.contracts import Definition, FrozenPlan
+from app.qa_agent.business.evaluate import evaluate
+from app.qa_agent.business.observations import Collector, replay_reader
+from app.qa_agent.schema import ProjectPackConfig
+
+BASE = datetime(2026, 1, 2, 8, tzinfo=UTC)
+
+
+def at(seconds):
+    return (BASE + timedelta(seconds=seconds)).isoformat()
+
+
+def definition(seconds=45):
+    return {
+        "rule_key": "cancel",
+        "title": "取消订单后核对库存与积分",
+        "aliases": ["取消订单", "核对退回"],
+        "subject_label": "订单号",
+        "subject_prefix": "QY-",
+        "identity": "order_no",
+        "applies": {"state": "CANCELLED"},
+        "sources": [
+            {"name": "order", "path": "/api/orders/{number}", "bindings": {"number": "$subject"}},
+            {
+                "name": "stock",
+                "path": "/api/stock/{sku}",
+                "bindings": {"sku": "order.sku"},
+                "joins": {"source_order": "order.order_no", "sku": "order.sku"},
+            },
+            {
+                "name": "ledger",
+                "path": "/api/ledger/{member}",
+                "bindings": {"member": "order.account_id"},
+                "rows": "entries",
+                "collection": True,
+                "event_id": "id",
+                "watermark": "as_of",
+                "joins": {"source_order": "order.order_no", "account_id": "order.account_id"},
+                "filters": {"event": "REVERSED"},
+            },
+        ],
+        "checks": [
+            {
+                "id": "qty",
+                "label": "库存回补",
+                "source": "stock",
+                "kind": "eq",
+                "field": "released",
+                "reference": "order.quantity",
+            },
+            {"id": "once", "label": "唯一退回", "source": "ledger", "kind": "event_count", "expected": 1},
+            {
+                "id": "points",
+                "label": "完整退回",
+                "source": "ledger",
+                "kind": "sum",
+                "field": "points",
+                "reference": "order.redeemed",
+            },
+            {
+                "id": "deadline",
+                "label": "及时退回",
+                "source": "ledger",
+                "kind": "elapsed_lte",
+                "field": "at",
+                "reference": "order.cancelled_at",
+                "seconds": seconds,
+            },
+        ],
+    }
+
+
+def sample():
+    event = {
+        "id": "e1",
+        "source_order": "QY-731",
+        "account_id": "M-52",
+        "event": "REVERSED",
+        "at": at(31),
+        "points": 37,
+    }
+    return {
+        "/api/orders/QY-731": {
+            "order_no": "QY-731",
+            "account_id": "M-52",
+            "sku": "LT-8",
+            "state": "CANCELLED",
+            "quantity": 2,
+            "redeemed": 37,
+            "cancelled_at": at(0),
+            "password": "never-collect",
+        },
+        "/api/stock/LT-8": {"source_order": "QY-731", "sku": "LT-8", "released": 2},
+        "/api/ledger/M-52": {"entries": [{**event, "id": "e0", "source_order": "QY-713"}, event], "as_of": at(400)},
+    }
+
+
+def frozen(rule=None):
+    return FrozenPlan(
+        project_id=1,
+        pack_slug="store",
+        definition=Definition.model_validate(rule or definition()),
+        subject="QY-731",
+        origin="reviewed",
+        revision="rev1",
+        graph=[{"id": 1}],
+        binding_digest="abc",
+    )
+
+
+def execute(payload=None, rule=None, handler=None):
+    plan = frozen(rule)
+    pack = ProjectPackConfig(
+        slug=plan.pack_slug,
+        display_name="测试",
+        environments={"test": {"name": "test", "api_url": "https://shop.example.test/api"}},
+    )
+
+    def respond(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json=(payload or sample())[request.url.path])
+
+    transport = httpx.MockTransport(handler or respond)
+    return evaluate(plan, Collector(pack, plan, factory=lambda _: httpx.Client(transport=transport)))
+
+
+def status(result):
+    return {c["id"]: c["status"] for c in result["checks"]}
+
+
+@pytest.mark.parametrize(
+    "variant,expected,check",
+    [
+        ("good", "PASS", "points"),
+        ("boundary", "PASS", "deadline"),
+        ("late", "FAIL", "deadline"),
+        ("double", "FAIL", "once"),
+        ("zero", "FAIL", "points"),
+        ("none", "FAIL", "once"),
+        ("less", "FAIL", "points"),
+        ("stock", "FAIL", "qty"),
+        ("wrong", "BLOCKED", "subject"),
+        ("no_key", "BLOCKED", "once"),
+        ("naive", "BLOCKED", "deadline"),
+        ("early", "BLOCKED", "deadline"),
+        ("conflict", "BLOCKED", "points"),
+        ("same_delivery", "PASS", "once"),
+        ("reorder", "PASS", "points"),
+        ("boolean", "BLOCKED", "points"),
+        ("truncated", "BLOCKED", "once"),
+        ("partial", "BLOCKED", "points"),
+    ],
+)
+def test_verdict_tracks_real_values_and_missing_obligations(variant, expected, check):
+    payload = sample()
+    ledger = payload["/api/ledger/M-52"]
+    rows = ledger["entries"]
+    event = rows[-1]
+    if variant == "boundary":
+        event.update(at=at(45))
+    if variant == "late":
+        event.update(at=at(46))
+    if variant == "double":
+        rows.append({**event, "id": "e2", "at": at(77)})
+    if variant == "same_delivery":
+        rows.append(dict(event))
+    if variant == "conflict":
+        rows.append({**event, "points": 1})
+    if variant == "none":
+        rows.pop()
+    if variant == "reorder":
+        rows.reverse()
+        rows[1]["id"] = "unrelated"
+    if variant == "zero":
+        event["points"] = 0
+    if variant == "less":
+        event["points"] = 36
+    if variant == "boolean":
+        event["points"] = True
+    if variant == "stock":
+        payload["/api/stock/LT-8"]["released"] = 1
+    if variant == "wrong":
+        payload["/api/orders/QY-731"]["order_no"] = "QY-713"
+    if variant == "no_key":
+        del event["account_id"]
+    if variant == "naive":
+        event["at"] = "2026-01-02T08:00:30"
+    if variant == "early":
+        ledger["as_of"] = at(35)
+    if variant == "truncated":
+        ledger["truncated"] = True
+    if variant == "partial":
+        ledger["has_more"] = True
+    result = execute(payload)
+    assert result["outcome"] == expected and status(result)[check] == expected, result["checks"]
+    if variant == "double":
+        item = next(c for c in result["checks"] if c["id"] == "points")
+        assert (item["expected"], item["actual"], item["excluded"]) == (37, 74, 1)
+        assert item["event_ids"] == ["e1", "e2"]
+    assert "never-collect" not in str(result)
+    assert evaluate(frozen(), replay_reader(result["snapshots"]))["outcome"] == expected
+
+
+def test_quantity_alone_cannot_prove_event_count():
+    rule = definition()
+    rule["checks"].append(
+        {"id": "release_once", "label": "仅一次", "source": "stock", "kind": "event_count", "expected": 1}
+    )
+    result = execute(rule=rule)
+    assert status(result)["qty"] == "PASS" and status(result)["release_once"] == "BLOCKED"
+    assert result["outcome"] == "BLOCKED"
+
+
+def test_collections_cursor_and_composite_second_hop():
+    rule = definition()
+    rule["sources"].insert(
+        2,
+        {
+            "name": "debit",
+            "path": "/api/debits/{number}",
+            "bindings": {"number": "$subject"},
+            "joins": {"order_id": "order.order_no", "member": "order.account_id"},
+        },
+    )
+    ledger = rule["sources"][-1]
+    ledger.update(cursor_param="cursor", next_cursor="next", total="total")
+    del ledger["joins"]["source_order"]
+    ledger["joins"]["debit_ref"] = "debit.id"
+    data = sample()
+    data["/api/debits/QY-731"] = {"order_id": "QY-731", "member": "M-52", "id": "T-7"}
+    entries = data["/api/ledger/M-52"]["entries"]
+    for row in entries:
+        row["debit_ref"] = "T-7" if row.pop("source_order") == "QY-731" else "T-8"
+    mode = "ok"
+
+    def handle(req):
+        if "/ledger/" not in req.url.path:
+            return httpx.Response(200, json=data[req.url.path])
+        idx = int(req.url.params.get("cursor", 0))
+        return httpx.Response(
+            200,
+            json={
+                "next": "1" if idx == 0 or mode == "loop" else None,
+                "total": 3 if mode == "total" else 2,
+                "as_of": at(450 if idx == 1 and mode == "drift" else 400),
+                "entries": [entries[idx]],
+            },
+        )
+
+    assert execute(rule=rule, handler=handle)["outcome"] == "PASS"
+    for mode in ("drift", "loop", "total"):
+        assert execute(rule=rule, handler=handle)["outcome"] == "BLOCKED"
+    mode = "ok"
+    data["/api/debits/QY-731"]["member"] = "other"
+    assert execute(rule=rule, handler=handle)["outcome"] == "BLOCKED"
+
+
+def test_each_line_is_independent_and_no_netting():
+    rule = definition()
+    rule.update(lines="items", line_key="key")
+    stock = rule["sources"][1]
+    stock.update(
+        bindings={"sku": "line.sku"},
+        joins={"source_order": "order.order_no", "sku": "line.sku", "line_key": "line.key"},
+    )
+    rule["checks"][0].update(reference="line.count")
+    data = sample()
+    data["/api/orders/QY-731"]["items"] = [
+        {"key": "a", "count": 2, "sku": "LT-8"},
+        {"key": "b", "count": 4, "sku": "LT-9"},
+    ]
+    data["/api/stock/LT-8"].update(line_key="a", released=3)
+    data["/api/stock/LT-9"] = {"source_order": "QY-731", "line_key": "b", "sku": "LT-9", "released": 3}
+    result = execute(data, rule=rule)
+    assert status(result)["qty-a"] == status(result)["qty-b"] == "FAIL"
+    data["/api/stock/LT-9"]["released"] = 4
+    data["/api/stock/LT-8"]["released"] = 2
+    assert execute(data, rule=rule)["outcome"] == "PASS"
+    data["/api/orders/QY-731"]["items"][1]["key"] = "a"
+    assert execute(data, rule=rule)["outcome"] == "BLOCKED"
+
+
+def test_time_window_revision_changes_only_impacted_assertion():
+    data = sample()
+    data["/api/ledger/M-52"]["entries"][-1]["at"] = at(59)
+    before = execute(data, definition(120))
+    copy = deepcopy(before)
+    after = evaluate(frozen(), replay_reader(before["snapshots"]))
+    assert before == copy and before["outcome"] == "PASS" and after["outcome"] == "FAIL"
+    assert [key for key in status(after) if status(after)[key] != status(before)[key]] == ["deadline"]
+
+
+@pytest.mark.parametrize("invalid", ["unbound", "self", "network", "secret", "exec"])
+def test_untrusted_definitions_are_rejected(invalid):
+    data = definition()
+    if invalid == "unbound":
+        data["sources"][1]["joins"] = {}
+    elif invalid == "self":
+        data["checks"][0]["reference"] = "stock.released"
+    elif invalid == "network":
+        data["sources"][1]["path"] = "https://other.example.org"
+    elif invalid == "secret":
+        data["checks"][0]["field"] = "password"
+    else:
+        data["sources"][1]["script"] = "run()"
+    with pytest.raises(ValidationError):
+        Definition.model_validate(data)
+
+
+@pytest.fixture
+def workspace(db_session, monkeypatch, tmp_path):
+    from app.qa_agent import governance_store, service
+    from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+    from app.qa_agent.engine.runtime import AgentRuntime
+
+    monkeypatch.setenv("QA_AGENT_ARTIFACTS_DIR", str(tmp_path))
+    db = db_session
+    payload = sample()
+    traffic = []
+
+    def factory(_):
+        def answer(request):
+            traffic.append(str(request.url))
+            path = request.url.path
+            return httpx.Response(200, json=payload.get(path, {}))
+
+        return httpx.Client(transport=httpx.MockTransport(answer))
+
+    operations = [
+        {
+            "path": src["path"],
+            "method": "GET",
+            "summary": src["name"],
+            "params": [{"name": key, "in": "path", "required": True} for key in src["bindings"]],
+        }
+        for src in definition()["sources"]
+    ]
+    # Sparse specs: a typed catalog makes literal selection unambiguous.
+    operations[0]["fields"] = [
+        {"path": "order_no", "type": "string"},
+        {"path": "quantity", "type": "integer", "description": "商品数量"},
+    ]
+    service.upsert_pack(
+        db,
+        1,
+        1,
+        slug="shop",
+        display_name="零售",
+        environments={"test": {"name": "test", "api_url": "https://shop.example.test/api"}},
+        sources={"api_catalog": operations},
+    )
+    version = governance_store.create_release_version(
+        db, project_id=1, version_code="1", title="release", pack_slug="shop"
+    )
+    scope = KnowledgeScope(1, "shop", version["id"])
+    runtime = AgentRuntime()
+
+    def run(text, **extra):
+        result = runtime.start_run(
+            db,
+            project_id=1,
+            pack_slug="shop",
+            instruction=text,
+            user_id=3,
+            version_id=version["id"],
+            sync_mode=True,
+            http_client_factory=factory,
+            **extra,
+        )
+        return runtime.get_run_snapshot(db, project_id=1, run_id=result["run_id"])
+
+    return db, scope, run, payload, traffic, runtime, factory
+
+
+def test_end_to_end_publish_revoke_and_recompute(workspace):
+    from app.core.exceptions import APIException
+    from app.models.knowledge import KnowledgeRelation
+    from app.qa_agent.business.execution import recompute
+    from app.qa_agent.business.registry import impact, propose, review
+
+    db, scope, run, payload, traffic, *_ = workspace
+    payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(59)
+    phrase = "核对退回 QY-731"
+    initial = propose(db, scope, Definition.model_validate(definition(120)), actor="qa")
+    assert propose(db, scope, Definition.model_validate(definition(120)), actor="qa").id == initial.id
+    pending = run(phrase)
+    assert pending["report"]["release_verdict"] != "GO"
+    assert not traffic
+    first = review(db, scope, initial.id, action="approve", actor="lead")
+    positive = run(phrase)
+    assert positive["report"]["release_verdict"] == "GO", positive["report"]["sub_goal_results"]
+    assert len(traffic) == 3
+    assert positive["session"]["planning_provenance"]["business_binding"]["edge_ids"] == first.graph["edge_ids"]
+    rid = positive["run_id"]
+    assert impact(db, scope, "cancel")["run_ids"] == [rid]
+    correction = propose(db, scope, Definition.model_validate(definition(45)), actor="qa", parent_id=initial.id)
+    replacement = review(db, scope, correction.id, action="approve", actor="lead")
+    failures = run(phrase)
+    assert failures["report"]["release_verdict"] == "NO_GO"
+    assert recompute(db, 1, rid, use_current=False)["result"]["outcome"] == "PASS"
+    recomputed = recompute(db, 1, rid, use_current=True)
+    assert recomputed["result"]["outcome"] == "FAIL" and recomputed["changed"] == ["deadline"]
+    assert len(traffic) == 6
+    edge = db.get(KnowledgeRelation, replacement.graph["edge_ids"][-1])
+    edge.review_status = "rejected"
+    db.commit()
+    assert run(phrase)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(traffic) == 6
+    rollback = review(db, scope, initial.id, action="rollback", actor="lead")
+    assert rollback.id != initial.id and rollback.provenance["rollback_from"] == initial.id
+    assert run(phrase)["report"]["release_verdict"] == "GO"
+    review(db, scope, rollback.id, action="revoke", actor="lead")
+    assert run(phrase)["report"]["release_verdict"] != "GO"
+    with pytest.raises(APIException):
+        recompute(db, 1, rid, use_current=True)
+    assert recompute(db, 1, rid, use_current=False)["result"]["outcome"] == "PASS"
+
+
+def test_request_quantity_2_3_2_and_missing_metadata(workspace):
+    from app.models.qa_governance import QaDefectLedger
+
+    db, scope, run, payload, traffic, *_ = workspace
+    prompt = "请只读核验自提订单 QY-731 的订单详情，商品数量是否为 2 件？只核对件数，给出实际数量和结论。"
+    for amount, expected in [(2, "GO"), (3, "NO_GO"), (2, "GO")]:
+        payload["/api/orders/QY-731"]["quantity"] = amount
+        snap = run(prompt)
+        assert snap["report"]["release_verdict"] == expected, snap["report"]["sub_goal_results"]
+        value = snap["report"]["sub_goal_results"][0]["evidence"]["business_result"]["checks"][-1]
+        assert (value["expected"], value["actual"], value["expected_from"]) == (2, amount, "instruction")
+    direct = (
+        "请直接调用现有的只读订单详情接口核验自提订单 QY-731，不使用脚本或沙箱。"
+        "商品数量是否为 2 件？只核对件数，给出实际数量和结论。"
+    )
+    assert run(direct)["report"]["release_verdict"] == "GO"
+    assert db.query(QaDefectLedger).count() == 0
+    assert run(prompt + "还要核对会员和 H5")["report"]["release_verdict"] != "GO"
+    payload["/api/orders/QY-731"]["order_no"] = "other"
+    assert run(prompt)["report"]["release_verdict"] == "NEEDS_INFO"
+    del payload["/api/orders/QY-731"]["quantity"]
+    assert run(prompt)["report"]["release_verdict"] == "NEEDS_INFO"
+
+
+def test_missing_subject_disambiguation_followup_and_coverage(workspace):
+    from app.qa_agent.business.registry import propose, review
+
+    db, scope, run, payload, traffic, rt, factory = workspace
+    first = propose(db, scope, Definition.model_validate(definition()), actor="qa")
+    review(db, scope, first.id, action="approve", actor="lead")
+    start = run("请核对退回")
+    assert start["status"] == "AWAITING_CLARIFICATION"
+    assert not traffic
+    confirmed = rt.intervene(
+        db,
+        project_id=1,
+        user_id=3,
+        run_id=start["run_id"],
+        action="clarify",
+        payload={"answers": {"business_subject": "QY-731"}},
+        sync_mode=True,
+        http_client_factory=factory,
+    )
+    assert confirmed["report"]["release_verdict"] == "GO", confirmed
+    follow = run("那单再核对退回", parent_run_id=start["run_id"])
+    assert follow["report"]["release_verdict"] == "GO"
+    assert run("核对退回 QY-731 和 H5")["report"]["release_verdict"] == "NEEDS_INFO"
+    duplicate = definition()
+    duplicate.update(rule_key="another", title="另一类退回")
+    second = propose(db, scope, Definition.model_validate(duplicate), actor="qa")
+    review(db, scope, second.id, action="approve", actor="lead")
+    ambiguous = run("核对退回 QY-731")
+    assert ambiguous["status"] == "AWAITING_CLARIFICATION"
+    assert set(ambiguous["session"]["clarifications"][0]["options"]) == {"cancel", "another"}
+
+
+def test_replay_uses_frozen_expectations_and_rejects_tampering(workspace):
+    import yaml
+    from app.core.exceptions import APIException
+    from app.qa_agent import service
+    from app.qa_agent.runner import DeclarativeScenarioRunner
+
+    db, scope, run, payload, traffic, rt, factory = workspace
+    prompt = "请只读核验自提订单 QY-731 的订单详情，商品数量是否为 2 件？只核对件数，给出实际数量和结论。"
+    snap = run(prompt)
+    assert snap["can_crystallize"]
+    saved = rt.crystallize_run(db, project_id=1, user_id=3, run_id=snap["run_id"], suite_id="two", promote_to_pack=True)
+    spec = yaml.safe_load(saved["yaml_spec"])
+    step = spec["steps"][0]
+    assert any(
+        a["kind"] == "json_path_eq" and a["path"] == "quantity" and a["expected"] == 2 for a in step["assertions"]
+    )
+    subject = payload["/api/orders/QY-731"]
+    runner = DeclarativeScenarioRunner(http_client_factory=factory)
+    for actual, expected in [(2, "PASS"), (3, "FAIL"), (2, "PASS"), (None, "BLOCKED")]:
+        subject["quantity"] = actual
+        result = service.launch_suite_run(
+            db, project_id=1, user_id=3, pack_slug=scope.pack_slug, suite_id="two", runner=runner
+        )
+        assert result["outcome"] == expected, (result["summary"], result["cases"])
+    step["assertions"][-1]["expected"] = 3
+    with pytest.raises(APIException, match="被修改"):
+        service.save_suite_to_pack(db, 1, 3, "shop", yaml.safe_dump(spec))
+
+
+def test_replaced_program_blocks_stale_suite_and_classifies_dependencies(workspace):
+    from app.qa_agent import service
+    from app.qa_agent.business.registry import impact, propose, review
+    from app.qa_agent.runner import DeclarativeScenarioRunner
+
+    db, scope, run, payload, traffic, rt, factory = workspace
+    row = propose(db, scope, Definition.model_validate(definition()), actor="review")
+    review(db, scope, row.id, action="approve", actor="qa")
+    snap = run("核对退回 QY-731")
+    assert snap["can_crystallize"]
+    rt.crystallize_run(db, project_id=1, user_id=3, run_id=snap["run_id"], suite_id="credit", promote_to_pack=True)
+    assert impact(db, scope, row.rule_key)["suite_ids"] == ["credit"]
+    runner = DeclarativeScenarioRunner(http_client_factory=factory)
+
+    def rerun():
+        return service.launch_suite_run(
+            db, project_id=1, user_id=3, pack_slug=scope.pack_slug, suite_id="credit", runner=runner
+        )
+
+    assert rerun()["outcome"] == "PASS"
+    next_row = propose(db, scope, Definition.model_validate(definition(120)), actor="review", parent_id=row.id)
+    review(db, scope, next_row.id, action="approve", actor="qa")
+    before = len(traffic)
+    assert rerun()["outcome"] == "BLOCKED"
+    assert len(traffic) == before
+    assert not rt.get_run_snapshot(db, project_id=1, run_id=snap["run_id"])["can_crystallize"]

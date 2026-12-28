@@ -12,6 +12,7 @@ from app.models.qa_agent import (  # noqa: F401
     QaAgentRun,
     QaAgentSchedule,
 )
+from app.models.business_revision import QaBusinessRevision  # noqa: F401
 from app.models.qa_governance import (  # noqa: F401
     QaDefectLedger,
     QaEvalRevision,

@@ -425,7 +425,19 @@ class AgentRuntime:
 
             t0 = time.perf_counter()
             try:
-                if goal.mode == "pack_v2_scenario":
+                if goal.mode == "business_check":
+                    from app.qa_agent.business.execution import blocked, run_business
+                    from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+                    scope = KnowledgeScope(project_id, pack.slug, version_id, session.environment)
+                    res = blocked(goal.block_reason) if goal.block_reason else run_business(
+                        db, pack, scope, run_id, goal.business_plan or {}, http_client_factory=http_client_factory,
+                        cancelled=ctrl.cancel_event.is_set,
+                        progress=lambda event: self._emit_and_buffer(
+                            run_id, "thought", {"thought": f"读取 {event['source']} · {event['path']}"}, step_index=idx
+                        ),
+                    )
+                elif goal.mode == "pack_v2_scenario":
                     targets_to_run = list(goal.client_targets) if goal.client_targets else ["desktop_chromium"]
                     per_client_res: list[dict[str, Any]] = []
                     for tc in targets_to_run:
@@ -527,7 +539,7 @@ class AgentRuntime:
                     screenshot_ref = str(first_img.get("id") or "")
 
             rc_card_dict: dict[str, Any] | None = None
-            if outcome == "FAIL":
+            if outcome == "FAIL" and goal.mode != "business_check":
                 from app.qa_agent.engine.knowledge_hub import classify_env_blocker
 
                 http_st = int(res.get("http_status") or 0)
@@ -604,7 +616,7 @@ class AgentRuntime:
                 "evidence": {
                     k: v
                     for k, v in res.items()
-                    if k in ("summary", "stdout", "stderr", "react_trace", "evidence_refs", "screenshot_path")
+                    if k in ("summary", "stdout", "stderr", "react_trace", "evidence_refs", "screenshot_path", "business_result")
                 },
             }
             sub_results.append(row_result)
@@ -1087,7 +1099,26 @@ class AgentRuntime:
                     if q.blocking and not q.resolved:
                         answers[q.question_id] = q.options[0] if q.options else True
             pack = self._resolve_pack(db, project_id, session.pack_slug)
-            updated = apply_clarifications(pack, session, answers)
+            if any(q.question_id.startswith("business_") for q in session.clarifications):
+                from app.qa_agent.business.planning import apply_decision, decide
+                from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+                if session.request_context.get("user_id") != user_id:
+                    raise APIException(code=403, msg="请由发起用户补充对象或规则", http_status=403)
+                for question in session.clarifications:
+                    key = question.question_id
+                    if action != "clarify" or not isinstance(answers.get(key), str) or not answers[key].strip():
+                        raise APIException(code=422, msg="请明确选择适用规则或提供业务编号", http_status=422)
+                    name = "chosen_rule" if key == "business_rule" else "chosen_subject"
+                    session.request_context[name] = answers[key].strip()
+                decision = decide(db, pack, KnowledgeScope(project_id, pack.slug, row.version_id, session.environment),
+                                  session.instruction, targets=session.client_targets, context=session.request_context)
+                if not decision:
+                    raise APIException(code=409, msg="原规则已变化，请重新发起任务", http_status=409)
+                apply_decision(session, decision, session.planning_provenance)
+                updated = session
+            else:
+                updated = apply_clarifications(pack, session, answers)
             if updated.state == "CLARIFY":
                 ctrl.status = "AWAITING_CLARIFICATION"
                 self._persist_session(
@@ -1258,6 +1289,15 @@ class AgentRuntime:
                 msg="CRYSTALLIZE_NOT_PASSED: 当前任务存在失败步骤或无任何真实通过步骤，拒绝固化为回归套件",
                 http_status=422,
             )
+        if any(goal.get("business_plan") for goal in (js.get("sub_goals") or [])):
+            from sqlalchemy.orm import object_session
+            from app.qa_agent.business.regression import compile_suite, validate_suite
+            from app.qa_agent.pack_loader import dump_suite_yaml
+
+            business_suite = compile_suite(js, clean_sid, eff_name, eff_desc)
+            validate_suite(object_session(row), row.project_id, pack, business_suite, row.environment)
+            return business_suite, dump_suite_yaml(business_suite)
+
         react_trace: list[dict[str, Any]] = []
         for sr in passing_results:
             ev = sr["evidence"] if isinstance(sr.get("evidence"), dict) else {}

@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 RiskLevel = Literal["L0", "L1", "L2"]
 ProdWriteMode = Literal["STRICT_READONLY", "CONTROLLED_CANARY"]
 StepKind = Literal[
+    "business_check",
     "resolve",
     "http",
     "browser",
@@ -18,6 +19,7 @@ StepKind = Literal[
     "review",
 ]
 AssertionKind = Literal[
+    "business_check",
     "status_in",
     "json_path_eq",
     "json_path_exists",
@@ -266,9 +268,15 @@ class SuiteSpec(BaseModel):
     variables: dict[str, Any] = Field(default_factory=dict)
     steps: list[StepSpec] = Field(min_length=1)
     teardown_steps: list[StepSpec] = Field(default_factory=list)
+    business_plan: dict[str, Any] | None = None
 
     @model_validator(mode="after")
     def _validate_unique_step_ids(self) -> SuiteSpec:
+        has_business = any(s.kind == "business_check" for s in self.steps + self.teardown_steps)
+        if (bool(self.business_plan) != has_business or (has_business and (
+                len(self.steps) != 1 or self.teardown_steps or self.variables or self.steps[0].actions
+                or self.steps[0].kind != "business_check" or self.risk_level != "L0"))):
+            raise ValueError("业务套件必须由单个不可拆分的只读检查计划组成")
         ids = [s.id for s in self.steps]
         if len(ids) != len(set(ids)):
             raise ValueError("Suite step ids must be unique")

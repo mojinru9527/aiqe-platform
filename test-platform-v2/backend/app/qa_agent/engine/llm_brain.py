@@ -533,6 +533,17 @@ def plan_mission_with_knowledge(
         base_prov["degraded_reason"] = "触发生产只读保护门禁，未交由 LLM 改写计划"
         return baseline, base_prov
 
+    if db is not None and not any(q.blocking and not q.resolved and q.question_id in (
+            "confirm_prod_canary", "confirm_stateful_scope") for q in baseline.clarifications):
+        from app.qa_agent.business.planning import apply_decision, decide
+        from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+        decision = decide(db, pack, KnowledgeScope(project_id, pack.slug, version_id, environment),
+                          instruction, targets=client_targets, context=request_context)
+        if decision:
+            apply_decision(baseline, decision, base_prov)
+            return baseline, base_prov
+
     ai_cfg = _safe_resolve_ai_config(db, project_id)
     if ai_cfg is None:
         base_prov["degraded_reason"] = "未配置可用 LLM 模型，已降级为知识召回 + 确定性规划"

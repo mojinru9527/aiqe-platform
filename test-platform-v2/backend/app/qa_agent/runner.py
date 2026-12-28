@@ -725,6 +725,7 @@ class DeclarativeScenarioRunner:
         run_id: str,
         project_id: int = 0,
         lease_guard: Callable[[str], bool] | None = None,
+        business_db: Any = None,
         approved_hash: str = "",
         environment: str | None = None,
         extra_vars: dict[str, Any] | None = None,
@@ -741,6 +742,12 @@ class DeclarativeScenarioRunner:
             return RunExecutionResult(
                 "BLOCKED", 0, 0, 0, 0, summary={"blocked_reasons": [policy.reason], "teardown_verified": False},
             )
+        if suite.business_plan:
+            from app.qa_agent.business.regression import run_suite
+
+            return run_suite(business_db, project_id, pack, suite, env_name, run_id, cancelled=is_cancelled,
+                             factory=self._http_client_factory if self.has_test_transport else None,
+                             artifacts_root=self._artifacts_root)
         env_profile = pack.environments.get(env_name)
         env_vars = env_profile.model_dump() if env_profile else {}
         runtime_vars: dict[str, Any] = {**suite.variables, **(extra_vars or {})}
