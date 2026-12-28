@@ -55,6 +55,13 @@ vi.mock('@/api/qaAgent', () => ({
   toggleQaSchedule: (...args: unknown[]) => mockToggleSchedule(...args),
 }))
 
+vi.mock('../apiRuns', async origin => ({
+  ...await origin<typeof import('../apiRuns')>(),
+  getPackExtensions: vi.fn().mockResolvedValue({
+    pack_slug: 'demo-webapp', extra_systems: {}, custom_probes: [], cross_checks: [],
+  }),
+}))
+
 vi.mock('../apiBusiness', async origin => ({
   ...await origin<typeof import('../apiBusiness')>(),
   businessWorkspace: vi.fn().mockResolvedValue({
