@@ -23,7 +23,7 @@ _IDENTIFIER = re.compile(
 _CHANNELS = {
     "web": r"(?i)网页|页面|桌面端|电脑端|(?<![a-z])(?:pc|web)(?![a-z])",
     "h5": r"(?i)h5|移动网页|移动端|手机端",
-    "admin": r"(?i)后台|管理端|admin",
+    "admin": r"(?i)管理后台|运营后台|后台|管理端|admin",
     "api": r"(?i)接口|(?<![a-z])api(?![a-z])",
     "android": r"(?i)安卓|android|真机",
     "ios": r"(?i)iphone|ios\b",
@@ -198,10 +198,11 @@ def _unmapped(query: str, rule: Definition, subject: str, aliases: list[str], li
         )
     # Only grammatical wrappers can be discarded, never unrecognized business nouns.
     text = re.sub(
-        r"请问|帮忙|帮我|请|只读|只|仅|重新|再来|再|这次|这笔|该笔|此笔|上次|上一笔|这个|这单|那单|原单|"
+        r"请问|帮忙|帮我|麻烦|请|只读|只|仅|重新|再来|重测|再|这次|这笔|该笔|此笔|上次|上一笔|接着上一单|上一单|这个|这单|那单|原单|"
         r"使用|按照|根据|按|规则|进行|关于|项目|业务|测试|验证|检查|核对|校验|核验|查询|一下|查一查|查|看看|看|"
-        r"是否|有没有|能否|应该|正常|正确|满足|符合|通过|结果|情况|怎样|如何|给出|结论|实际|问题|"
-        r"任务|编号|单号|详情|订单号|订单|的|吗|呢|了|和|与|及|以及|并且|并|也|后|"
+        r"是否|有没有|能否|应该|正常|正确|满足|符合|通过|结果|情况|怎样|如何|给出|列出|提供|展示|结论|实际|问题|"
+        r"逐项证据|逐项|证据|依据|给我|告诉我|当前|本次|这条|一次测试|这次测试|一致性|一致|对账|对齐|相符|执行|在|"
+        r"任务|编号|单号|详情|订单号|订单|的|吗|呢|了|和|与|以及|及|并且|并|也|后|"
         r"(?i:\b(?:check|test|verify|please|the|for|of|identifier|id|and)\b)|"
         r"[\s，。,.;；：:！!?？、（）()“”#「」‘’/'\x22-]+",
         "",
@@ -226,7 +227,9 @@ def decide(
     rows = list(db.scalars(scoped(scope).filter_by(status="approved").order_by(QaBusinessRevision.rule_key)))
     matched = [(row, _matches(row, query)) for row in rows]
     matched = [(row, words) for row, words in matched if words]
-    follow = bool(context.get("parent_run_id") and re.search("上次|上一笔|这单|那单|再查|重测|重新|再核对", query))
+    follow = bool(
+        context.get("parent_run_id") and re.search("上次|上一笔|上一单|这单|那单|再查|重测|重新|再核对", query)
+    )
     if follow and not matched:
         matched = [(row, []) for row in rows if row.rule_key == context.get("rule_key")]
     chosen = context.get("chosen_rule")
@@ -251,6 +254,10 @@ def decide(
             ],
         }
     try:
+        if matched and not chosen and _NUMBER.search(query):
+            candidate = literal_plan(db, scope, pack, query)
+            if candidate and not _unmapped(query, candidate.definition, candidate.subject, [], True):
+                matched = []
         if matched:
             row, terms = matched[0]
             rule = Definition.model_validate(row.definition)

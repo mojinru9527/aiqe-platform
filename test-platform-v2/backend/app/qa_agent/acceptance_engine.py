@@ -164,7 +164,13 @@ def execute_eval_revision(
     """Execute selected eval cases safely against target environment and write evidence back to every case."""
     row = _load_revision_row(db, project_id=project_id, revision_id=revision_id)
     rev = EvalSuiteRevision.model_validate(row.revision_json or {})
+    from app.qa_agent.business.registry import invalid
+    from app.qa_agent.business.version_cases import run_selected
+    from app.qa_agent.engine.knowledge_scope import assert_version
     resolved_vid = version_id or row.version_id
+    assert_version(db, project_id, rev.pack_slug, resolved_vid)
+    if version_id and row.version_id and row.version_id != version_id:
+        invalid("评测修订与目标版本不一致")
 
     if case_ids:
         selected_ids = set(case_ids)
@@ -174,6 +180,14 @@ def execute_eval_revision(
         selected_ids = set(scope["selected_case_ids"])
         reused_pass_count = int(scope.get("reused_pass_count") or 0)
 
+    if selected_ids - {c.case_id for c in rev.cases if c.diff_status != "DEPRECATED"}:
+        invalid("请求包含不存在或已废弃的用例", 422)
+    # Never reuse a stale PASS after a dependency change. All selected business
+    # cases go through the same scoped runner as a direct natural-language run.
+    business = run_selected(db, row, rev, selected_ids, environment=environment, factory=client_factory)
+    if business:
+        db.refresh(row)
+        rev = EvalSuiteRevision.model_validate(row.revision_json)
     resolved_url = _resolve_target_url(
         db,
         project_id=project_id,
@@ -200,7 +214,7 @@ def execute_eval_revision(
     probe_headers: dict[str, str] = {}
     probe_body_preview = ""
     probe_error = ""
-    if resolved_url:
+    if resolved_url and selected_ids - business.keys():
         t0 = time.perf_counter()
         try:
             with factory(8) as client:
@@ -316,6 +330,15 @@ def execute_eval_revision(
                 "已标记为待联调（PENDING_BACKEND），避免误报为测试失败"
             )
             trace_status: Literal["PASS", "FAIL", "BLOCKED", "SKIPPED"] = "SKIPPED"
+        elif verifiability == "business_check":
+            outcome = business.get(case.case_id)
+            if not outcome or stable_digest(oracle) != outcome["digest"]:
+                invalid("执行期间业务用例发生变化，请重新运行")
+            new_status = trace_status = outcome["outcome"]
+            obs_text = outcome["reason"]
+            case_latency = outcome["duration_ms"]
+            case_status_code = 0
+            findings.extend(outcome["findings"])
         elif verifiability == "redline_guardrail" or oracle.get("redline_guardrail") is True:
             check_paths = target_paths or ["/pay", "/recharge", "/refund"]
             base = resolved_url or "https://target.example.org"
@@ -473,7 +496,7 @@ def execute_eval_revision(
             )
             trace_status = "SKIPPED"
 
-        if new_status == "PASS":
+        if new_status == "PASS" and case.case_id not in business:
             fp = str(oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, case.case_id)
             existing_def = db.execute(
                 select(QaDefectLedger).where(
@@ -497,17 +520,20 @@ def execute_eval_revision(
             "observation": obs_text,
             "session_id": session_id,
         }
-        updated_cases.append(
-            case.model_copy(
-                update={
-                    "status": new_status,
-                    "evidence_source": "AUTO",
-                    "evidence_note": obs_text,
-                    "root_cause_card": new_rc,
-                    "execution_history": [*case.execution_history, hist_entry][-20:],
-                }
+        if case.case_id in business:
+            updated_cases.append(case)
+        else:
+            updated_cases.append(
+                case.model_copy(
+                    update={
+                        "status": new_status,
+                        "evidence_source": "AUTO",
+                        "evidence_note": obs_text,
+                        "root_cause_card": new_rc,
+                        "execution_history": [*case.execution_history, hist_entry][-20:],
+                    }
+                )
             )
-        )
         trace_steps.append(
             RunTraceStep(
                 step_index=len(trace_steps),
@@ -520,8 +546,10 @@ def execute_eval_revision(
                     "http_status": case_status_code,
                     "latency_ms": case_latency,
                     "note": obs_text,
+                    "business_run_id": business.get(case.case_id, {}).get("run_id"),
                 },
-                assertions=[
+                assertions=[{**c, "passed": c["status"] == "PASS"} for c in
+                            business.get(case.case_id, {}).get("checks", [])] or [
                     {
                         "expected": str(oracle.get("expected_behavior") or "contract satisfied")[:120],
                         "actual": f"HTTP {case_status_code} ({new_status})" if case_status_code else new_status,
@@ -666,6 +694,8 @@ def manual_verify_eval_case(
             continue
         found = True
         c_oracle = c.oracle if isinstance(c.oracle, dict) else {}
+        if c_oracle.get("verifiability") == "business_check":
+            raise APIException(code=409, msg="业务检查必须凭执行证据判定，请修订规则后复测", http_status=409)
         fp = str(c_oracle.get("historical_defect_fingerprint") or "").strip().lower() or _case_fingerprint(rev.pack_slug, c.case_id)
         rc_card_dict = c.root_cause_card
         if status == "MANUAL_FAIL":
@@ -946,10 +976,10 @@ def compute_version_readiness(
             }
         )
 
-    session_has_nogo = any(
-        str(((s.session_json or {}).get("report") or {}).get("release_verdict") or "") == "NO_GO"
-        for s in linked_sessions
-    )
+    from app.qa_agent.business import readiness as business_readiness
+
+    blocking_gates.extend(business_readiness.gates(db, ver, active_cases, linked_sessions))
+    session_has_nogo = business_readiness.unresolved_failures(linked_sessions)
     can_go = len(blocking_gates) == 0 and not session_has_nogo
     can_conditional_go = not session_has_nogo and not any(
         g["severity"] == "BLOCKER" for g in blocking_gates

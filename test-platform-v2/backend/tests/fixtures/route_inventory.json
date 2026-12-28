@@ -1,5 +1,5 @@
 {
-  "count": 548,
+  "count": 549,
   "routes": [
     {
       "path": "/api/v1/ai-config/providers",
@@ -1051,6 +1051,10 @@
     },
     {
       "path": "/api/v1/qa-agent/business/revisions/{revision_id}/review",
+      "method": "POST"
+    },
+    {
+      "path": "/api/v1/qa-agent/business/revisions/{revision_id}/simulate",
       "method": "POST"
     },
     {

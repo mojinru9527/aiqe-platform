@@ -190,8 +190,21 @@ class AgentRuntime:
         for idx, case in enumerate(selected, start=1):
             oracle = case.oracle if isinstance(case.oracle, dict) else {}
             hint = str(oracle.get("execution_hint") or oracle.get("verifiability") or "")
-            if hint == "code_act":
-                mode: Literal["pack_v2_scenario", "declarative_suite", "react_subgoal", "code_act_sandbox"] = "code_act_sandbox"
+            planned = oracle.get("business_plan")
+            reason = ""
+            if hint == "business_check":
+                mode = "business_check"
+                target_ref = f"case:{case.case_id}"
+                reason = oracle.get("block_reason") or ""
+                if planned and not reason:
+                    from app.qa_agent.business.contracts import FrozenPlan
+                    from app.qa_agent.business.planning import _channels
+
+                    frozen = FrozenPlan.model_validate(planned)
+                    missing = _channels(oracle.get("instruction", ""), frozen.definition, client_targets)
+                    reason = "、".join(missing)
+            elif hint == "code_act":
+                mode = "code_act_sandbox"
                 target_ref = f"sandbox:{case.case_id}"
             else:
                 mode = "react_subgoal"
@@ -209,6 +222,8 @@ class AgentRuntime:
                     step_budget=6,
                     required_roles=list(oracle.get("required_roles") or []),
                     instruction_excerpt=excerpt,
+                    business_plan=planned if mode == 'business_check' else None,
+                    block_reason=reason,
                 )
             )
         return goals, rev.pack_slug, f"定向实测用例：{', '.join(c.case_id for c in selected[:5])}"
@@ -500,7 +515,7 @@ class AgentRuntime:
                                for key in ("react_trace", "artifacts", "evidence_refs")},
                         }
             except Exception as exc:
-                res = {"outcome": "FAIL", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}:{str(exc)[:160]}", "teardown_verified": False}
+                res = {"outcome": "BLOCKED", "reason": f"EXECUTOR_ERROR:{type(exc).__name__}", "teardown_verified": False}
 
             # Re-check cooperative cancellation right after a long-running sub-goal finishes
             # so a user cancel mid-step is NEVER overwritten with case write-back or COMPLETED.
@@ -539,6 +554,11 @@ class AgentRuntime:
                     screenshot_ref = str(first_img.get("id") or "")
 
             rc_card_dict: dict[str, Any] | None = None
+            if goal.mode == "business_check" and res.get("business_result"):
+                from app.qa_agent.business.findings import reconcile
+                for finding in reconcile(db, scope, run_id, goal, res["business_result"]):
+                    findings.append(finding)
+                    self._emit_and_buffer(run_id, "defect_created", finding, step_index=idx)
             if outcome == "FAIL" and goal.mode != "business_check":
                 from app.qa_agent.engine.knowledge_hub import classify_env_blocker
 
@@ -823,6 +843,13 @@ class AgentRuntime:
                 plan_digest=stable_digest([run_id, pack.slug, [g.sub_goal_id for g in sub_goals]]),
             )
             planning_provenance = {"mode": "CASE_TARGETED", "model_used": "", "degraded_reason": "", "rationale": "定向执行评测集用例", "knowledge_hits": [], "matched_endpoints_count": 0, "stats": {}}
+            if len(sub_goals) == 1 and sub_goals[0].mode == "business_check":
+                oracle = next(c["oracle"] for c in rev_row.revision_json["cases"] if c["case_id"] in case_ids)
+                planning_provenance["business_binding"] = oracle.get("business_binding") or {}
+                planning_provenance["mode"] = "BUSINESS_CHECK"
+            for goal in sub_goals:
+                if goal.mode == "business_check" and instruction.strip():
+                    goal.block_reason = "定向业务检查不能附加未冻结指令，请将新要求提交为独立任务"
         else:
             clean_inst = (instruction or "").strip()
             if len(clean_inst) < 2:

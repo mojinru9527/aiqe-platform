@@ -199,3 +199,10 @@ def recompute(
     run_id: str, use_current: bool = False, current: CurrentUser = Depends(_read), db: Session = Depends(get_db)
 ):
     return R.ok(execution.recompute(db, current.project_id or 0, run_id, use_current=use_current))
+
+
+@router.post("/business/revisions/{revision_id}/simulate", response_model=R[dict])
+def simulate(revision_id: str, body: ScopeBody, current: CurrentUser = Depends(_read), db: Session = Depends(get_db)):
+    from app.qa_agent.business.simulation import simulate as simulate_candidate
+
+    return R.ok(simulate_candidate(db, body.scope(current), revision_id))

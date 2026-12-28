@@ -233,6 +233,12 @@ def _summarize_json(data: Any, depth: int = 0) -> Any:
     return data
 
 
+def _entity_identifier(key: str) -> bool:
+    return key in ("sku", "ref", "id", "number") or bool(
+        re.search(r"(?:_id|_no|_key|_ref|_number|Id|No|Ref|Number)$|^(?:source|original|parent)_\w+$", key)
+    )
+
+
 def _extract_entities_recursive(node: Any, *, max_items: int = 300) -> list[dict[str, Any]]:
     entities: list[dict[str, Any]] = []
 
@@ -258,17 +264,18 @@ def _extract_entities_recursive(node: Any, *, max_items: int = 300) -> list[dict
             return
         id_keys = ("id", "matchId", "match_id", "competitionId", "competition_id", "teamId", "team_id", "playerId", "homeTeamId", "awayTeamId")
         name_keys = ("name", "name_en", "homeName", "awayName", "home_name", "away_name", "title")
-        has_entity_key = any(k in obj and obj.get(k) not in (None, "") for k in id_keys) or any(
+        generic = any(_entity_identifier(k) and type(v) in (str, int) and str(v).strip() for k, v in obj.items())
+        has_entity_key = generic or any(k in obj and obj.get(k) not in (None, "") for k in id_keys) or any(
             k in obj and isinstance(obj[k], str) and obj[k].strip() for k in name_keys
         )
         child_lists = [v for v in obj.values() if isinstance(v, list) and v and isinstance(v[0], dict)]
         if child_lists and not any(k in obj for k in ("home_name", "homeName", "away_name", "awayName", "home_team", "away_team", "matchTime", "match_time")):
             for cl in child_lists:
                 _walk(cl)
-            if has_entity_key and len(entities) < max_items:
+            if (has_entity_key and any(k in obj for k in (*id_keys, *name_keys))) and len(entities) < max_items:
                 entities.append(obj)
             return
-        if has_entity_key:
+        if has_entity_key or (obj and not any(isinstance(v, (dict, list)) for v in obj.values())):
             entities.append(obj)
             return
         for v in obj.values():
@@ -283,7 +290,7 @@ def _compact_entity(item: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for k, v in item.items():
         if isinstance(v, (str, int, float, bool)) and v not in ("", None):
-            if any(skip in k.lower() for skip in ("logo", "img", "avatar", "url")):
+            if any(skip in k.lower() for skip in ("logo", "img", "avatar", "url", "token", "password", "cookie", "secret", "authorization")):
                 continue
             out[k] = v if not isinstance(v, str) or len(v) <= 80 else v[:80] + "..."
         elif isinstance(v, dict) and k.lower() in ("competition", "home", "away", "home_team", "away_team", "hometeam", "awayteam"):
@@ -301,7 +308,7 @@ def _collect_ids_and_names(entity: dict[str, Any]) -> tuple[set[str], set[str]]:
                 kl = k.lower()
                 if isinstance(v, (str, int)) and str(v).strip():
                     sv = str(v).strip()
-                    if kl == "id" or kl.endswith("id") or kl.endswith("_id"):
+                    if _entity_identifier(k):
                         if len(sv) >= 3 and sv not in ("0", "1", "2", "3", "4", "5", "6", "7", "8"):
                             ids.add(sv)
                     elif "name" in kl and "logo" not in kl and "url" not in kl:
@@ -327,43 +334,44 @@ def cross_check_datasets(
 ) -> dict[str, Any]:
     l_root = json_path_get(left_data, left_path) if left_path else left_data
     r_root = json_path_get(right_data, right_path) if right_path else right_data
-    l_items = _extract_entities_recursive(l_root)
-    r_items = _extract_entities_recursive(r_root)
-
-    r_id_map: dict[str, dict[str, Any]] = {}
-    r_name_map: dict[str, dict[str, Any]] = {}
-    for rit in r_items:
+    l_items = _extract_entities_recursive(l_root, max_items=301)
+    r_items = _extract_entities_recursive(r_root, max_items=301)
+    limited = len(l_items) > 300 or len(r_items) > 300
+    r_id_map: dict[str, set[int]] = {}
+    r_name_map: dict[str, set[int]] = {}
+    for idx, rit in enumerate(r_items):
         rids, rnames = _collect_ids_and_names(rit)
-        compact_r = _compact_entity(rit)
         for rid in rids:
-            r_id_map[rid] = compact_r
+            r_id_map.setdefault(rid, set()).add(idx)
         for rn in rnames:
             if len(rn) >= 3:
-                r_name_map[rn] = compact_r
+                r_name_map.setdefault(rn, set()).add(idx)
 
-    matched: list[dict[str, Any]] = []
+    matched, ambiguous, missing = [], [], []
     for lit in l_items:
         lids, lnames = _collect_ids_and_names(lit)
-        hit_ids = [i for i in lids if i in r_id_map]
-        hit_names = [n for n in lnames if n in r_name_map]
-        if hit_ids or hit_names:
-            ref_target = r_id_map[hit_ids[0]] if hit_ids else r_name_map[hit_names[0]]
-            matched.append(
-                {
-                    "left_item": _compact_entity(lit),
-                    "matched_by": {"ids": hit_ids[:5], "names": hit_names[:5]},
-                    "right_reference": ref_target,
-                }
-            )
+        hit_ids = sorted(lids & r_id_map.keys())
+        hit_names = sorted(lnames & r_name_map.keys())
+        # A shared name or member is a lead, not proof of an order/transaction.
+        groups = [r_id_map[i] for i in hit_ids] or [r_name_map[n] for n in hit_names]
+        if not groups:
+            missing.append(_compact_entity(lit))
+            continue
+        candidates = set.intersection(*groups)
+        if len(candidates) != 1 or not hit_ids:
+            ambiguous.append({"item": _compact_entity(lit), "candidates": len(candidates)})
+            continue
+        matched.append({
+            "left_item": _compact_entity(lit),
+            "matched_by": {"ids": hit_ids[:5], "names": hit_names[:5]},
+            "right_reference": _compact_entity(r_items[next(iter(candidates))]),
+        })
 
     return {
-        "label": label,
-        "left_count": len(l_items),
-        "right_count": len(r_items),
-        "matched_count": len(matched),
-        "has_match": len(matched) > 0,
-        "matched_items": matched[:25],
-        "left_sample_unmatched": [_compact_entity(x) for x in l_items[:5]] if not matched else [],
+        "label": label, "left_count": len(l_items), "right_count": len(r_items),
+        "matched_count": len(matched), "has_match": bool(matched), "matched_items": matched[:25],
+        "ambiguous_count": len(ambiguous), "ambiguous": ambiguous[:5], "truncated": limited,
+        "left_sample_unmatched": missing[:5], "complete": bool(matched) and not (limited or ambiguous or missing),
     }
 
 
@@ -860,7 +868,7 @@ def run_react_qa_session(
                     observation = cross_check_datasets(
                         cached_data[lk], cached_data[rk], left_path=str(args.get("left_path") or ""), right_path=str(args.get("right_path") or ""), label=str(args.get("label") or f"{lk} × {rk}")
                     )
-                    if not observation["left_count"] or not observation["right_count"]:
+                    if not observation["complete"]:
                         step_status = "BLOCKED"
                     else:
                         observed.add("按业务模板关联完整目标")

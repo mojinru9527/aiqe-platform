@@ -791,6 +791,9 @@ def update_eval_revision_cases(
             for c in (current.get("cases") or [])
             if isinstance(c, dict) and c.get("case_id")
         }
+        from app.qa_agent.business.version_cases import protect_cases
+
+        protect_cases(existing_by_id, cases)
         sanitized_cases: list[dict[str, Any]] = []
         for incoming in cases:
             if not isinstance(incoming, dict):

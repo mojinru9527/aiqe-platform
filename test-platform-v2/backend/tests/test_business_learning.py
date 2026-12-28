@@ -59,6 +59,12 @@ def test_import_diff_impact_rollback_lineage(workspace):
     again = complete(db, 1, 1, request)
     assert first["learning"] == again["learning"]
     assert first["learning"][0]["status"] == "pending"
+    from app.qa_agent.business.simulation import simulate
+
+    trial = simulate(db, scope, first["learning"][0]["id"])
+    assert trial["flipped"] == 1 and trial["unavailable"] == 0
+    assert trial["items"][0]["changes"][0]["check_id"] == "deadline"
+    assert current(db, scope, "cancel").id == original.id
     assert run(query)["report"]["release_verdict"] == "GO"
     replacement = review(db, scope, first["learning"][0]["id"], action="approve", actor="reviewer")
     assert replacement.definition["document_ids"] == ["new_sla"]
@@ -213,3 +219,79 @@ def test_catalog_draft_is_editable_but_never_published_without_review(workspace)
     assert program.sources[1].auth_profile == "readonly_api"
     assert [c.kind for c in program.checks] == ["event_count", "sum", "elapsed_lte"]
     assert program.checks[-1].seconds == 120
+
+
+def test_versions_use_actual_business_runner_and_stale_claims_block_release(workspace):
+    from app.qa_agent import governance_store, acceptance_engine
+    from app.qa_agent.business.version_cases import bindings, bind_revision, server_revision
+    from app.qa_agent.business.registry import resolve
+    from app.qa_agent.eval_revision import generate_eval_suite
+    from app.models.qa_governance import QaDefectLedger
+    from sqlalchemy import select
+
+    db, scope, _, payload, traffic, _, factory = workspace
+    root = baseline(db, scope)
+    text = "核对退回 QY-731"
+    version = scope.version_id
+
+    def create():
+        pack = resolve(db, scope)
+        raw = generate_eval_suite(pack_slug=scope.pack_slug, version_code="1", requirements=text)
+        bound = bind_revision(raw, bindings(db, scope, pack, raw.requirement_points))
+        assert len(bound.cases) == 1 and bound.cases[0].oracle["verifiability"] == "business_check"
+        saved = governance_store.save_eval_revision(
+            db,
+            project_id=1,
+            version_id=version,
+            pack_slug=scope.pack_slug,
+            version_code="1",
+            revision_dict=bound.model_dump(mode="json"),
+        )
+        server_revision(db, 1, saved)
+        rid = saved["revision_id"]
+        saved["cases"][0]["status"] = "PASS"
+        with pytest.raises(APIException):
+            server_revision(db, 1, saved)
+        with pytest.raises(APIException):
+            governance_store.update_eval_revision_cases(db, project_id=1, revision_id=rid, cases=[])
+        acceptance_engine.review_eval_revision(db, project_id=1, revision_id=rid, reviewer="quality")
+        return rid
+
+    def execute(rid):
+        return acceptance_engine.execute_eval_revision(
+            db, project_id=1, revision_id=rid, mode="full", client_factory=factory, use_llm_root_cause=False
+        )
+
+    def sign():
+        return governance_store.signoff_release_version(
+            db, project_id=1, version_id=version, status="GO", signed_by="release"
+        )
+
+    def can_release():
+        return acceptance_engine.compute_version_readiness(db, project_id=1, version_id=version)
+
+    rid = create()
+    assert not can_release()["can_go"]
+    executed = execute(rid)
+    assert executed["round_summary"]["passed"] == 1, executed["revision"]["cases"]
+    assert len(traffic) == 3, traffic
+    assert can_release()["can_go"], can_release()["blocking_gates"]
+    assert sign()["status"] == "GO"
+    change = amend(db, scope, root.id, "时限改成45秒", actor="qa")
+    review(db, scope, change.id, action="approve", actor="reviewer")
+    assert not can_release()["can_go"]
+    with pytest.raises(APIException):
+        sign()
+    assert execute(rid)["round_summary"]["blocked"] == 1
+    assert len(traffic) == 3
+    rid = create()
+    payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(46)
+    assert execute(rid)["round_summary"]["failed"] == 1
+    assert not can_release()["can_conditional_go"]
+    defect = db.scalars(select(QaDefectLedger).filter_by(project_id=1, pack_slug="shop")).one()
+    assert defect.status == "OPEN" and defect.repro_pack_json["check_id"] == "deadline"
+    payload["/api/ledger/M-52"]["entries"][-1]["at"] = at(45)
+    assert execute(rid)["round_summary"]["passed"] == 1
+    assert defect.status == "VERIFIED_FIXED"
+    assert can_release()["can_go"], can_release()["blocking_gates"]
+    assert sign()["status"] == "GO"

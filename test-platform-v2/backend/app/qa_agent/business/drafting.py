@@ -90,6 +90,57 @@ def _amounts(fields: dict) -> list[str]:
     return [k for k, f in fields.items() if f.get("type") in ("integer", "number") and not _key_field(k)]
 
 
+def _predicates(text: str, fields: dict, *, context: str) -> tuple[dict, dict]:
+    """Bind only unambiguous, explicit field/value clauses, never sampled response values."""
+    conditions, equalities = {}, {}
+    for name, meta in fields.items():
+        if meta.get("type") not in ("string", "boolean", "number", "integer") or _key_field(name):
+            continue
+        names = [name]
+        desc = str(meta.get("description") or "")
+        if 1 < len(desc) < 50 and sum(f.get("description") == desc for f in fields.values()) == 1:
+            names.append(desc)
+        names_re = "|".join(re.escape(v) for v in names)
+        matches = []
+        for clause in re.split(r"[，。；,;\n]", text):
+            for m in re.finditer(
+                rf"(?<![a-zA-Z0-9_])(?:{names_re})\s*(?:应为|为|必须为|等于|==|=|是)\s*"
+                r"['“\x22]?([A-Za-z0-9_\-]+)['”\x22]?(?![a-zA-Z0-9_])",
+                clause,
+            ):
+                value: Any = m[1]
+                if meta["type"] == "boolean":
+                    if value not in ("true", "false"):
+                        continue
+                    value = value == "true"
+                if meta["type"] in ("integer", "number"):
+                    if not re.fullmatch(r"-?\d{1,12}", value) or clause[m.end() :].startswith("."):
+                        continue
+                    value = int(value)
+                condition = (context == "main" and re.search("前提|适用|条件|仅在|当.*时", clause)) or (
+                    context == "collection" and re.search("只统计|仅统计|仅计|筛选|只计|过滤条件|限定", clause)
+                )
+                matches.append((bool(condition), value))
+        if len(set(matches)) == 1:
+            predicate, value = matches[0]
+            (conditions if predicate else equalities)[name] = value
+    return conditions, equalities
+
+
+def _add_equalities(checks: list, source: str, expected: dict, many: bool) -> None:
+    for key, val in expected.items():
+        checks.append(
+            {
+                "id": f"value_{len(checks)}",
+                "label": f"核对 {key}",
+                "kind": "all_eq" if many else "eq",
+                "source": source,
+                "field": key,
+                "expected": val,
+            }
+        )
+
+
 def _build(
     apis: dict, root: str, text: str, title: str, aliases: list[str], label: str, prefix: str, documents: list[str]
 ) -> tuple[dict, list[str]]:
@@ -111,6 +162,8 @@ def _build(
     sources = [entry]
     checks: list[dict] = []
     notes = []
+    applies, expected = _predicates(text, subject_fields, context="main")
+    _add_equalities(checks, "main", expected, many)
     if not identity:
         notes.append("请确认详情响应中的对象编号字段")
     threshold = _single(sorted(seconds_in(text)))
@@ -136,7 +189,22 @@ def _build(
         }
         if ep.get("auth_required"):
             src["auth_profile"] = "readonly_api"
+        filters, expected = _predicates(text, fields, context="collection" if many else "related")
+        src["filters"] = filters
+        _add_equalities(checks, alias, expected, many)
         if many:
+            outer = [f["path"] for f in ep.get("fields", []) if "[]" not in f["path"]]
+            next_key = _single([k for k in outer if _key(k) in ("nextcursor", "nextpagetoken")])
+            param = _single(
+                [
+                    p["name"]
+                    for p in ep.get("params", [])
+                    if p.get("in") == "query" and _key(p["name"]) in ("cursor", "pagetoken")
+                ]
+            )
+            if next_key and param:
+                src.update(next_cursor=next_key, cursor_param=param)
+            src["total"] = _single([k for k in outer if _key(k) in ("total", "totalcount")])
             src["event_id"] = _single([k for k in fields if k not in joins and _key(k) in ("id", "eventid", "entryid")])
             src["watermark"] = _single(
                 [f["path"] for f in ep.get("fields", []) if _key(f["path"]) in ("asof", "watermark", "completethrough")]
@@ -204,6 +272,7 @@ def _build(
         "subject_label": label,
         "subject_prefix": prefix,
         "identity": identity,
+        "applies": applies,
         "sources": sources,
         "checks": checks,
         "document_ids": documents,
