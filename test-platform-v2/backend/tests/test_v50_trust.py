@@ -167,3 +167,61 @@ def test_provider_error_includes_known_code_without_echoing_body():
     message = str(_http_failure(response))
     assert "400" in message and "context_length_exceeded" in message
     assert "private prompt" not in message
+
+
+def test_transport_evidence_must_match_whole_request(db_session):
+    from app.qa_agent.eval_revision import RequirementPoint, _build_business_case_spec
+
+    cases = []
+    for i, (text, expected_kind) in enumerate([
+        ("检查 /orders/1 接口可达性", "http_endpoint"),
+        ("检查 /orders/1 的库存数量应为三件", "browser_or_manual"),
+        ("首页商品库存可达三件", "browser_or_manual"),
+        ("检查首页可达性", "http_reachability"),
+        ("检查首页返回安全响应头", "browser_or_manual"),
+    ]):
+        point = RequirementPoint(point_id=str(i), text=text)
+        _, _, spec = _build_business_case_spec(point, "demo-webapp")
+        assert spec["verifiability"] == expected_kind
+        # Previously generated suites and model plans may still claim this is transport-only.
+        if i in (1, 2):
+            spec["verifiability"] = "http_endpoint" if i == 1 else "http_reachability"
+        cases.append(EvalCaseItem(case_id=str(i), title=text, oracle=spec))
+    cases.append(EvalCaseItem(case_id="auth", title="检查 /private 可达性", oracle={
+        "verifiability": "http_endpoint", "target_paths": ["/private"],
+    }))
+    _, rid = _revision(db_session, cases, frozen=True)
+
+    def handle(request):
+        return httpx.Response(403 if request.url.path == "/private" else 200, json={"quantity": 42})
+
+    result = acceptance.execute_eval_revision(
+        db_session, project_id=1, revision_id=rid, target_url="https://app.example.test",
+        client_factory=lambda _: httpx.Client(transport=httpx.MockTransport(handle)), use_llm_root_cause=False,
+    )
+    assert [case["status"] for case in result["revision"]["cases"]] == [
+        "PASS", "NEEDS_VERIFY", "NEEDS_VERIFY", "PASS", "NEEDS_VERIFY", "BLOCKED",
+    ]
+    assert not db_session.query(QaDefectLedger).count()
+
+
+@pytest.mark.parametrize("reason", ["timeout", "redirect", "unregistered"])
+def test_no_baseline_from_incomplete_probe(db_session, reason):
+    cases = [EvalCaseItem(case_id="A", title="检查首页可达性", oracle={"verifiability": "http_reachability"})]
+    _, rid = _revision(db_session, cases, frozen=True)
+    paths = []
+
+    def handle(request):
+        paths.append(request.url.path)
+        if reason == "timeout":
+            raise httpx.ReadTimeout("No read")
+        return httpx.Response(302, headers={"Location": "/target"})
+
+    result = acceptance.execute_eval_revision(
+        db_session, project_id=1, revision_id=rid, use_llm_root_cause=False,
+        target_url="https://other.example.test" if reason == "unregistered" else "https://app.example.test",
+        client_factory=lambda _: httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    assert result["revision"]["cases"][0]["status"] == "BLOCKED"
+    assert not db_session.query(QaDefectLedger).count()
+    assert paths == ([] if reason == "unregistered" else ["/"])

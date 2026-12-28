@@ -106,7 +106,7 @@ _EVAL_SYSTEM_PROMPT = """你是一名资深测试架构师（Senior QA Architect
 
 要求：
 - 每个需求条目至少有 1 条对应 `requirement_ref` 的核心用例；总用例数控制在 8~16 条高价值原子用例以内，步骤简明扼要，避免冗余长篇叙述导致输出截断。
-- 若输入包含匹配的真实接口路径（`matched_api_endpoints`），优先将只读可验证接口写入 `oracle.target_paths` 并将 `verifiability` 设为 `http_endpoint`；需登录角色写入 `oracle.roles`。
+- 仅当原始需求只问接口是否可达时，才将匹配的真实接口路径写入 `oracle.target_paths` 并设为 `http_endpoint`。业务字段、角色和关联关系必须逐项取证。缺少业务规则时标为待核验。
 - 涉及状态机、权限越权、多角色/跨系统一致性、资金红线、缓存 TTL、移动端 RTL 或并发乐观锁时，主动拆分原子可判定用例。
 - 禁止编造未经提供的内部域名或凭据。"""
 

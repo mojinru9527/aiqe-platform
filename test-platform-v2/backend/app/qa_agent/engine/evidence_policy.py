@@ -58,3 +58,23 @@ def response_rejected(data: object) -> bool:
         (type(value) is int or (isinstance(value, str) and value.isdecimal())) and str(value) not in ("0", "200")
         for value in (data.get("code"), data.get("status"))
     )
+
+
+def status_only(text: str, paths=(), expected_status=None) -> bool:
+    """Can the complete requirement be established by HTTP status alone?"""
+    if not text.strip():
+        return False
+    remaining = text.strip()
+    for path in sorted(set(paths), key=len, reverse=True):
+        if re.fullmatch(r"/[a-zA-Z0-9_./:-]+", path):
+            remaining = remaining.replace(path, " 接口 ")
+    if re.search(r"响应头|安全头|敏感|泄露|安全|耗时|速度|头部|headers?|hsts|nosniff", remaining, re.I):
+        return False
+    if expected_status is not None:
+        if type(expected_status) is not int or not 100 <= expected_status < 600:
+            return False
+        remaining = re.sub(rf"(?<!\d){expected_status}(?!\d)", "可达", remaining)
+    if not re.search(r"首页|主页|可达|可用|健康|连通|通不通|成功|正常|打开|探活|冒烟|health|ping|reachability|reachable|connectivity", remaining, re.I):
+        return False
+    remaining = re.sub(r"\b(?:GET|HEAD|OPTIONS|reachable|endpoint|endpoints)\b|应当|应该|必须|应|返回|为|等于|能否|打开|访问", "", remaining, flags=re.I)
+    return not _PROBE_WORDS.sub("", remaining)

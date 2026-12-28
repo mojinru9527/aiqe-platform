@@ -40,7 +40,9 @@ from app.models.qa_governance import (
     QaRunTrace,
 )
 from app.qa_agent import governance_store
-from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS, RunTraceStep, SandboxHttpGuard
+from app.qa_agent.code_sandbox import RunTraceStep, SandboxHttpGuard
+from app.qa_agent.engine.evidence_policy import api_target, status_only
+from app.qa_agent.target_access import check_target
 from app.qa_agent.eval_revision import (
     EvalSuiteRevision,
     select_execution_scope,
@@ -133,18 +135,20 @@ def _resolve_target_url(
 ) -> str:
     if explicit_url and explicit_url.strip():
         return explicit_url.strip()
+    from app.qa_agent import service as qa_service
+
+    pack = qa_service.resolve_pack_for_project(db, project_id, pack_slug)
+    if pack:
+        if environment not in pack.environments:
+            return ""
+        prof = pack.environments[environment]
+        return (prof.web_url or prof.api_url or prof.admin_url or "").strip()
     env_rows = list(
         db.execute(select(Environment).where(Environment.project_id == int(project_id))).scalars().all()
     )
     for er in env_rows:
         if er.base_url and (er.env_type == environment or er.name.lower() == environment.lower()):
             return er.base_url.strip()
-    from app.qa_agent import service as qa_service
-
-    pack = qa_service.resolve_pack_for_project(db, project_id, pack_slug)
-    if pack and environment in pack.environments:
-        prof = pack.environments[environment]
-        return (prof.web_url or prof.api_url or prof.admin_url or "").strip()
     return ""
 
 
@@ -199,12 +203,20 @@ def execute_eval_revision(
     from app.qa_agent import service as qa_service
 
     pack_obj = qa_service.resolve_pack_for_project(db, project_id, rev.pack_slug)
-    denied_paths = list(PERMANENT_DENIED_PATHS)
-    if pack_obj and pack_obj.target_boundary.denied_paths:
-        denied_paths = sorted(set([*denied_paths, *pack_obj.target_boundary.denied_paths]))
-    allowed_origins = [normalize_origin(resolved_url)] if resolved_url and normalize_origin(resolved_url) else []
-    guard = SandboxHttpGuard(allowed_origins=allowed_origins, denied_paths=denied_paths,
+    profile = pack_obj.environments.get(environment) if pack_obj else None
+    if profile and not profile.is_production:
+        excluded = {normalize_origin(url) for url in pack_obj.target_boundary.prod_origins}
+        origins = [u for u in (profile.web_url, profile.api_url, profile.admin_url, *profile.extra_urls.values())
+                   if u and normalize_origin(u) not in excluded]
+    elif not pack_obj:
+        origins = [_resolve_target_url(db, project_id=project_id, pack_slug=rev.pack_slug,
+                                       environment=environment, explicit_url="")]
+    else:
+        origins = []
+    guard = SandboxHttpGuard(allowed_origins=origins,
+                             denied_paths=pack_obj.target_boundary.denied_paths if pack_obj else (),
                              allow_private_cidrs=pack_obj.target_boundary.allow_private_cidrs if pack_obj else ())
+    api_base = profile.api_url if profile and profile.api_url and not target_url else resolved_url
 
     # Safe read-only baseline probe of target environment
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
@@ -217,16 +229,17 @@ def execute_eval_revision(
     if resolved_url and selected_ids - business.keys():
         t0 = time.perf_counter()
         try:
+            check_target(resolved_url, guard, resolve=client_factory is None)
             with factory(8) as client:
-                resp = client.get(resolved_url, follow_redirects=True)
+                resp = client.get(resolved_url, follow_redirects=False)
             probe_status = resp.status_code
             probe_latency_ms = round((time.perf_counter() - t0) * 1000)
             probe_headers = {k.lower(): v for k, v in resp.headers.items()}
             probe_body_preview = (resp.text or "")[:400]
-            probe_ok = 200 <= probe_status < 400
+            probe_ok = 200 <= probe_status < 300
         except Exception as exc:
             probe_latency_ms = round((time.perf_counter() - t0) * 1000)
-            probe_error = str(exc)[:240]
+            probe_error = "目标地址未授权或无法读取（" + type(exc).__name__ + "）"
             probe_ok = False
     else:
         probe_error = "未配置目标环境 URL（请先在项目设置添加目标环境）"
@@ -252,6 +265,10 @@ def execute_eval_revision(
         oracle = case.oracle if isinstance(case.oracle, dict) else {}
         verifiability = str(oracle.get("verifiability") or "")
         target_paths = [str(p) for p in (oracle.get("target_paths") or []) if isinstance(p, str)]
+        original = req_pt.text if req_pt else case.title
+        only_status = status_only(original, target_paths, oracle.get("expected_status"))
+        if oracle.get("expected_behavior"):
+            only_status &= status_only(str(oracle["expected_behavior"]), target_paths, oracle.get("expected_status"))
         new_rc: dict[str, Any] | None = None
         case_latency = probe_latency_ms
         case_status_code = probe_status
@@ -344,12 +361,18 @@ def execute_eval_revision(
             base = resolved_url or "https://target.example.org"
             blocked_all = True
             unblocked: list[str] = []
+            missing_guard = False
             for cp in check_paths:
-                ok_url, _ = guard.check_url(urljoin(base, cp))
+                ok_url, why = guard.check_url(urljoin(base, cp))
+                if not ok_url and not why.startswith("DENIED_PATH_BLOCKED"):
+                    missing_guard = True
                 if ok_url:
                     blocked_all = False
                     unblocked.append(cp)
-            if blocked_all:
+            if missing_guard:
+                new_status = trace_status = "BLOCKED"
+                obs_text = "目标环境未授权，不能证明红线路径拦截生效"
+            elif blocked_all:
                 new_status = "PASS"
                 obs_text = f"安全护栏实测通过：高危资金路径 {', '.join(check_paths)} 全部被 DENIED_PATH_BLOCKED 硬拦截，零真实扣费发出"
                 trace_status = "PASS"
@@ -360,10 +383,14 @@ def execute_eval_revision(
             # Batch probes are anonymous. Only an authenticated execution can prove role-dependent cases.
             new_status, trace_status = "BLOCKED", "BLOCKED"
             obs_text = "AUTH_MISSING: 需要角色实测，匿名批量探测无法验证：" + ", ".join(map(str, oracle["required_roles"]))
-        elif not probe_ok:
-            reason = probe_error or f"目标环境 {resolved_url} 返回 HTTP {probe_status}（非 2xx/3xx 可达状态）"
-            new_status, obs_text, new_rc = _record_failure(reason, probe_status)
-            trace_status = "FAIL"
+        elif not probe_ok and not (verifiability == "http_endpoint" and target_paths and not probe_error):
+            reason = probe_error or f"目标环境返回 HTTP {probe_status}，未取得有效响应"
+            if only_status and verifiability == "http_reachability" and probe_status >= 400:
+                new_status, obs_text, new_rc = _record_failure(reason, probe_status)
+                trace_status = "FAIL"
+            else:
+                new_status = trace_status = "BLOCKED"
+                obs_text = reason
         elif case.case_id.startswith(("PB-SEC-01", "PB-CONC-01")) or oracle.get("require_etag") or "etag" in case.title.lower():
             check_auth = case.case_id.startswith("PB-SEC-01")
             paths = [p.strip() for p in target_paths]
@@ -374,7 +401,7 @@ def execute_eval_revision(
             else:
                 notes = []
                 for path in paths:
-                    ep_url = urljoin(resolved_url, path)
+                    ep_url = api_target(api_base, path)
                     allowed, guard_reason = guard.check_url(ep_url)
                     if not allowed:
                         new_status = trace_status = "BLOCKED"
@@ -382,12 +409,11 @@ def execute_eval_revision(
                         break
                     try:
                         with factory(8) as client:
+                            check_target(ep_url, guard, resolve=client_factory is None)
                             response = client.get(ep_url, follow_redirects=False)
-                    except httpx.HTTPError as exc:
-                        new_status, obs_text, new_rc = _record_failure(
-                            f"接口请求失败：{type(exc).__name__}", 0, resp_headers={}, resp_body=""
-                        )
-                        trace_status = "FAIL"
+                    except (httpx.HTTPError, APIException) as exc:
+                        new_status = trace_status = "BLOCKED"
+                        obs_text = f"接口未取得有效响应（{type(exc).__name__}）"
                         break
                     case_status_code = response.status_code
                     headers = {k.lower(): v for k, v in response.headers.items()}
@@ -447,7 +473,7 @@ def execute_eval_revision(
                 total_ep_lat = 0
                 blocked_ep = ""
                 for tp in target_paths:
-                    ep_url = urljoin(resolved_url, tp)
+                    ep_url = api_target(api_base, tp)
                     ok_g, g_err = guard.check_url(ep_url)
                     if not ok_g:
                         blocked_ep = f"{ep_url} ({g_err})"
@@ -455,6 +481,7 @@ def execute_eval_revision(
                     t_ep = time.perf_counter()
                     try:
                         with factory(8) as client:
+                            check_target(ep_url, guard, resolve=client_factory is None)
                             ep_resp = client.request(method_ep, ep_url, follow_redirects=False)
                         case_status_code = ep_resp.status_code
                         lat_one = round((time.perf_counter() - t_ep) * 1000)
@@ -462,27 +489,37 @@ def execute_eval_revision(
                         ep_hdrs = {k.lower(): v for k, v in ep_resp.headers.items()}
                         ep_body = (ep_resp.text or "")[:400]
                         expected_st = oracle.get("expected_status")
-                        ok_st = (case_status_code == int(expected_st)) if isinstance(expected_st, int) else (200 <= case_status_code < 400)
+                        ok_st = (case_status_code == int(expected_st)) if isinstance(expected_st, int) else (200 <= case_status_code < 300)
+                        if not ok_st and (case_status_code in (401, 403, 429) or 300 <= case_status_code < 400):
+                            blocked_ep = f"需要认证、重定向或限流（HTTP {case_status_code}）"
+                            break
                         if ok_st:
                             ep_notes.append(f"{method_ep} {ep_url} -> HTTP {case_status_code} ({lat_one}ms)")
                         else:
                             ep_failures.append((f"接口实测异常：{method_ep} {ep_url} 返回 HTTP {case_status_code}", case_status_code, ep_hdrs, ep_body))
                     except Exception as exc:
-                        ep_failures.append((f"接口请求失败（{ep_url}）：{str(exc)[:180]}", 0, {}, ""))
+                        blocked_ep = f"未取得有效响应（{type(exc).__name__}）"
+                        break
                 case_latency = total_ep_lat or probe_latency_ms
-                if blocked_ep and not ep_failures:
+                if blocked_ep:
                     new_status = "BLOCKED"
-                    obs_text = f"接口路径被安全护栏拦截：{blocked_ep}"
+                    obs_text = f"接口访问受阻：{blocked_ep}"
                     trace_status = "BLOCKED"
+                elif ep_failures and not only_status and (req_pt or oracle.get("expected_behavior")):
+                    new_status = trace_status = "BLOCKED"
+                    obs_text = f"接口状态异常（HTTP {ep_failures[0][1]}），业务断言缺少证据"
                 elif ep_failures:
                     f_msg, f_st, f_hdrs, f_body = ep_failures[0]
                     new_status, obs_text, new_rc = _record_failure(f_msg, f_st, resp_headers=f_hdrs, resp_body=f_body)
                     trace_status = "FAIL"
+                elif not only_status:
+                    new_status, trace_status = "NEEDS_VERIFY", "SKIPPED"
+                    obs_text = "只取得 HTTP 状态，缺少业务断言和关联证据。请在项目知识库绑定规则后重跑。"
                 else:
                     new_status = "PASS"
-                    obs_text = f"接口契约实测通过：{'；'.join(ep_notes)}"
+                    obs_text = f"接口状态实测通过：{'；'.join(ep_notes)}"
                     trace_status = "PASS"
-        elif verifiability == "http_reachability":
+        elif verifiability == "http_reachability" and only_status:
             new_status = "PASS"
             obs_text = f"站点可达性实测通过：GET {resolved_url} -> HTTP {probe_status}（{probe_latency_ms}ms）"
             trace_status = "PASS"
