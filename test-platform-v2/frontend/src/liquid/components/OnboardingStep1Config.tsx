@@ -113,7 +113,7 @@ export function OnboardingStep1Config({
       </div>
       <label className="flex items-start gap-2">
         <input type="checkbox" disabled={!canAllowPrivate} checked={allowPrivate} onChange={(e) => onPrivate(e.target.checked)} />
-        <span>{canAllowPrivate ? '我有测试授权，允许访问本次填写的内网或回环 IP。仅限所填地址与端口，令牌仅用于测试 API 的业务检查。'
+        <span>{canAllowPrivate ? '我有测试授权，允许访问本次填写的内网或回环 IP，以及管理员为本项目绑定的内网 HTTPS API。仅限所填地址与端口，令牌仅用于测试 API 的业务检查。'
           : '内网或回环 IP 的授权需要执行管理权限，请联系项目负责人。'}</span>
       </label>
       {error && (

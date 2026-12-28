@@ -111,10 +111,14 @@ def dependency_digest(
                 invalid(f"只读角色 {src.auth_profile} 未配置", 422)
         binding = operation_binding(ep)
         params = binding["params"]
-        supplied = set(src.bindings) | ({src.cursor_param} if src.cursor_param else set())
+        if any(params.get(key, {}).get("in") != "query" for key in src.fixed_query):
+            invalid(f"{src.name} 的固定值只能用于契约声明的查询参数", 422)
+        supplied = set(src.bindings) | set(src.fixed_query) | ({src.cursor_param} if src.cursor_param else set())
         if not supplied <= params.keys() or any(p.get("required") and k not in supplied for k, p in params.items()):
             invalid(f"{src.name} 的参数与契约不符", 422)
         # A document reorder or a change to an unrelated operation must not retire this rule.
+        if env.api_pin_digest:
+            binding["api_pin_digest"] = env.api_pin_digest
         contracted.append({"base": base, "path": src.path, **binding})
     documents = {}
     if rule.document_ids:

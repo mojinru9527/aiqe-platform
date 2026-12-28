@@ -16,7 +16,7 @@ from app.models.business_revision import QaBusinessRevision as Revision
 from app.models.qa_governance import QaKnowledgeFeedbackLog as Signal, QaOrchestrationSessionRecord as Run
 from app.qa_agent.business.contracts import Definition, PRIVATE
 from app.qa_agent.business.drafting import seconds_in
-from app.qa_agent.business.planning import _CHANNELS, _ids, _matches, _NEGATION, _SPECIAL
+from app.qa_agent.business.planning import _CHANNELS, _ids, _matches, _NEGATION, _SPECIAL, labeled_subject
 from app.qa_agent.business.registry import current, invalid, propose, revision, scoped
 from app.qa_agent.business.transactions import write_savepoint
 from app.qa_agent.engine.knowledge_scope import KnowledgeScope
@@ -51,6 +51,40 @@ def run_for_scope(db: Session, scope: KnowledgeScope, run_id: str) -> Run:
     return run
 
 
+def _additional_comparison(raw: dict, text: str, check_id: str) -> None:
+    """Reuse only the observed side of a reviewed equality. Never replace its existing expectation."""
+    clause = text
+    for term in sorted([raw["title"], *raw["aliases"]], key=len, reverse=True):
+        if clause.startswith((term + "：", term + ":")):
+            clause = clause[len(term) + 1 :].strip()
+            break
+    match = re.fullmatch(r"(.{1,160}?)\s*(?:还应等于|还应与)\s*([a-z][a-z0-9_]*(?:\.[\w-]+)+)\s*(一致)?[。]?", clause)
+    if not match or ("还应与" in clause) != bool(match[3]):
+        invalid("请写明已有检查名和一个对照字段，例如“库存回补还应等于 order.returned”", 422)
+    label, ref = match[1].strip(), match[2]
+    checks = raw["checks"]
+    matches = [c for c in checks if label in (c["label"], c["id"])]
+    if len(matches) != 1 or matches[0]["kind"] != "eq" or (check_id and check_id != matches[0]["id"]):
+        invalid("请指明唯一的单值相等检查", 422)
+    original = matches[0]
+    owner = ref.partition(".")[0]
+    if not any(s["name"] == owner and (i == 0 or not s["collection"]) for i, s in enumerate(raw["sources"])):
+        invalid("对照字段应来自已关联的单个对象", 422)
+    if any(
+        c["source"] == original["source"] and c["field"] == original["field"] and c["reference"] == ref for c in checks
+    ):
+        invalid("规则中已有该对照关系", 422)
+    checks.append(
+        {
+            **original,
+            "id": "compare_" + stable_digest([original["id"], ref])[:16],
+            "label": f"{label}与{ref}一致",
+            "expected": None,
+            "reference": ref,
+        }
+    )
+
+
 def amend(
     db: Session,
     scope: KnowledgeScope,
@@ -74,11 +108,14 @@ def amend(
         binding = (run.session_json.get("planning_provenance") or {}).get("business_binding") or {}
         if binding.get("rule_key") and binding["rule_key"] != base.rule_key:
             invalid("引用的任务使用了其他规则", 422)
-    added = [alias] if alias else _ALIAS.findall(text)
+    additional = not alias and ("还应等于" in text or "还应与" in text)
+    if additional:
+        _additional_comparison(raw, text, check_id)
+    added = [alias] if alias else ([] if additional else _ALIAS.findall(text))
     if any(not _safe_term(v) for v in added):
         invalid("无法安全提取别名，请手工核对适用范围", 422)
     raw["aliases"] = list(dict.fromkeys([*raw["aliases"], *added]))
-    times = seconds_in(text)
+    times = set() if additional else seconds_in(text)
     if times:
         candidates = [c for c in raw["checks"] if c["kind"] == "elapsed_lte" and (not check_id or c["id"] == check_id)]
         explicit = [c for c in candidates if c["id"] in text or c["label"] in text]
@@ -96,7 +133,10 @@ def amend(
             invalid("当前时限断言只表示上限，请检查方向", 422)
         target["seconds"] = times.pop()
     if raw == base.definition:
-        invalid("未识别出变化。可输入“增加别名 撤单”或“时限改为45秒”，其他调整请编辑规则", 422)
+        invalid(
+            "未识别出变化。可输入“增加别名 撤单”或“时限改为45秒”或“库存回补还应等于 order.returned”，或编辑规则",
+            422,
+        )
     if document_id:
         from app.qa_agent.business.registry import resolve
         from app.qa_agent.engine.flywheel import load_effective_knowledge_rules, _norm_title
@@ -290,15 +330,19 @@ def _capture_alias(db: Session, scope: KnowledgeScope, run_id: str, query: str) 
     options = []
     for row in db.scalars(scoped(scope).filter_by(status="approved")):
         rule = Definition.model_validate(row.definition)
-        if not rule.subject_prefix:
-            continue
+        # Without a stable prefix, require an explicit object label in this
+        # question. Never attribute a bare number to the only project rule.
         ids = _ids(rule, query)
+        if not rule.subject_prefix and (not ids or labeled_subject(rule).findall(query) != ids):
+            continue
         if len(ids) == 1:
             options.append((row, rule, ids[0]))
     if len(options) != 1:
         return None
     row, rule, subject = options[0]
     term = query.replace(subject, "").replace(rule.subject_label, "")
+    if not rule.subject_prefix:
+        term = labeled_subject(rule).sub("", query)
     term = re.sub(
         r"^(?:[\s，,：:]+|请问|帮我|请|只读|测试|核验|查看|验证|检查|核对|查一下|查|看看|看|一下|这单|的)+", "", term
     )
@@ -330,12 +374,21 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
             digest = result.get("evidence_digest") or ""
             if result.get("outcome") == "PASS":
                 events.append(_record(db, scope, run_id, "verified", "已复核 · " + row.title, row=row, digest=digest))
+            # A failed source blocks every dependent assertion with the same reason.
+            # Keep the per-assertion report but record the root cause only once.
+            blocked_sources = {
+                c["reason"]
+                for c in result.get("checks", [])
+                if c["status"] == "BLOCKED" and c["id"].startswith("source-") and c.get("reason")
+            }
             for check in result.get("checks", []):
                 if check["status"] == "PASS":
                     continue
                 label = check.get("label") or check["id"]
                 detail = (result.get("diagnostics") or {}).get(check["id"]) if check["status"] == "BLOCKED" else None
                 reason = detail or check.get("reason")
+                if check["status"] == "BLOCKED" and reason in blocked_sources and not check["id"].startswith("source-"):
+                    continue
                 kind = "counterexample" if check["status"] == "FAIL" else "drift"
                 events.append(
                     _record(

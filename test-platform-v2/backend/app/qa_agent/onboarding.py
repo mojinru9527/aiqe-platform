@@ -19,7 +19,7 @@ from app.qa_agent.code_sandbox import PERMANENT_DENIED_PATHS
 from app.qa_agent.intake import MAX_ITEMS, stable_id
 from app.qa_agent.risk_policy import normalize_origin
 from app.qa_agent.schema import ProjectPackConfig, TargetBoundaryConfig
-from app.qa_agent.target_access import check_target, explicit_hosts, onboarding_guard
+from app.qa_agent.target_access import api_pin_digest, check_target, explicit_hosts, onboarding_guard, probe_url
 
 
 class IntakeRequest(BaseModel):
@@ -32,6 +32,7 @@ class IntakeRequest(BaseModel):
     urls: dict[Literal["api_url", "web_url", "h5_url", "admin_url"], str] = Field(min_length=1)
     prod_url: str = Field(default="", max_length=500)
     allow_private: bool = False
+    api_probe_path: str = Field(default="", max_length=400)
     denied_paths: list[str] = Field(default_factory=list)
     bearer_token: SecretStr | None = None
     documents: list[dict] = Field(default_factory=list, max_length=MAX_ITEMS)
@@ -109,7 +110,7 @@ def _environment(db: Session, project_id: int, slug: str, url: str, prod: bool) 
         row.base_url = url
 
 
-def _params(data: IntakeRequest, old: ProjectPackConfig | None) -> dict[str, Any]:
+def _params(data: IntakeRequest, old: ProjectPackConfig | None, project_id: int) -> dict[str, Any]:
     urls = {key: url for key, url in data.urls.items() if url}
     if not urls:
         _reject("至少填写一个测试地址")
@@ -134,6 +135,21 @@ def _params(data: IntakeRequest, old: ProjectPackConfig | None) -> dict[str, Any
             _reject("测试入口请填写不含查询参数和片段的地址")
         if normalize_origin(url) in policy["prod_origins"] or test_env.get("is_production"):
             _reject("测试入口与生产域重合，请分离环境")
+        if key == "api_url":
+            test_env["api_pin_digest"] = api_pin_digest(project_id, url) if data.allow_private else ""
+            previous = test_env.get("api_probe_path", "") if test_env.get("api_url") == url else ""
+            probe = data.api_probe_path if "api_probe_path" in data.model_fields_set else previous
+            if probe:
+                if probe != previous and not any(
+                    e.get("path") == probe
+                    and e.get("method") == "GET"
+                    and not e.get("redline")
+                    and not e.get("mention_only")
+                    for e in data.endpoints
+                ):
+                    _reject("请选择已导入的只读预检接口")
+                check_target(probe_url(url, probe), guard, resolve=False)
+            test_env["api_probe_path"] = probe
         if key == "h5_url":
             test_env.setdefault("extra_urls", {})["h5_url"] = url
         else:
@@ -200,7 +216,7 @@ def complete(db: Session, project_id: int, user_id: int, data: IntakeRequest) ->
     if old is None and data.mode == "supplement":
         _reject("当前项目下未找到待补充的配置包", 404)
     try:
-        params = _params(data, old)
+        params = _params(data, old, project_id)
         with write_savepoint(db):
             version = _version(db, project_id, data)
             pack = service.upsert_pack(db, project_id, user_id, **params)
@@ -225,7 +241,9 @@ def complete(db: Session, project_id: int, user_id: int, data: IntakeRequest) ->
             if data.xhr_hints:
                 from app.qa_agent.business.learning import learn_page_links
 
-                learned.extend(learn_page_links(db, KnowledgeScope(project_id, data.slug, version["id"]), data.xhr_hints))
+                learned.extend(
+                    learn_page_links(db, KnowledgeScope(project_id, data.slug, version["id"]), data.xhr_hints)
+                )
             if old and data.endpoints:
                 from app.qa_agent.business.drift import learn_contract
 

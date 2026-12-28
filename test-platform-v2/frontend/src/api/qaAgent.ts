@@ -47,7 +47,7 @@ export interface QaPackSummary {
   display_name: string
   description: string
   platforms: string[]
-  environments: Record<string, { name: string; is_production: boolean; web_url: string; api_url: string; admin_url: string; swagger_url?: string; extra_urls?: Record<string, string> }>
+  environments: Record<string, { name: string; is_production: boolean; web_url: string; api_url: string; api_pin_digest?: string; api_probe_path?: string; admin_url: string; swagger_url?: string; extra_urls?: Record<string, string> }>
   risk_policy: QaRiskPolicy
   target_boundary: QaTargetBoundary
   suite_count: number

@@ -101,7 +101,8 @@ def get_pack(slug: str, current: CurrentUser = Depends(_read), db: Session = Dep
 
 @router.post("/packs", response_model=R[dict], status_code=201)
 def upsert_pack(body: PackUpsertIn, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
-    if (body.target_boundary or {}).get("allow_private_cidrs") or body.secret_values or body.auth_profiles:
+    has_pin = any(isinstance(env, dict) and env.get("api_pin_digest") for env in (body.environments or {}).values())
+    if has_pin or (body.target_boundary or {}).get("allow_private_cidrs") or body.secret_values or body.auth_profiles:
         _manage(current, db)
     result = service.upsert_pack(db, current.project_id or 0, current.user.id, **body.model_dump())
     db.commit()

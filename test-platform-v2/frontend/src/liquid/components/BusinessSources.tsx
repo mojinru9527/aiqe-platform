@@ -18,11 +18,16 @@ export function bindingIssues(draft: Definition, endpoints: Operation[]) {
     if (src.channel == null || src.channel === 'api') {
       const required = endpoints.find(e => e.path === src.path)?.params?.filter(p => p.required || p.in === 'path') ?? []
       for (const p of required) {
-        if (p.name !== src.cursor_param && !(p.name in (src.bindings ?? {}))) {
+        if (p.name !== src.cursor_param && !(p.name in (src.bindings ?? {})) && !src.fixed_query?.[p.name]) {
           issues.push(src.name + ' 缺少请求参数 ' + p.name)
         }
       }
     }
+    for (const [key, value] of Object.entries(src.fixed_query ?? {})) {
+      if (!endpoints.find(e => e.path === src.path)?.params?.some(p => p.in === 'query' && p.name === key) || !/^[a-zA-Z0-9_-]{1,40}$/.test(value)) issues.push(src.name + ' 的固定查询参数无效')
+      if (key === src.cursor_param || key in (src.bindings ?? {})) issues.push(src.name + ' 重复设置参数 ' + key)
+    }
+    if (src.rows?.includes('[]') && !src.collection) issues.push(src.name + ' 分组明细需勾选集合')
     if (i && !Object.keys(src.joins ?? {}).length) issues.push(src.name + ' 需要关联键确认归属')
     for (const [key, ref] of [...Object.entries(src.bindings ?? {}), ...Object.entries(src.joins ?? {})]) {
       if (!ref.trim()) issues.push(src.name + ' 的 ' + key + ' 尚未绑定上游来源')
@@ -57,7 +62,7 @@ export function BusinessSources({ data, draft, onChange }: {
       const fields = sourceFields(src, endpoints)
       const refs = references(sources.slice(0, i), endpoints, draft.lines)
       const op = endpoints.find(e => e.path === src.path)
-      const top = op?.fields?.filter(f => !f.path.includes('[]')).map(f => f.path)
+      const top = op?.fields?.filter(f => !f.path.includes('[]') || (f.type === 'array' && f.path.split('[]').length === 2)).map(f => f.path)
       const params = api ? op?.params?.map(p => p.name) :
         Array.from(src.path.matchAll(/\{([^}]+)\}/g), match => match[1])
       const patch = (p: Partial<Source>) => onChange(sources.map((s, k) => k === i ? { ...s, ...p } : s))
@@ -71,7 +76,7 @@ export function BusinessSources({ data, draft, onChange }: {
           <TextField label="来源标识" readOnly={Boolean(src.path)} value={src.name} onChange={name => patch({ name })} />
           {api ? <>
             <Operations label="接口路径" endpoints={endpoints} value={src.path}
-              onChange={path => patch({ path, bindings: {}, auth_profile: endpoints.find(e => e.path === path)?.auth_required ? roles[0] : null })} />
+              onChange={path => patch({ path, bindings: {}, fixed_query: {}, auth_profile: endpoints.find(e => e.path === path)?.auth_required ? roles[0] : null })} />
             <Choice label="只读角色" value={src.auth_profile} onChange={v => patch({ auth_profile: v || null })}>
               <option value="">未绑定</option>
               {roles.map(role => <option key={role} value={role}>{role}</option>)}
@@ -91,6 +96,9 @@ export function BusinessSources({ data, draft, onChange }: {
         {op?.auth_required && !roles.length && <p role="alert">此接口需要认证，请在补充导入中设置只读令牌。</p>}
         <Mapping title="请求参数" values={src.bindings} keys={params} options={['$subject', ...refs]}
           onChange={v => patch({ bindings: v as Links })} />
+        {api && (!!op?.params?.some(p => p.in === 'query') || !!Object.keys(src.fixed_query ?? {}).length) &&
+          <Mapping title="固定查询参数" values={src.fixed_query} keys={op?.params?.filter(p => p.in === 'query').map(p => p.name)}
+            onChange={v => patch({ fixed_query: v as Links })} />}
         {!api && <Mapping title="可见元素" values={src.selectors} options={['[data-testid="identifier"]']}
           onChange={v => patch({ selectors: v as Links })} />}
         {api && <div className={grid}>
@@ -98,6 +106,7 @@ export function BusinessSources({ data, draft, onChange }: {
             onChange={v => patch({ rows: v || null })} />
           <Toggle label="该来源返回集合" value={src.collection} onChange={collection => patch({ collection })} />
         </div>}
+        {api && <p className="lg-muted text-xs">分组列表可填 data.groups[].items，需勾选集合。字段中的数组从 0 计数，如 values.0。固定查询参数仅用于公开的日期、分类等，不要填写凭据。</p>}
         {i > 0 && <>
           <Mapping title="关联键" values={src.joins} keys={fields} options={['$subject', ...refs]}
             onChange={v => patch({ joins: v as Links })} />

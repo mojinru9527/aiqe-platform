@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from app.aiqe.services.evidence_redactor import redact_result
 from app.core.exceptions import APIException
 from app.qa_agent.evidence_values import mapping_or_empty
-from app.qa_agent.target_access import check_target, onboarding_guard
+from app.qa_agent.target_access import api_connection, api_pin_digest, check_target, onboarding_guard, probe_url
 from app.models.qa_agent import QaAgentPack
 from app.models.qa_governance import (
     QaDefectLedger,
@@ -1181,6 +1181,7 @@ def run_onboarding_preflight(
     allow_private: bool = False,
     denied_paths: Sequence[str] = (),
     client_factory: Callable[[int], httpx.Client] | None = None,
+    api_probe_path: str = "",
 ) -> dict[str, Any]:
     """4-item one-click onboarding preflight: reachability, auth readiness, guardrails, LLM."""
     factory = client_factory or (lambda t: httpx.Client(timeout=t, trust_env=False, verify=True))
@@ -1212,9 +1213,23 @@ def run_onboarding_preflight(
     for label, u in target_urls.items():
         t0 = time.perf_counter()
         try:
-            check_target(u, guard, resolve=client_factory is None)
+            base = u
+            pin = ""
+            if pack and (
+                normalize_origin(base) in {normalize_origin(p) for p in pack.target_boundary.prod_origins}
+                or (not explicit_urls and pack.environments[environment].is_production)
+            ):
+                raise ValueError("禁止预检生产环境")
+            if label == "api_url" and environment == "test":
+                if not explicit_urls and pack:
+                    pin = pack.environments[environment].api_pin_digest
+                    api_probe_path = pack.environments[environment].api_probe_path
+                elif allow_private:
+                    pin = api_pin_digest(project_id, base)
+                u = probe_url(base, api_probe_path)
+            target, options = api_connection(u, guard, project_id, base, pin, resolve=client_factory is None)
             with factory(8) as client:
-                resp = client.get(u, follow_redirects=False)
+                resp = client.get(target, follow_redirects=False, **options)
             ok = 200 <= resp.status_code < 300
             reach_details.append(
                 {
@@ -1236,7 +1251,7 @@ def run_onboarding_preflight(
                     "ok": False,
                     "http_status": 0,
                     "latency_ms": round((time.perf_counter() - t0) * 1000),
-                    "error": str(exc)[:200],
+                    "error": "内网 API 预检失败，请核实绑定、解析和证书" if pin else str(exc)[:200],
                 }
             )
 

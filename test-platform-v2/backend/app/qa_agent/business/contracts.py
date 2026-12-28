@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from app.qa_agent.pack_loader import stable_digest
 
@@ -30,7 +30,13 @@ class Source(StrictModel):
     channel: Literal["api", "web", "h5", "admin"] = "api"
     # Values are $subject, order.member_id, debit.id or line.sku, never raw URLs.
     bindings: dict[FieldPath, str] = Field(default_factory=dict, max_length=20)
-    rows: FieldPath | None = None
+    # Fixed, non-secret query arguments (e.g. a reviewed calendar date) are not joins.
+    fixed_query: dict[FieldPath, Annotated[str, Field(pattern=r"^[a-zA-Z0-9_-]{1,40}$")]] = Field(
+        default_factory=dict, max_length=10
+    )
+    rows: (
+        Annotated[str, Field(pattern=r"^[\w-]+(?:\.[\w-]+)*(?:\[\]\.[\w-]+(?:\.[\w-]+)*)?$", max_length=200)] | None
+    ) = None
     collection: bool = False
     joins: dict[FieldPath, str] = Field(default_factory=dict, max_length=15)
     filters: dict[FieldPath, Scalar] = Field(default_factory=dict, max_length=15)
@@ -43,6 +49,14 @@ class Source(StrictModel):
     complete: bool = False
     selectors: dict[FieldPath, str] = Field(default_factory=dict, max_length=20)
     auth_profile: Name | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_source(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # Keep the exact shape of old frozen definitions and signed evidence.
+        result = handler(self)
+        if not self.fixed_query:
+            result.pop("fixed_query", None)
+        return result
 
     @model_validator(mode="after")
     def valid_source(self):
@@ -63,7 +77,16 @@ class Source(StrictModel):
                 raise ValueError("页面选择器格式错误")
         elif self.selectors:
             raise ValueError("接口不能声明页面元素")
+        if self.rows and "[]" in self.rows and not self.collection:
+            raise ValueError("分组展开需要集合来源")
+        if self.fixed_query and (
+            self.channel != "api"
+            or self.cursor_param in self.fixed_query
+            or self.fixed_query.keys() & self.bindings.keys()
+        ):
+            raise ValueError("固定查询参数仅限接口，不得与动态绑定或游标重复")
         keys = [
+            *self.fixed_query,
             *self.bindings,
             *self.joins,
             *self.filters,

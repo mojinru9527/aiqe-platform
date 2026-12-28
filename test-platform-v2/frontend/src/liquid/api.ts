@@ -63,6 +63,7 @@ export const runOnboardingPreflight = (body: {
   environment?: string
   urls?: Record<string, string>
   auth_slots?: string[]
+  api_probe_path?: string
   allow_private?: boolean
   denied_paths?: string[]
 }) => client.post<unknown, OnboardingPreflightResult>('/qa-agent/onboarding/preflight', body)
