@@ -1,3 +1,4 @@
+import { RunCompletionBar } from '../components/RunCompletionBar'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useAuthStore } from '@/stores/auth'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -79,6 +80,14 @@ describe('M2 ChatGPT x Antigravity Agent Workspace', () => {
       sidebarCollapsed: false,
       onboardingOpen: false,
     })
+  })
+
+  it.each([
+    ['GO', '暂无可固化的回放轨迹'],
+    ['NO_GO', '未通过验收，无法固化回归'],
+  ])('explains blocked replay for %s', (verdict, reason) => {
+    render(wrap(<RunCompletionBar runId="run-test" releaseVerdict={verdict} canCrystallize={false} />))
+    expect((screen.getByRole('button', { name: reason }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('parses SSE chunks across boundaries and skips comments', () => {

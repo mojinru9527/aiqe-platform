@@ -206,7 +206,7 @@ export function MissionChatPane({
             </div>
           )}
 
-          {status === 'COMPLETED' && <RunCompletionBar runId={runId} canCrystallize={canCrystallize} canExtractRules={hasFeedbackCandidates} />}
+          {status === 'COMPLETED' && <RunCompletionBar key={runId} runId={runId} releaseVerdict={releaseVerdict} canCrystallize={canCrystallize} canExtractRules={hasFeedbackCandidates} />}
         </div>
       </div>
 

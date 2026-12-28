@@ -6,12 +6,14 @@ import { crystallizeUnifiedRun, submitUnifiedRunFeedback } from '../apiRuns'
 
 interface Props {
   runId: string
-  canCrystallize?: boolean
+  canCrystallize: boolean
+  releaseVerdict: string
   canExtractRules?: boolean
 }
 
-export function RunCompletionBar({ runId, canCrystallize = true, canExtractRules = true }: Props) {
+export function RunCompletionBar({ runId, canCrystallize, releaseVerdict, canExtractRules = true }: Props) {
   const qc = useQueryClient()
+  const disabledReason = releaseVerdict === 'GO' ? '暂无可固化的回放轨迹' : '未通过验收，无法固化回归'
   const [crystallizing, setCrystallizing] = useState(false)
   const [crystallizedId, setCrystalId] = useState('')
   const [feeding, setFeeding] = useState(false)
@@ -49,13 +51,13 @@ export function RunCompletionBar({ runId, canCrystallize = true, canExtractRules
       <button
         type="button"
         disabled={crystallizing || Boolean(crystallizedId) || !canCrystallize}
-        title={!canCrystallize ? '仅全部通过（GO）的任务可结晶为回归套件' : '结晶为可编辑回归草稿'}
+        title={!canCrystallize ? '固化回归套件需要验收通过并具备可安全回放的实测轨迹' : '结晶为可编辑回归草稿'}
         onClick={() => void handleCrystallize()}
         className="inline-flex items-center gap-1.5 text-xs font-medium hover:underline disabled:cursor-not-allowed disabled:opacity-50"
         style={{ color: crystallizedId ? 'var(--lg-success)' : 'var(--lg-accent)' }}
       >
         {crystallizedId ? <Check className="size-3.5" aria-hidden="true" /> : <Sparkles className="size-3.5" aria-hidden="true" />}
-        <span>{crystallizing ? '结晶中…' : crystallizedId ? `已结晶：${crystallizedId}` : canCrystallize ? '一键结晶为回归套件' : '未通过任务不可结晶回归'}</span>
+        <span>{crystallizing ? '结晶中…' : crystallizedId ? `已结晶：${crystallizedId}` : canCrystallize ? '一键结晶为回归套件' : disabledReason}</span>
       </button>
       <button
         type="button"
