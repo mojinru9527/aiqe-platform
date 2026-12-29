@@ -113,6 +113,22 @@ export function ServiceLibrary(props: Props) {
     </fieldset>}
     {!!total && <>
       <p>当前测试入口 · {library.primary}　已隔离 {quarantined} 条异常路径</p>
+      {!!library.journeys?.length && <section className="space-y-2" aria-label="跨服务流程">
+        <h4 className="font-semibold">跨服务流程与账号隔离</h4>
+        <p>仅使用已授权的测试账号。写入前检查原状态，完成后核验回滚、对照账号和会话失效。两个独立对象交叉验证字段后，后续流程自动复用。</p>
+        {library.journeys.map(flow => <article className="glass-sub rounded-xl p-3 space-y-1 break-all" key={flow.label}>
+          <strong>{flow.label} · {flow.issue || (flow.support + ' 个独立对象')}</strong>
+          {!flow.issue && <>
+            <p>{flow.services?.join(' · ')}</p>
+            <p>候选 {flow.catalog} → 鉴权回读 {flow.listing}</p>
+            {flow.ownership && <p>已学习账号与记录的归属关系，写入后自动切换账号复查</p>}
+            {!!flow.witnesses?.length && <p>关联服务检查 · {flow.witnesses.join("、")}</p>}
+            <p>复用字段 · {flow.active?.join('、') || '尚无'}　待验证 · {flow.candidates?.filter(x => !flow.active?.includes(x)).join('、') || '无'}</p>
+            {!!flow.conflicts?.length && <p role="alert">出现过差异 · {flow.conflicts.join('、')}</p>}
+            <p>试问「请跨服务只读查询{flow.label}」或「请跨服务测试{flow.label}，写入并回滚」</p>
+          </>}
+        </article>)}
+      </section>}
       <Catalog key={[library.primary, ...library.services.map(s => s.digest)].join()} {...props} />
       {!!library.references?.length && <References items={library.references} />}
       {review && manage && <details className="space-y-2">

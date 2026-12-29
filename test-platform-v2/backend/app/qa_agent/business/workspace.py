@@ -137,6 +137,7 @@ def submit(
 
 def workspace(db: Session, scope: KnowledgeScope) -> dict:
     from app.qa_agent.business.library import lookup, overview
+    from app.qa_agent.business.journeys import describe
     pack = resolve(db, scope)
     rows = list(db.scalars(scoped(scope).order_by(Revision.created_at.desc(), Revision.id.desc())))
     active = {row.rule_key: row.id for row in rows if row.status == "approved"}
@@ -207,7 +208,7 @@ def workspace(db: Session, scope: KnowledgeScope) -> dict:
         "version_id": scope.version_id,
         "release_status": version.status if version else None,
         "endpoints": endpoints,
-        "library": overview(lookup(db, scope)),
+        "library": {**overview(lookup(db, scope)), "journeys": describe(db, scope, pack)},
         "roles": [
             k for k, p in pack.auth_profiles.items() if p.kind == "bearer" and scope.environment in p.environments
         ],

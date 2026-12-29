@@ -13,6 +13,7 @@ const library: ContractLibrary = {
   services: ['shop.json', 'stock.json'].map(name => ({
     name, operations: 2, fields: 8, inputs: 1, methods: { GET: 2 }, quarantine: 0, digest: name,
   })),
+  journeys: [{ label: '商品清单', services: ['shop.json', 'stock.json'], support: 3, active: ['name'], candidates: ['name', 'title'], witnesses: ['展示状态'] }],
   references: [{ service: 'other', method: '?', path: '/list', source: 'client' }],
   generation: 3, primary: 'shop.json', eligible: ['/items', '/details'],
   links: [{
@@ -69,4 +70,13 @@ it('explicitly authorizes a batch, retains existing links and confirms revocatio
   expect(sampleLibrary).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByText('确认撤销全部采样关系'))
   await waitFor(() => expect(sampleLibrary).toHaveBeenCalledWith({ ...scope, paths: [], generation: 3, extend: false }))
+})
+
+it('explains cross-service scope, independent evidence and outstanding candidates', async () => {
+  show()
+  expect(screen.getByText('商品清单 · 3 个独立对象')).toBeTruthy()
+  expect(screen.getByText(/关联服务检查 · 展示状态/)).toBeTruthy()
+  expect(screen.getByText(/复用字段 · name.*待验证 · title/)).toBeTruthy()
+  expect(await screen.findByText(/3 个同名同类型候选字段/)).toBeTruthy()
+  expect(sampleLibrary).not.toHaveBeenCalled()
 })

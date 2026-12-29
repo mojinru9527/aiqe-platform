@@ -132,6 +132,52 @@ related: ["business-knowledge-acceptance.md", "../adr/0034-reviewed-business-evi
 
 采样关系按项目、配置包、版本、环境隔离。索引只存提取的契约信息，样本身份以摘要去重。测试执行仍按原有权限保留可重算的证据。文档摘要与字段说明请勿包含敏感业务数据。回退迁移会删除该索引和采样关系，请先备份。
 
+## 多服务鉴权与可回滚的集合操作
+
+在已导入服务契约、已学会列表到详情回查的测试版本，可以为一组隔离的测试账号开通跨服务流程。系统从已验证的对象关系选择候选，按契约匹配集合的业务键和可比较描述字段。受控写入只能操作本来不在集合中的对象，必须有可验证的恢复动作。系统不会根据术语相似度推断写权限。
+
+### 服务端授权
+
+将 `QA_AGENT_JOURNEY_POLICY` 指向受管理员保护的 UTF-8 JSON 清单。通过知识库接口 `GET /qa-agent/business/workspace` 返回的 `library.services` 核对文件名和摘要。绑定精确的项目、版本、配置包和可发起测试的 AIQE 用户编号。主服务 base 与测试配置中的 API 入口一致，其他入口也必须通过配置包的来源、路径和网络边界。内部 HTTPS 入口需要管理员为该项目逐个绑定完整 base 和地址。任何服务都不能使用生产入口。
+
+下面是虚构的示例。替换三处摘要、入口和项目范围。接入账号环境变量中提供两个不同测试账号的登录表单，第一项负责操作，第二项只作对照。账号不得与人工操作或其他测试共享。凭据仅由执行服务持有，不放进清单、导入的文档、任务和 Git 仓库。
+
+```json
+[{
+  "project_id": 7, "pack_slug": "shop", "version_id": "v2", "environment": "test",
+  "executors": [3],
+  "credentials_env": "QA_JOURNEY_ACCOUNTS_SHOP",
+  "services": {
+    "shop.json": {"base": "https://qa.example.test/shop", "digest": "<shop digest>"},
+    "account.json": {"base": "https://qa.example.test/account", "digest": "<account digest>"},
+    "store.json": {"base": "https://qa.example.test/store", "digest": "<store digest>"}
+  },
+  "auth": {
+    "service": "account.json", "login": "/session", "logout": "/leave", "profile": "/me",
+    "owner": "memberId", "token": "ticket", "token_headers": ["Authorization"],
+    "token_prefix": "Bearer ", "denied_status": 401
+  },
+  "flows": [{
+    "label": "商品收藏", "catalog": "/items", "collection": "data.items",
+    "service": "shop.json", "listing": "/saved", "listing_method": "GET",
+    "write": "/save-item", "undo": "/unsave-item", "param": "skuId",
+    "state": "membership", "present": "saved", "absent": "removed"
+  }],
+  "witnesses": [{"service": "store.json", "label": "门店状态", "path": "/status", "field": "data"}]
+}]
+```
+
+- 账号环境变量值为两个非空表单对象组成的 JSON 数组。表单字段的值是字符串。登录以 POST 表单提交，返回 `data` 下的身份和令牌，资料接口以 GET 按同名参数回查身份。可设置 `owner_header` 及固定的非敏感 `headers`。每次请求隔离 Cookie。退出需 POST 成功并返回 `data: true`，随后用原会话核对归属接口明确拒绝访问。当前适配 HTTP 200 下的业务码协议，令牌和身份不写入学习事件。
+- `catalog` 使用主契约中的公开列表。一个入口对应多组数据时，`collection` 指定已学习的数据路径。归属接口支持 GET 和明确授权为查询的 POST，默认查询参数为 page 和 size。返回 `data.records` 和 `data.total`，需要完整的单页，写入前少于 50 条。写入和补偿为 POST，以查询参数传对象编号和可选的 `fixed` 非敏感固定参数。允许使用同一个切换接口，始终先回读再补偿，禁止盲重试。
+- 可选的 `witnesses` 最多三个，GET 返回布尔字段，或配置 `identity` 指明数组业务键并提供 `total`。系统核对两个账号在操作前、写入后、恢复后的状态或键集合。绑定前应确认这些观测适合做稳定性检查。
+- `QA_AGENT_JOURNEY_LOCKS` 指向应用专用的绝对目录。执行同一组账号的进程应共享支持排他创建的目录。任一恢复、会话失效无法证实，或执行进程意外退出，保留锁。检查对应任务、对象和远端原状态，确认恢复及退出后由管理员归档锁。不可用重复切换代替核实。不要在不同配置下重复分配同一对账号。
+
+### 自然语言验证
+
+先问「请跨服务只读查询商品收藏」，再问「请登录后收藏一个商品，检查门店状态不变，然后取消收藏恢复原状」。发起人确认本次计划后执行，可追问「换一个对象再测，写入并回滚」。需要重复某个对象时明确写编号。查询不会增加写入样本。任务不允许录制为无人值守的写入回放。
+
+两个不同对象独立印证归属后，后续写入增加切换账号后的身份与持久化复查。描述字段还须有不同的有效取值才会成为后续必查项。缺证、差异或未恢复的任务不增加正向样本。服务契约、授权范围、角色、网络绑定或流程变化后重新积累相应证据。此能力覆盖可逆的集合成员操作，其他交易、资金和不可逆动作需另外设计验证方案。
+
 ## 5　部署与复现
 
 若 API 根路径返回 404，可以在导入契约后选择无须登录、无须参数且已确认可只读访问的 GET 路径预检。预检仅检查 HTTP 可达性，业务判定仍需真实响应和断言。
