@@ -16,6 +16,7 @@ from app.core.exceptions import APIException
 from app.models.qa_governance import QaKnowledgeFeedbackLog as Signal
 from app.qa_agent.business.contracts import Definition, SUBJECT
 from app.qa_agent.business.library import lookup
+from app.qa_agent.business.journey_graph import compile_steps, learned_machine
 from app.qa_agent.business.registry import dependency_digest, invalid
 from app.qa_agent.code_sandbox import build_guard_from_pack
 from app.qa_agent.pack_loader import stable_digest
@@ -52,17 +53,19 @@ class SessionSpec(Contract):
 class Membership(Contract):
     label: str = Field(pattern=r"^[\w]{2,22}$")
     service: str
-    catalog: Route
+    catalog: Route | None = None
     collection: str = ""
     listing: Route
     listing_method: str = Field(default="GET", pattern="^(GET|POST)$")
-    write: Route
-    undo: Route
-    param: Key
+    write: Route | None = None
+    undo: Route | None = None
+    param: Key | None = None
     fixed: dict[str, str] = Field(default_factory=dict)
-    state: Key
-    present: str
-    absent: str
+    state: Key | None = None
+    present: str | None = None
+    absent: str | None = None
+    listing_key: Key | None = None
+    discovered: bool = False
     rows: Key = "records"
     page: Key = "page"
     size: Key = "size"
@@ -76,6 +79,19 @@ class Witness(Contract):
     identity: Key | None = None
 
 
+class Family(Contract):
+    """One exact namespace and a finite set of authorized discriminator values."""
+
+    service: str
+    listing_prefix: Route
+    listing_method: str = Field(pattern="^(GET|POST)$")
+    toggle: Route
+    selector: Key | None = None
+    fixed: dict[Key, str] = Field(default_factory=dict)
+    members: dict[Key, str] = Field(max_length=10)
+    queries: dict[Key, str] = Field(default_factory=dict, max_length=10)
+
+
 class Policy(Contract):
     project_id: int
     pack_slug: str
@@ -86,10 +102,11 @@ class Policy(Contract):
     auth: SessionSpec
     credentials_env: str = Field(pattern=r"^QA_JOURNEY_ACCOUNTS_[A-Z0-9_]+$")
     witnesses: list[Witness] = Field(default_factory=list, max_length=3)
-    flows: list[Membership] = Field(min_length=1, max_length=20)
+    flows: list[Membership] = Field(default_factory=list, max_length=20)
+    families: list[Family] = Field(default_factory=list, max_length=4)
 
 
-def policy(scope) -> Policy | None:
+def policy(scope, db) -> Policy | None:
     path = os.getenv("QA_AGENT_JOURNEY_POLICY")
     if not path or scope.environment != "test":
         return None
@@ -98,7 +115,18 @@ def policy(scope) -> Policy | None:
         matches = [Policy.model_validate(p) for p in policies if all(p.get(k) == v for k, v in vars(scope).items())]
         if len(matches) > 1:
             invalid("存在重复的项目流程授权")
-        return matches[0] if matches else None
+        if not matches:
+            return None
+        grant = matches[0]
+        if any(f.discovered or f.listing_key for f in grant.flows):
+            invalid("自动发现标记不可手动指定")
+        if grant.families:
+            from app.qa_agent.business.journey_graph import discover
+
+            grant.flows.extend(discover(lookup(db, scope), grant))
+        if not 0 < len(grant.flows) <= 20 or len({f.label for f in grant.flows}) != len(grant.flows):
+            invalid("没有匹配的流程或标签重复")
+        return grant
     except (OSError, AttributeError, ValueError, TypeError):
         invalid("服务流程授权配置无效")
 
@@ -145,6 +173,13 @@ def resolve_flow(db, scope, pack, grant, flow):
         invalid("主入口网络绑定已变化")
     if not {flow.service, auth.service} <= grant.services.keys():
         invalid("服务入口未授权")
+    if flow.write:
+        if not (flow.catalog and flow.undo and flow.param and flow.state) or (
+            not flow.discovered and (not flow.present or not flow.absent or flow.present == flow.absent)
+        ):
+            invalid("缺少可逆操作或状态定义")
+    elif not (flow.discovered and flow.listing_key):
+        invalid("查询缺少业务键")
     paths = [
         ("登录", auth.service, "POST", auth.login),
         ("身份", auth.service, "GET", auth.profile),
@@ -154,6 +189,7 @@ def resolve_flow(db, scope, pack, grant, flow):
         ("恢复", flow.service, "POST", flow.undo),
         ("退出", auth.service, "POST", auth.logout),
     ]
+    paths = [x for x in paths if x[3]]
     for witness in grant.witnesses:
         if witness.service not in grant.services or any(witness.label == p[0] for p in paths):
             invalid("关联服务未授权或名称重复")
@@ -168,15 +204,51 @@ def resolve_flow(db, scope, pack, grant, flow):
             invalid("操作超出测试入口边界")
         ops[role] = op
         sources.append(dict(name=role, channel="api", service=service, method=method, path=path))
-    if flow.listing in (flow.write, flow.undo) or flow.present == flow.absent or flow.param in flow.fixed:
+    if flow.listing in (flow.write, flow.undo) or flow.param in flow.fixed:
         invalid("操作与补偿配置不完整")
-    for role in ("写入", "恢复"):
+    for role in ("写入", "恢复") if flow.write else ():
         keys = {p["name"] for p in ops[role]["params"] if p["in"] == "query"}
         required = {p["name"] for p in ops[role]["params"] if p["required"]}
         if not required <= {flow.param, *flow.fixed.keys()} <= keys:
             invalid("写入参数未在契约声明")
     if not {flow.page, flow.size} <= {p["name"] for p in ops["归属"]["params"] if p["in"] == "query"}:
         invalid("未声明完整的列表分页参数")
+
+    def fields(role, prefix):
+        return {f["path"][len(prefix) :]: f["type"] for f in ops[role]["fields"] if f["path"].startswith(prefix)}
+
+    for witness in grant.witnesses:
+        meta = fields(witness.label, "")
+        if witness.identity:
+            if meta.get(witness.field) != "array" or meta.get(witness.field + "[]." + witness.identity) not in (
+                "string",
+                "integer",
+            ):
+                invalid("关联集合缺少可核对的业务键")
+        elif meta.get(witness.field) != "boolean":
+            invalid("关联服务状态不是可核对的布尔字段")
+    right = fields("归属", "data." + flow.rows + "[].")
+    pins = {n: api_pin_digest(scope.project_id, s.base) for n, s in grant.services.items()}
+    basis = [
+        vars(scope),
+        grant.model_dump(exclude={"flows"}, exclude_defaults=True),
+        flow.model_dump(exclude_defaults=True),
+        pins,
+    ]
+    if auth.owner not in fields("身份", "data."):
+        invalid("缺少账号契约")
+    if not flow.write:
+        if right.get(flow.listing_key) not in ("string", "integer"):
+            invalid("未找到可核对的业务键")
+        return dict(
+            key=stable_digest(basis),
+            sources=sources,
+            pairs=[],
+            link=dict(identity=flow.listing_key),
+            pins=pins,
+            primary=row.primary_service,
+            listing_key=flow.listing_key,
+        )
     links = [
         item
         for item in row.links
@@ -192,23 +264,9 @@ def resolve_flow(db, scope, pack, grant, flow):
         invalid("已学关系依赖变化，请重新采样")
     sources.insert(3, dict(name="详情", channel="api", method="GET", service=row.primary_service, path=link["lookup"]))
 
-    def fields(role, prefix):
-        return {f["path"][len(prefix) :]: f["type"] for f in ops[role]["fields"] if f["path"].startswith(prefix)}
-
-    for witness in grant.witnesses:
-        meta = fields(witness.label, "")
-        if witness.identity:
-            if meta.get(witness.field) != "array" or meta.get(witness.field + "[]." + witness.identity) not in (
-                "string",
-                "integer",
-            ):
-                invalid("关联集合缺少可核对的业务键")
-        elif meta.get(witness.field) != "boolean":
-            invalid("关联服务状态不是可核对的布尔字段")
     left = fields("候选", link["rows"] + "[].")
-    right = fields("归属", "data." + flow.rows + "[].")
     identity = link["identity"]
-    if left.get(identity) not in ("integer", "string") or right.get(identity) != left[identity]:
+    if left.get(identity) not in ("integer", "string") or right.get(flow.listing_key or identity) != left[identity]:
         invalid("归属列表未声明相同类型的业务键")
     if auth.owner not in fields("身份", "data.") or any(
         flow.state not in fields(role, "data.") for role in ("写入", "恢复")
@@ -219,11 +277,28 @@ def resolve_flow(db, scope, pack, grant, flow):
     pairs = [
         p for p in comparable if left.get(p["reference"][5:]) == "string" and right.get(p["reference"][5:]) == "string"
     ]
-    pins = {n: api_pin_digest(scope.project_id, s.base) for n, s in grant.services.items()}
-    fingerprint = stable_digest(
-        [vars(scope), grant.model_dump(exclude={"flows"}), flow.model_dump(), link["id"], link["digest"], pins, pairs]
+    # Keep pre-discovery policy keys stable for existing projects.
+    if not grant.families:
+        basis = [
+            vars(scope),
+            grant.model_dump(exclude={"flows", "families"}),
+            flow.model_dump(exclude={"listing_key", "discovered"}),
+            link["id"],
+            link["digest"],
+            pins,
+            pairs,
+        ]
+    else:
+        basis.extend([link["id"], link["digest"], pairs])
+    return dict(
+        key=stable_digest(basis),
+        sources=sources,
+        pairs=pairs,
+        link=link,
+        pins=pins,
+        primary=row.primary_service,
+        listing_key=flow.listing_key or identity,
     )
-    return dict(key=fingerprint, sources=sources, pairs=pairs, link=link, pins=pins, primary=row.primary_service)
 
 
 def history(db, scope, key):
@@ -231,6 +306,7 @@ def history(db, scope, key):
         select(Signal.payload_json)
         .filter_by(project_id=scope.project_id, version_id=scope.version_id, item_type="journey")
         .where(Signal.payload_json["relation"].as_string() == key)
+        .order_by(Signal.applied_at, Signal.id)
     )
     events = list(records)
     successful = [e for e in events if e["status"] == "PASS" and e.get("subject")]
@@ -246,7 +322,13 @@ def history(db, scope, key):
     )
     # A successful write already proves the actor-only delta and complete restoration.
     # Re-test that isolation after switching principals once two independent keys corroborate it.
+    machine = learned_machine(successful)
+    if any(e.get("drift") for e in events):
+        machine.update(conflict=True, signals=[], neighbors={})
     return dict(
+        machine=machine,
+        reads=sum(1 for e in events if e.get("observed") and e["status"] == "PASS"),
+        last_code=events[-1].get("business_code") if events else None,
         support=len(distinct),
         ownership=len(distinct) >= 2,
         active=active,
@@ -257,7 +339,7 @@ def history(db, scope, key):
 
 def describe(db, scope, pack):
     try:
-        grant = policy(scope)
+        grant = policy(scope, db)
         if not grant:
             return []
         result = []
@@ -271,6 +353,14 @@ def describe(db, scope, pack):
                         services=list(grant.services),
                         catalog=flow.catalog,
                         listing=flow.listing,
+                        discovered=flow.discovered,
+                        query_only=not flow.write,
+                        last_code=state["last_code"],
+                        listing_key=spec["listing_key"],
+                        transitions=state["machine"]["samples"],
+                        confirmed=bool(state["machine"]["signals"]),
+                        drift=state["machine"]["conflict"],
+                        neighbors=list(state["machine"]["neighbors"]),
                         witnesses=[w.label for w in grant.witnesses],
                         candidates=[p["reference"][5:] for p in spec["pairs"]],
                         active=state["active"],
@@ -282,7 +372,9 @@ def describe(db, scope, pack):
             except APIException as exc:
                 result.append(dict(label=flow.label, issue=exc.msg))
         return result
-    except (APIException, ValueError):
+    except APIException as exc:
+        return [dict(label="跨服务流程", issue=exc.msg)]
+    except ValueError:
         return [dict(label="跨服务流程", issue="授权配置不可用")]
 
 
@@ -302,29 +394,51 @@ def _normalize_request(query: str, flows: list[Membership]) -> str:
 
 def decide_journey(db, scope, pack, query, context, targets):
     follow = bool(context.get("parent_run_id") and str(context.get("rule_key", "")).startswith("journey_"))
-    if not follow and not re.search("跨服务|鉴权流程|回滚|恢复原状|只读查询|收藏|关注|订阅", query):
+    if not follow and not re.search("知识图谱|状态机|跨服务|鉴权流程|回滚|恢复原状|只读查询|收藏|关注|订阅", query):
         return None
     try:
-        grant = policy(scope)
+        grant = policy(scope, db)
         if not grant:
             return {"error": "当前项目版本尚未绑定跨服务测试授权"} if "跨服务" in query else None
         original = query
         query = _normalize_request(query, grant.flows)
-        if not follow and "跨服务" not in query and not any(f.label in query for f in grant.flows):
+        if (
+            not follow
+            and not any(w.label in query for w in grant.witnesses)
+            and not re.search("知识图谱|状态机|跨服务", query)
+            and not any(f.label in query for f in grant.flows)
+        ):
             return None
         if targets and targets != ["desktop_chromium"]:
             invalid("服务流程只支持 API 核对，其他终端需要独立证据")
-        found = [f for f in grant.flows if f.label in query]
-        if not found and follow and re.search("上次|上一个|再测|再查|换一个", query):
-            found = [f for f in grant.flows if "journey_" + f.label == context["rule_key"]]
-        if len(found) != 1:
-            invalid("请指定一个已授权的跨服务流程")
-        flow = found[0]
         from app.qa_agent.business.library import attach
+        from app.qa_agent.business.journey_graph import choose_pair
 
         pack = attach(db, scope, pack)
-        spec = resolve_flow(db, scope, pack, grant, flow)
-        state = history(db, scope, spec["key"])
+        found = [f for f in grant.flows if f.label in query]
+        automatic = "自动选择两个关联流程" in query and "知识图谱" in query
+        if automatic:
+            if found:
+                invalid("自动选择与指定流程不能混用")
+            found = choose_pair(db, scope, pack, grant)
+            query = query.replace("自动选择两个关联流程", "依次")
+        if not found:
+            from app.qa_agent.business.journey_graph import observation_plan
+
+            watch = observation_plan(db, scope, pack, grant, query, context)
+            if watch:
+                return watch
+        if not found and follow and re.search("上次|上一个|再测|再查|换一个", query):
+            names = context["rule_key"].removeprefix("journey_").split("+")
+            found = [f for label in names for f in grant.flows if f.label == label]
+            if len(found) != len(names):
+                invalid("原计划授权已变化")
+        elif not automatic:
+            found.sort(key=lambda f: query.index(f.label))
+            if len(found) > 1 and not re.search("依次|分别|组合测试|先.+再", query):
+                invalid("多个流程请明确指定依次执行")
+        if not 1 <= len(found) <= 3 or len({x.label for x in found}) != len(found):
+            invalid("请指定一至三个不同的已授权流程")
         writing = bool(re.search("写入|新增|添加", query))
         if writing and (
             not re.search("回滚|恢复原状", query) or re.search("只读|不要|无需|不回滚|禁止|跳过|保留", query)
@@ -332,9 +446,22 @@ def decide_journey(db, scope, pack, query, context, targets):
             invalid("写入必须明确要求回滚或恢复原状")
         if not writing and not re.search("只读|查询|再查", query):
             invalid("请明确要求只读查询，或写入并回滚")
-        text = query.replace(flow.label, "")
+        expect_success = "预期业务成功" in query
+        if writing and expect_success:
+            invalid("请将鉴权读取成功断言与写入分开验证")
+        text = query.replace("预期业务成功", "")
+        for item in found:
+            if text.count(item.label) > 1:
+                invalid("请勿在同一计划中重复操作同一集合")
+            text = text.replace(item.label, "")
+        if writing and len({(item.service, item.listing) for item in found}) != len(found):
+            invalid("不能将同一集合视作两个独立流程")
+        if writing and (any(not item.write for item in found) or "查询" in query):
+            invalid("缺少可验证的写入权限或混合了查询与写入")
+        if not writing and re.search("状态机|回滚|恢复原状|交叉核对", query):
+            invalid("此要求需要明确授权写入与回滚")
         ids = re.findall(r"编号\s*[:：]?\s*(" + SUBJECT + r")", text)
-        if len(ids) > 1:
+        if len(ids) > 1 or (ids and len(found) > 1) or (not ids and "编号" in text):
             invalid("每次仅可指定一个对象")
         if ids:
             text = text.replace(ids[0], "", 1)
@@ -342,11 +469,68 @@ def decide_journey(db, scope, pack, query, context, targets):
             invalid("请明确提供编号或换一个对象")
         for witness in grant.witnesses:
             text = text.replace(witness.label, "")
-        if writing and state["ownership"]:
+        entries = {f.label: f for f in grant.flows}
+        nodes = []
+        sources = []
+        edges = []
+        for flow in found:
+            spec = resolve_flow(db, scope, pack, grant, flow)
+            state = history(db, scope, spec["key"])
+            machine = state["machine"]
+            if writing and machine["conflict"]:
+                invalid("实测状态转换存在冲突，请复核流程")
+            peers = {}
+            if writing:
+                for other in found:
+                    if other != flow:
+                        peers[other.label] = resolve_flow(db, scope, pack, grant, other)["key"]
+                for name, key in machine["neighbors"].items():
+                    if name in entries and resolve_flow(db, scope, pack, grant, entries[name])["key"] == key:
+                        peers[name] = key
+            nodes.append(
+                dict(
+                    label=flow.label,
+                    key=spec["key"],
+                    active=state["active"],
+                    ownership=state["ownership"],
+                    support=state["support"],
+                    signals=machine["signals"] if writing else [],
+                    neighbors=peers,
+                )
+            )
+            for item in spec["sources"]:
+                if writing or item["name"] not in ("写入", "恢复", "候选", "详情"):
+                    sources.append(dict(item, name=flow.label + " · " + item["name"]))
+            for name in peers:
+                other = entries[name]
+                sources.append(
+                    dict(
+                        name=name + " · 隔离回读",
+                        service=other.service,
+                        channel="api",
+                        method=other.listing_method,
+                        path=other.listing,
+                    )
+                )
+            if flow.write:
+                edges.append(spec["link"]["id"])
+            edges.extend([spec["key"], *peers.values()])
+        if writing and all(n["ownership"] for n in nodes):
             text = text.replace("切换账号后的归属", "").replace("切换账号后仍然可见", "")
+        if writing and all(n["neighbors"] for n in nodes):
+            text = text.replace("交叉核对", "")
+        if not writing and "从未收藏到已收藏再恢复" in query:
+            invalid("状态验证必须写入并恢复")
+        if writing and all(n["signals"] for n in nodes):
+            text = text.replace("复用已学状态机", "")
         for word, field in (("英文名", "name_en"), ("名称", "name")):
-            if word in text and writing and field in state["active"]:
+            if writing and all(field in n["active"] for n in nodes):
                 text = text.replace(word, "")
+        text = re.sub(
+            "知识图谱|生成多步骤测试计划|多步骤|按项目|根据|依次|分别|组合测试|先|学习状态机|验证状态机|从未收藏到已收藏再恢复",
+            "",
+            text,
+        )
         rest = re.sub(
             r"跨服务|鉴权流程|身份|账号隔离|隔离|登录|退出|权限|鉴权|完整流程|业务流程|保持不变|不变|是否|"
             r"只读|查询|再查|上次|上一个|换一个|另一个|对象|随机|自动|选择|编号|写入|新增|添加|回滚|恢复原状|"
@@ -357,33 +541,43 @@ def decide_journey(db, scope, pack, query, context, targets):
         if rest:
             invalid("包含未绑定要求，未执行服务请求")
         selected = ids[0] if ids else ""
+        steps = compile_steps(nodes, writing, grant.witnesses)
+        selection = "优先复用已验证的双向隔离关系，再选择样本较少且共享同一可逆操作的流程" if automatic else ""
+        if expect_success:
+            for step in steps:
+                if step["action"] == "读取完整集合":
+                    step["action"] = "断言归属查询业务成功并核验完整集合"
+        label = "+".join(f.label for f in found)
         plan = dict(
             origin="journey",
-            key=spec["key"],
-            label=flow.label,
+            label=label,
             write=writing,
             subject=selected,
-            active=state["active"],
-            support=state["support"],
-            ownership=state["ownership"],
             instruction=original,
             scope=vars(scope),
+            nodes=nodes,
+            steps=steps,
+            selection=selection,
+            expect_success=expect_success,
         )
         binding = dict(
             origin="journey",
-            rule_key="journey_" + flow.label,
-            title=flow.label + "跨服务" + ("写入与回滚" if writing else "只读核对"),
+            rule_key="journey_" + label,
+            title=label + "跨服务" + ("写入与回滚" if writing else "只读核对"),
             subject=selected or ("自动选择未使用的对象" if writing else "登录账号"),
-            identity=spec["link"]["identity"],
-            sources=[s for s in spec["sources"] if writing or s["name"] not in ("写入", "恢复", "候选", "详情")],
+            identity=spec["listing_key"],
+            sources=sources,
             checks=[],
-            edge_ids=[spec["link"]["id"], spec["key"]],
+            edge_ids=list(dict.fromkeys(edges)),
             digest=stable_digest(plan),
             missing=[],
-            active=state["active"],
-            support=state["support"],
-            ownership=state["ownership"],
+            active=sorted(set.intersection(*(set(n["active"]) for n in nodes))),
+            support=min(n["support"] for n in nodes),
+            ownership=all(n["ownership"] for n in nodes),
             write=writing,
+            steps=steps,
+            selection=selection,
+            relations=[n["key"] for n in nodes],
         )
         return {"plan": plan, "business_binding": binding}
     except (APIException, ValueError) as exc:
@@ -393,27 +587,46 @@ def decide_journey(db, scope, pack, query, context, targets):
 def record(db, scope, run_id, binding, result):
     if result.get("plan_digest") != binding["digest"] or not result.get("journey"):
         return []
-    fact = result["journey"]
+    facts = result.get("journeys") or [result["journey"]]
+    if [fact["relation"] for fact in facts] != binding.get("relations") or len({e["relation"] for e in facts}) != len(
+        facts
+    ):
+        return []
     if db.scalar(select(Signal.id).filter_by(project_id=scope.project_id, session_id=run_id, item_type="journey")):
         return []
-    db.add(
-        Signal(
-            project_id=scope.project_id,
-            version_id=scope.version_id,
-            session_id=run_id,
-            item_type="journey",
-            title=binding["title"],
-            payload_json=fact,
-            applied_by="aiqe",
+    events = []
+    for fact in facts:
+        db.add(
+            Signal(
+                project_id=scope.project_id,
+                version_id=scope.version_id,
+                session_id=run_id,
+                item_type="journey",
+                title=binding["title"],
+                payload_json=fact,
+                applied_by="aiqe",
+            )
         )
-    )
-    db.flush()
-    state = history(db, scope, fact["relation"])
-    title = "实测归属已累计 " + str(state["support"]) + " 个独立对象"
-    if state["ownership"]:
-        title += "，后续写入增加跨账号切换复查"
-    if state["active"]:
-        title += "，后续自动核对 " + "、".join(state["active"])
-    if fact["status"] != "PASS":
-        title = "本次未通过，未增加正向样本。" + title
-    return [{"kind": "verified" if fact["status"] == "PASS" else "drift", "title": title}]
+        db.flush()
+        state = history(db, scope, fact["relation"])
+        title = (
+            fact["label"] + " · 实测归属已累计 " + str(state["support"]) + " 个独立对象"
+            if fact["subject"]
+            else fact["label"] + " · 鉴权读取"
+        )
+        if fact.get("observed"):
+            title += f"，已完成 {state['reads']} 轮稳定性核对"
+            if state["reads"] >= 2:
+                title += "，后续增加身份复核后再次取证"
+        if state["ownership"]:
+            title += "，后续写入增加跨账号切换复查"
+        if state["active"]:
+            title += "，后续自动核对 " + "、".join(state["active"])
+        if state["machine"]["signals"]:
+            title += "，已学习未加入 → 已加入 → 已恢复"
+        if state["machine"]["neighbors"]:
+            title += "，后续同时复查" + "、".join(state["machine"]["neighbors"])
+        if fact["status"] != "PASS":
+            title = "本次未通过，未增加正向样本。" + title
+        events.append({"kind": "verified" if fact["status"] == "PASS" else "drift", "title": title})
+    return events

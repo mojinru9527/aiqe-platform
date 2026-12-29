@@ -113,19 +113,35 @@ export function ServiceLibrary(props: Props) {
     </fieldset>}
     {!!total && <>
       <p>当前测试入口 · {library.primary}　已隔离 {quarantined} 条异常路径</p>
+      {!!library.flow_candidates?.length && <details className="space-y-2">
+        <summary className="cursor-pointer font-semibold">自动发现的流程候选 · {library.flow_candidates.length} 条</summary>
+        <p>来自契约和已验证的列表关系。候选仅供核对，执行范围以服务端授权为准。</p>
+        {library.flow_candidates.map(item => <article key={item.service + item.method + item.listing} className="glass-sub rounded-xl p-3 space-y-1 break-all">
+          <strong>{item.kind} · {item.service}</strong>
+          <p>{item.match ? item.match.root + ' → ' + item.match.detail + ' · ' + item.match.source_key + ' → ' + item.match.listing_key
+            : item.ambiguous ? '多条关系有歧义，需补充证据' : '缺少可复用的列表与详情关系'}</p>
+          <p>候选操作 {item.action} · {item.parameters.join('、')} · 返回 {item.state}</p>
+          <p>回读 {item.method} {item.listing}</p>
+        </article>)}
+      </details>}
       {!!library.journeys?.length && <section className="space-y-2" aria-label="跨服务流程">
         <h4 className="font-semibold">跨服务流程与账号隔离</h4>
         <p>仅使用已授权的测试账号。写入前检查原状态，完成后核验回滚、对照账号和会话失效。两个独立对象交叉验证字段后，后续流程自动复用。</p>
+        {library.journeys.some(flow => flow.witnesses?.length) && <p>可单独核对关联服务，例如「请跨服务只读查询{library.journeys.find(flow => flow.witnesses?.length)?.witnesses?.join('、')}」</p>}
         {library.journeys.map(flow => <article className="glass-sub rounded-xl p-3 space-y-1 break-all" key={flow.label}>
           <strong>{flow.label} · {flow.issue || (flow.support + ' 个独立对象')}</strong>
           {!flow.issue && <>
             <p>{flow.services?.join(' · ')}</p>
-            <p>候选 {flow.catalog} → 鉴权回读 {flow.listing}</p>
+            <p>{flow.discovered && '契约自动发现 · '}{flow.query_only ? '仅查询' : '候选 ' + flow.catalog + ' → 鉴权回读'} {flow.listing} {flow.listing_key && '· 业务键 ' + flow.listing_key}</p>
+            {!flow.query_only && flow.transitions !== undefined && <p>状态机 · {flow.drift ? '状态冲突，暂停写入' : flow.confirmed ? '已验证并复用' : '采集中'} · {flow.transitions} 个独立对象
+              {!!flow.transitions && ' · 未加入 → 已加入 → 已恢复'}</p>}
+            {!!flow.neighbors?.length && <p>写入时自动复查 · {flow.neighbors.join('、')} 的两账号集合保持不变</p>}
+            {flow.last_code && <p role="alert">上次业务状态 {flow.last_code} · 缺少成功回读证据，未增加样本</p>}
             {flow.ownership && <p>已学习账号与记录的归属关系，写入后自动切换账号复查</p>}
             {!!flow.witnesses?.length && <p>关联服务检查 · {flow.witnesses.join("、")}</p>}
-            <p>复用字段 · {flow.active?.join('、') || '尚无'}　待验证 · {flow.candidates?.filter(x => !flow.active?.includes(x)).join('、') || '无'}</p>
+            {!flow.query_only && <p>复用字段 · {flow.active?.join('、') || '尚无'}　待验证 · {flow.candidates?.filter(x => !flow.active?.includes(x)).join('、') || '无'}</p>}
             {!!flow.conflicts?.length && <p role="alert">出现过差异 · {flow.conflicts.join('、')}</p>}
-            <p>试问「请跨服务只读查询{flow.label}」或「请跨服务测试{flow.label}，写入并回滚」</p>
+            <p>试问「请跨服务只读查询{flow.label}」{!flow.query_only && !flow.drift && '或「请跨服务测试' + flow.label + '，写入并回滚」'}</p>
           </>}
         </article>)}
       </section>}

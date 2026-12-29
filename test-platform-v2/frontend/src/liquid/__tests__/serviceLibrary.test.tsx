@@ -13,7 +13,10 @@ const library: ContractLibrary = {
   services: ['shop.json', 'stock.json'].map(name => ({
     name, operations: 2, fields: 8, inputs: 1, methods: { GET: 2 }, quarantine: 0, digest: name,
   })),
-  journeys: [{ label: '商品清单', services: ['shop.json', 'stock.json'], support: 3, active: ['name'], candidates: ['name', 'title'], witnesses: ['展示状态'] }],
+  flow_candidates: [{ service: 'demo.json', method: 'POST', listing: '/list_keep_book', action: '/keep', kind: 'book',
+      parameters: ['kind', 'itemId'], state: 'data.stage', match: { root: '/books', detail: '/lookup', source_key: 'bookId', listing_key: 'id' }, ambiguous: false }],
+    journeys: [{ label: '文章收藏', last_code: '400', query_only: true, discovered: true, listing: '/articles', support: 0 },
+      { label: '商品清单', transitions: 3, confirmed: true, neighbors: ['标签清单'], services: ['shop.json', 'stock.json'], support: 3, active: ['name'], candidates: ['name', 'title'], witnesses: ['展示状态'] }],
   references: [{ service: 'other', method: '?', path: '/list', source: 'client' }],
   generation: 3, primary: 'shop.json', eligible: ['/items', '/details'],
   links: [{
@@ -74,6 +77,13 @@ it('explicitly authorizes a batch, retains existing links and confirms revocatio
 
 it('explains cross-service scope, independent evidence and outstanding candidates', async () => {
   show()
+  fireEvent.click(screen.getByText(/自动发现的流程候选/))
+  expect(screen.getByText(/bookId → id/)).toBeTruthy()
+  expect(screen.getByText(/上次业务状态 400/)).toBeTruthy()
+  expect(screen.getByText(/已验证并复用.*未加入 → 已加入 → 已恢复/)).toBeTruthy()
+  expect(screen.getByText(/自动复查.*标签清单/)).toBeTruthy()
+  expect(screen.getByText(/契约自动发现 · 仅查询/)).toBeTruthy()
+  expect(screen.queryByText(/文章收藏，写入/)).toBeNull()
   expect(screen.getByText('商品清单 · 3 个独立对象')).toBeTruthy()
   expect(screen.getByText(/关联服务检查 · 展示状态/)).toBeTruthy()
   expect(screen.getByText(/复用字段 · name.*待验证 · title/)).toBeTruthy()

@@ -113,7 +113,13 @@ def _invalid_number(_: str) -> NoReturn:
     raise Missing("响应中包含无效数字")
 
 
-def _response(response: httpx.Response, limit: int) -> tuple[Any, str, int]:
+class BusinessStatus(Missing):
+    def __init__(self, code):
+        self.code = code
+        super().__init__("业务响应状态异常")
+
+
+def _response(response: httpx.Response, limit: int, *, business_envelope: bool = False) -> tuple[Any, str, int]:
     if response.status_code != 200 or "content-range" in response.headers:
         raise Missing(f"只读请求没有完整成功（HTTP {response.status_code}）")
     if "json" not in response.headers.get("content-type", "").lower():
@@ -134,10 +140,16 @@ def _response(response: httpx.Response, limit: int) -> tuple[Any, str, int]:
             raise Missing("服务返回错误，无法验证业务字段")
         if any(data.get(k) is True for k in ("partial", "truncated", "is_truncated")):
             raise Missing("数据源标记为不完整")
-        if ("data" in data or "message" in data) and any(
+        if (business_envelope or "data" in data or "message" in data) and any(
             str(data.get(k, "")).isdigit() and str(data[k]) not in ("0", "200") for k in ("code", "status")
         ):
-            raise Missing("业务响应状态异常")
+            raise BusinessStatus(
+                next(
+                    data[k]
+                    for k in ("code", "status")
+                    if str(data.get(k, "")).isdigit() and str(data[k]) not in ("0", "200")
+                )
+            )
     return data, hashlib.sha256(raw).hexdigest(), len(raw)
 
 

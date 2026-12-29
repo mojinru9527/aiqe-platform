@@ -1395,6 +1395,21 @@ def journey(workspace, monkeypatch, tmp_path):
         "/leave": {"post": op({})},
         "/profile": {"get": op({"type": "object", "properties": {"member": text}}, "member")},
         "/saved": {"post": op(page, "page", "size")},
+        "/saved_item": {"post": op(page, "page", "size")},
+        "/saved_items": {"post": op(page, "page", "size")},
+        "/saved_note": {
+            "post": op(
+                {
+                    "type": "object",
+                    "properties": {
+                        "records": {"type": "array", "items": {"type": "object", "properties": {"id": text}}}
+                    },
+                },
+                "page",
+                "size",
+            )
+        },
+        "/switch": {"post": op({"type": "object", "properties": {"stage": text}}, "skuId", "kind")},
         "/toggle": {"post": op({"type": "object", "properties": {"status": text}}, "skuId")},
     }
     docs["members.json"] = json.dumps({"swagger": "2.0", "paths": paths})
@@ -1445,6 +1460,7 @@ def journey(workspace, monkeypatch, tmp_path):
     monkeypatch.setenv(config["credentials_env"], json.dumps([{"role": "first"}, {"role": "second"}]))
     monkeypatch.setattr(journey_runner, "api_connection", lambda url, *args: (url, {}))
     calls = []
+    secondary = set()
     owned = {"SKU-5"}
     sessions = set()
     fault = set()
@@ -1480,8 +1496,13 @@ def journey(workspace, monkeypatch, tmp_path):
             return reply("side-effect" in fault and len(owned) > 1)
         if path == "profile":
             return reply({"member": actor[-3:] if "wrong-user" not in fault else "other"})
-        if path == "saved":
-            rows = [dict(r) for r in records if r["skuId"] in owned] if actor.endswith("first") else []
+        if path == "saved_note":
+            return httpx.Response(200, json={"status": 400, "msg": "internal detail"})
+        if path in ("saved", "saved_item", "saved_items"):
+            current = secondary if path == "saved_items" else owned
+            rows = [dict(r) for r in records if r["skuId"] in current] if actor.endswith("first") else []
+            if "coupled" in fault and path == "saved_items" and len(owned) > 1:
+                rows = [dict(records[2])]
             if "shared" in fault and len(owned) > 1 and actor.endswith("second"):
                 rows = [dict(records[0])]
             if "missing" in fault:
@@ -1491,6 +1512,16 @@ def journey(workspace, monkeypatch, tmp_path):
                 for row in rows:
                     row["name"] = "different"
             return reply({"records": rows, "total": len(rows) + int("partial" in fault)})
+        if path == "switch":
+            assert actor.endswith("first")
+            bucket = secondary if url.params["kind"] == "Items" else owned
+            key = url.params["skuId"]
+            assert key != "SKU-5" or bucket is secondary
+            if key in bucket:
+                bucket.remove(key)
+                return reply({"stage": "removed"})
+            bucket.add(key)
+            return reply({"stage": "surprise" if "drift" in fault else "added"})
         assert path == "toggle" and actor.endswith("first")
         key = url.params["skuId"]
         assert key != "SKU-5"
@@ -1601,3 +1632,147 @@ def test_journey_requires_explicit_authorization_and_preserves_prior_state(journ
     monkeypatch.delenv("QA_AGENT_JOURNEY_POLICY")
     n = len(calls)
     assert confirm(initial)["report"]["release_verdict"] == "NEEDS_INFO" and len(calls) == n
+
+
+@pytest.fixture
+def discovered_journeys(journey, tmp_path):
+    import json
+
+    file = tmp_path / "policy.json"
+    config = json.loads(file.read_text())[0]
+    config.pop("flows")
+    config["families"] = [
+        dict(
+            service="members.json",
+            listing_prefix="/saved_",
+            listing_method="POST",
+            toggle="/switch",
+            selector="kind",
+            members={"Item": "商品收藏", "Items": "商品关注"},
+            queries={"Note": "笔记收藏"},
+        )
+    ]
+    file.write_text(json.dumps([config]))
+    return journey
+
+
+def test_graph_learns_codebook_cross_collection_guards_and_restoration(discovered_journeys):
+    run, confirm, view, calls, owned, sessions, fault = discovered_journeys
+    assert view()["discovered"] and view()["listing_key"] == "skuId"
+    first = run("请按项目知识图谱自动选择两个关联流程，写入并回滚")
+    binding = first["session"]["planning_provenance"]["business_binding"]
+    assert len(binding["relations"]) == 2 and binding["selection"] and not calls
+    assert [x["depends_on"] for x in binding["steps"]] == [None, *range(1, len(binding["steps"]))]
+    result = confirm(first)
+    assert result["report"]["release_verdict"] == "GO"
+    assert view()["transitions"] == 1 and not view()["confirmed"]
+    repeat = confirm(run("请跨服务商品收藏编号 SKU-0 写入并回滚"))
+    assert repeat["report"]["release_verdict"] == "GO" and view()["transitions"] == 1
+    second = confirm(run("换一个对象再测，写入并回滚", parent_run_id=result["run_id"]))
+    assert second["report"]["release_verdict"] == "GO"
+    assert view()["confirmed"] and view()["neighbors"] == ["商品关注"]
+    calls.clear()
+    replay = confirm(run("请跨服务商品收藏写入并回滚，复用已学状态机"))
+    assert "恢复结果持久化" in str(replay["report"]) and replay["report"]["release_verdict"] == "GO"
+    assert calls.count("saved_items") == 6
+    assert view()["support"] == 3 and owned == {"SKU-5"} and not sessions
+    fault.add("drift")
+    assert confirm(run("请跨服务商品收藏写入并回滚"))["report"]["release_verdict"] == "NO_GO"
+    assert view()["drift"] and view()["support"] == 3 and owned == {"SKU-5"}
+    calls.clear()
+    assert run("请跨服务商品收藏写入并回滚")["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not calls
+
+
+def test_graph_stops_on_cross_collection_effect_and_skips_later_writes(discovered_journeys):
+    run, confirm, view, calls, owned, sessions, fault = discovered_journeys
+    fault.add("coupled")
+    snap = confirm(run("依次测试商品收藏和商品关注，写入并回滚"))
+    assert snap["report"]["release_verdict"] == "NO_GO"
+    assert calls.count("switch") == 2 and not sessions and owned == {"SKU-5"}
+    assert view()["transitions"] == 0 and view()["support"] == 0
+
+
+def test_graph_refuses_ungranted_mixed_actions_and_surfaces_business_status(discovered_journeys):
+    run, _, view, calls, _, sessions, _ = discovered_journeys
+    for query in [
+        "依次商品收藏和笔记收藏写入并回滚",
+        "商品收藏和商品关注写入并回滚",
+        "依次商品关注和商品收藏写入并回滚编号 SKU-0",
+        "跨服务笔记收藏写入并回滚",
+        "依次商品收藏和商品关注写入并回滚并付款",
+        "按项目知识图谱自动选择两个关联流程写入",
+    ]:
+        snapshot = run(query)
+        assert (snapshot["report"] or {}).get("release_verdict") == "NEEDS_INFO", query
+    assert not calls
+    result = run("请跨服务依次只读查询笔记收藏和商品收藏")
+    assert result["report"]["release_verdict"] == "NEEDS_INFO"
+    assert "业务状态 400" in str(result["report"]) and "internal detail" not in str(result)
+    assert "saved_item" not in calls and not sessions and not view()["support"]
+    failed = run("请跨服务只读查询笔记收藏，预期业务成功")
+    assert failed["report"]["release_verdict"] == "NO_GO"
+    assert "业务状态 400" in str(failed["report"]) and "internal detail" not in str(failed)
+    assert run("请跨服务只读查询商品收藏，预期业务成功")["report"]["release_verdict"] == "GO"
+    assert "switch" not in calls and not sessions and not view()["support"]
+
+
+def test_graph_revalidates_whole_plan_before_io(discovered_journeys, tmp_path):
+    import json
+
+    run, confirm, _, calls, *_ = discovered_journeys
+    snap = run("请跨服务依次测试商品收藏、商品关注，写入并回滚")
+    file = tmp_path / "policy.json"
+    policies = json.loads(file.read_text())
+    del policies[0]["families"][0]["members"]["Items"]
+    file.write_text(json.dumps(policies))
+    assert confirm(snap)["report"]["release_verdict"] == "NEEDS_INFO" and not calls
+
+
+def test_observation_subgraph_learns_across_runs_without_collection_writes(journey):
+    run, _, view, calls, owned, sessions, _ = journey
+    initial = run("请跨服务只读查询展示状态")
+    assert initial["report"]["release_verdict"] == "GO"
+    again = run("再查上次的稳定性", parent_run_id=initial["run_id"])
+    assert again["report"]["release_verdict"] == "GO"
+    third = run("跨服务只读查询展示状态，检查两个账号的稳定性")
+    assert third["report"]["release_verdict"] == "GO"
+    assert "身份复核后" in str(third["report"])
+    assert calls.count("state") == 14 and calls.count("saved") == 6
+    assert not view()["support"] and "toggle" not in calls and not sessions and owned == {"SKU-5"}
+    n = len(calls)
+    assert run("跨服务测试展示状态，写入并回滚")["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(calls) == n
+
+
+def test_offline_discovery_finds_alias_but_never_enables_writes():
+    from types import SimpleNamespace
+    from app.qa_agent.business.journey_graph import suggestions
+
+    def operation(path, args, fields):
+        return dict(
+            method="POST",
+            path=path,
+            params=[dict(name=x, required=True, **{"in": "query"}) for x in args],
+            fields=[dict(path=x, type="string") for x in fields],
+        )
+
+    action = operation("/save", ["objectId", "kind"], ["data.stage"])
+    listing = operation("/list_save_book", ["page", "size"], ["data.records[].id", "data.records[].name"])
+    edge = dict(
+        root="/books",
+        lookup="/lookup",
+        rows="data",
+        identity="bookId",
+        foreign="bookId",
+        owner="id",
+        active=1,
+        fields=[{"reference": "main.name"}],
+    )
+    row = SimpleNamespace(documents=[dict(name="example.json", operations=[action, listing])], links=[edge])
+    result = suggestions(row)
+    assert result[0]["match"]["listing_key"] == "id" and result[0]["match"]["source_key"] == "bookId"
+    row.links.append(dict(edge, root="/featured_book"))
+    assert suggestions(row)[0]["ambiguous"] and not suggestions(row)[0]["match"]
+    listing["redline"] = True
+    assert not suggestions(row)
