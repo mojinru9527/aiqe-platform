@@ -145,7 +145,7 @@ export type VerdictRow = {
 }
 export type Evaluated = {
   journey?: { subject: string }
-  journeys?: { label: string; subject: string; path: string[]; status: string; business_code?: string }[]
+  journeys?: { label: string; subject: string; path: string[]; status: string; book?: string[]; business_code?: string }[]
   requests?: number
   rule_key?: string
   checks: VerdictRow[]
@@ -167,6 +167,10 @@ export type LearnedLink = {
 export type ContractLibrary = {
   discovery?: {
     issue?: string
+    streams?: number
+    corrections?: { label: string; revision: number; suspended: boolean; recovery: boolean; repeat: number; code?: string | null; errors: string[] }[]
+    sandbox?: string[]
+    scenarios?: string[]
     hints?: number
     faults?: number
     rejected?: number

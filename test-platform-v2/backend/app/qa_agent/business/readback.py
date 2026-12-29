@@ -110,7 +110,7 @@ def inspect_reads(trial, owners, require):
             trial.stage = name + " · 核对完整响应"
             baseline = []
             kinds = set()
-            count = 3 if learned else 2
+            count = 3 if learned or trial.plan.get("previous") else 2
             for turn in range(count):
                 for i, owner in enumerate(owners):
                     require(not trial.cancelled())
@@ -175,3 +175,11 @@ def inspect_reads(trial, owners, require):
             )
     if learned and trial.patterns != learned:
         trial.check("已学响应结构缺证", "BLOCKED")
+    if previous := trial.plan.get("previous"):
+        from app.qa_agent.business.corrections import compatible
+
+        if all(c["passed"] for c in trial.checks) and compatible(previous, trial.patterns):
+            trial.recheck = trial.patterns
+            trial.check("旧关系已暂停 · 完成独立复验，保留原失败结论", "BLOCKED")
+        else:
+            trial.check("字段类型或业务含义变化，禁止自动替换关系", "BLOCKED")

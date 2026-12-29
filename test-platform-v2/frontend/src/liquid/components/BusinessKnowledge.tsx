@@ -28,6 +28,7 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
   const query = useQuery({
     queryKey: ['liquid-business', project, scope],
     queryFn: () => businessWorkspace(scope),
+    refetchInterval: current => current.state.data?.library?.discovery?.streams ? 10000 : false,
     enabled: scope.environment === 'test',
     retry: false,
   })

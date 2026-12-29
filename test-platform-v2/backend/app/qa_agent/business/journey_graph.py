@@ -167,7 +167,12 @@ def compile_steps(nodes, writing, witnesses):
     steps = []
     for node in nodes:
         label = node["label"]
-        chain = ["登录并核对两账号", "读取完整集合"]
+        chain = ["登录并核对两账号"]
+        if node.get("recovery"):
+            chain.append("连续失败后独立复核两账号身份")
+        if node.get("log_errors"):
+            chain.append("比对原失败追踪 · " + "、".join(node["log_errors"]))
+        chain.append("读取完整集合")
         if witnesses:
             chain.append("核对" + "、".join(w.label for w in witnesses))
         if writing:
