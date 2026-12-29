@@ -16,6 +16,8 @@ from app.core.exceptions import APIException
 from app.models.qa_governance import QaKnowledgeFeedbackLog as Signal
 from app.qa_agent.business.contracts import Definition, SUBJECT
 from app.qa_agent.business.library import lookup
+from app.qa_agent.business.live_logs import Stream
+from app.qa_agent.business.corrections import reduce_history
 from app.qa_agent.business.journey_graph import compile_steps, learned_machine
 from app.qa_agent.business.registry import dependency_digest, invalid
 from app.qa_agent.code_sandbox import build_guard_from_pack
@@ -93,6 +95,8 @@ class Family(Contract):
 
 
 class Discovery(Contract):
+    streams: dict[str, Stream] = Field(default_factory=dict, max_length=12)
+    sandbox: bool = False
     reads: dict[str, list[Route]] = Field(default_factory=dict, max_length=12)
     evidence: str | None = None
 
@@ -346,12 +350,10 @@ def history(db, scope, key):
     machine = learned_machine(successful)
     if any(e.get("drift") for e in events):
         machine.update(conflict=True, signals=[], neighbors={})
-    patterns = []
-    proven = [e["patterns"] for e in events if e["status"] == "PASS" and e.get("patterns")]
-    if len(proven) >= 2 and proven[-1] == proven[-2]:
-        patterns = proven[-1]
+    books = [event["book"] for event in events if event.get("book") and event["status"] == "PASS"]
     return dict(
-        patterns=patterns,
+        book_path=books[0] if len(books) >= 2 and all(v == books[0] for v in books) else [],
+        **reduce_history(events),
         traces={e["subject"]: e["path"] for e in successful if e.get("path")} if not machine["conflict"] else {},
         machine=machine,
         reads=sum(1 for e in events if e.get("observed") and e["status"] == "PASS"),
@@ -422,19 +424,19 @@ def _normalize_request(query: str, flows: list[Membership]) -> str:
 def decide_journey(db, scope, pack, query, context, targets):
     follow = bool(context.get("parent_run_id") and str(context.get("rule_key", "")).startswith("journey_"))
     if not follow and not re.search(
-        "知识图谱|状态机|跨服务|鉴权流程|回滚|恢复原状|只读|只查|复盘|收藏|关注|订阅", query
+        "交易沙箱|知识图谱|状态机|跨服务|鉴权流程|回滚|恢复原状|只读|只查|复盘|收藏|关注|订阅", query
     ):
         return None
     try:
         grant = policy(scope, db)
         if not grant:
-            return {"error": "当前项目版本尚未绑定跨服务测试授权"} if "跨服务" in query else None
+            return {"error": "当前项目版本尚未绑定跨服务测试授权"} if re.search("交易沙箱|跨服务", query) else None
         original = query
         query = _normalize_request(query, grant.flows)
         if (
             not follow
             and not any(w.label in query for w in grant.witnesses)
-            and not re.search("知识图谱|状态机|跨服务|只读|只查|复盘", query)
+            and not re.search("交易沙箱|知识图谱|状态机|跨服务|只读|只查|复盘", query)
             and not any(f.label in query for f in grant.flows)
         ):
             return None
@@ -444,6 +446,13 @@ def decide_journey(db, scope, pack, query, context, targets):
         from app.qa_agent.business.journey_graph import choose_pair
 
         pack = attach(db, scope, pack)
+        if "交易沙箱" in original or (follow and context["rule_key"].startswith("journey_sandbox:")):
+            from app.qa_agent.business.transaction_book import sandbox_plan
+            from app.qa_agent.business.process_graph import evidence
+
+            if not grant.discovery or not grant.discovery.sandbox:
+                invalid("本项目未启用隔离交易沙箱")
+            return sandbox_plan(db, scope, grant, pack, evidence(grant, lookup(db, scope), scope), original, context)
         found = [f for f in grant.flows if f.label in query]
         automatic = "自动选择两个关联流程" in query and "知识图谱" in query
         if automatic:
@@ -490,7 +499,10 @@ def decide_journey(db, scope, pack, query, context, targets):
         expect_success = "预期业务成功" in query
         if writing and expect_success:
             invalid("请将鉴权读取成功断言与写入分开验证")
-        text = query.replace("预期业务成功", "")
+        with_log = "结合失败日志" in query
+        if with_log and writing:
+            invalid("失败日志只能用于只读复查")
+        text = query.replace("预期业务成功", "").replace("结合失败日志", "")
         for item in found:
             if text.count(item.label) > 1:
                 invalid("请勿在同一计划中重复操作同一集合")
@@ -537,8 +549,21 @@ def decide_journey(db, scope, pack, query, context, targets):
                     support=state["support"],
                     signals=machine["signals"] if writing else [],
                     neighbors=peers,
+                    recovery=bool(not writing and state["recovery"]),
                 )
             )
+            if with_log:
+                from app.qa_agent.business.live_logs import match
+
+                prior = state["latest"]
+                if (
+                    not prior
+                    or prior["route"] != [flow.service, flow.listing_method, flow.listing]
+                    or not (errors := match(grant, prior))
+                ):
+                    invalid("原失败请求暂无匹配日志，未用历史同类异常替代")
+                nodes[-1]["log_errors"] = errors
+                nodes[-1]["log_key"] = prior["correlation"]
             for item in spec["sources"]:
                 if writing or item["name"] not in ("写入", "恢复", "候选", "详情"):
                     sources.append(dict(item, name=flow.label + " · " + item["name"]))
@@ -574,7 +599,7 @@ def decide_journey(db, scope, pack, query, context, targets):
         )
         rest = re.sub(
             r"跨服务|鉴权流程|身份|账号隔离|隔离|登录|退出|权限|鉴权|完整流程|业务流程|保持不变|不变|是否|"
-            r"只读|查询|再查|上次|上一个|换一个|另一个|对象|随机|自动|选择|编号|写入|新增|添加|回滚|恢复原状|"
+            r"只读|复查|查询|再查|上次|上一个|换一个|另一个|对象|随机|自动|选择|编号|写入|新增|添加|回滚|恢复原状|"
             r"仅自己可见|另一个账号看不到|其他账号不可见|自己能看到|然后|最后|重新|再测|验证|测试|核对|检查|执行|请|帮我|流程|状态|列表|持久化|一致性|一致|并且|并|和|与|后|再|的|[，。、\s：:]",
             "",
             text,
@@ -665,11 +690,15 @@ def record(db, scope, run_id, binding, result):
             if fact["subject"]
             else fact["label"] + " · 鉴权读取"
         )
-        if fact.get("patterns"):
+        if fact.get("book"):
+            title = f"{fact['label']} · 已通过 {state['reads']} 轮隔离事务检查"
+            if state["book_path"]:
+                title += "，后续比对状态路径并增加幂等重放"
+        elif fact.get("patterns"):
             title += f"，完成 {state['reads']} 轮只读核对"
             if state["patterns"]:
                 title += "，后续复用响应结构并增加一次回读"
-        elif fact.get("observed"):
+        elif fact.get("observed") and not fact.get("read_scope"):
             title += f"，已完成 {state['reads']} 轮稳定性核对"
             if state["reads"] >= 2:
                 title += "，后续增加身份复核后再次取证"
@@ -683,5 +712,11 @@ def record(db, scope, run_id, binding, result):
             title += "，后续同时复查" + "、".join(state["machine"]["neighbors"])
         if fact["status"] != "PASS":
             title = "本次未通过，未增加正向样本。" + title
+        if state["previous"]:
+            title += " · 已暂停旧结构，需两轮独立复验"
+        elif state["revision"]:
+            title += f" · 已校正响应结构 {state['revision']} 次"
+        if state["recovery"]:
+            title += " · 已启用身份对照，连续两轮恢复后解除"
         events.append({"kind": "verified" if fact["status"] == "PASS" else "drift", "title": title})
     return events

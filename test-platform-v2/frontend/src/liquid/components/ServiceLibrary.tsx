@@ -12,6 +12,24 @@ function Discovery({ data }: { data: NonNullable<ContractLibrary['discovery']> }
   return <section className="space-y-2 break-words" aria-label="业务逻辑发现">
     <h4 className="font-medium">业务逻辑发现</h4>
     <p>源码匹配 {data.hints} 个操作 · 历史异常 {data.faults} 类 · 排除 {data.rejected} 条不完整或不一致的轨迹</p>
+    {!!data.streams && <p>已配置 {data.streams} 个日志来源 · 仅按请求追踪与时间窗口关联</p>}
+    {!!data.corrections?.length && <section aria-label="纠错与日志" className="space-y-2">
+      <h5 className="font-medium">纠错与日志</h5>
+      {data.corrections.map((c, i) => <article key={c.label + i} className="glass-sub rounded-xl p-3">
+        <strong>{c.label}</strong>
+        {c.code && <p>最近业务错误 {c.code} · 当前连续 {c.repeat} 次</p>}
+        {c.errors.length > 0 && <p>已匹配失败请求日志 · {c.errors.join('、')}</p>}
+        {c.recovery && <p>已增加身份对照 · 连续两轮通过后解除</p>}
+        {c.suspended && <p>旧结构已暂停 · 等待两轮独立复验</p>}
+        {!!c.revision && <p>已校正响应结构 {c.revision} 次</p>}
+      </article>)}
+    </section>}
+    {data.sandbox?.map(name => <article key={name} className="glass-sub rounded-xl p-3">
+      <strong>交易沙箱 · {name}</strong>
+      <p>在独立数据库中操作测试资金与库存，不向交易服务发送请求。</p>
+      <p>{data.scenarios?.join('、')}</p>
+      <p>试试「请在交易沙箱验证{name}发放失败后补偿」</p>
+    </article>)}
     {!!data.reads?.length && <p>可只读核对 · {data.reads.join('、')}</p>}
     {data.candidates?.map(item => <article className="glass-sub rounded-xl p-3" key={item.name}>
       <strong>源码候选 · {item.name}</strong>

@@ -1517,7 +1517,7 @@ def journey(workspace, monkeypatch, tmp_path):
         if path == "profile":
             return reply({"member": actor[-3:] if "wrong-user" not in fault else "other"})
         if path == "saved_note":
-            return httpx.Response(200, json={"status": 400, "msg": "internal detail"})
+            return httpx.Response(200, json={"status": 400, "traceId": "testTrace0001", "msg": "internal detail"})
         if path in ("saved", "saved_item", "saved_items"):
             current = secondary if path == "saved_items" else owned
             rows = [dict(r) for r in records if r["skuId"] in current] if actor.endswith("first") else []
@@ -2037,3 +2037,259 @@ def test_evidence_read_only_onboarding_without_any_write_or_membership(evidence_
     count = len(calls)
     assert run("请跨服务添加商品清单并回滚")["report"]["release_verdict"] == "NEEDS_INFO"
     assert len(calls) == count
+
+
+def test_feedback_suspends_rechecks_and_rebinds_without_rewriting_failed_verdict(evidence_setup, workspace):
+    (run, _, _, calls, _, sessions, fault), _, _ = evidence_setup
+    q = "请只读核对审核阶段"
+    for _ in range(2):
+        assert run(q)["report"]["release_verdict"] == "GO"
+    from sqlalchemy import select
+    from app.qa_agent.business.journeys import Signal
+    from app.qa_agent.business.discovery import describe_evidence
+    from app.qa_agent.business.registry import resolve
+
+    db, scope, *_ = workspace
+    for old in db.scalars(select(Signal).filter_by(project_id=scope.project_id, item_type="journey")):
+        old.payload_json = {k: v for k, v in old.payload_json.items() if k != "feedback_scope"}
+    db.commit()
+    fault.add("holder")
+    drift = run(q)
+    assert describe_evidence(db, scope, resolve(db, scope))["corrections"][0]["suspended"]
+    assert drift["report"]["release_verdict"] == "NO_GO"
+    for _ in range(2):
+        probe = run(q)["report"]
+        assert probe["release_verdict"] == "NEEDS_INFO"
+        assert "独立复验" in str(probe)
+    assert "已校正响应结构" in str(probe)
+    result = run(q)["report"]
+    assert result["release_verdict"] == "GO" and "复用已学结构" in str(result)
+    assert "data · str" in str(result)
+    assert describe_evidence(db, scope, resolve(db, scope))["corrections"][0]["revision"] == 1
+    assert drift["report"]["release_verdict"] == "NO_GO" and not sessions
+    assert calls.count("opaque") == 32
+
+
+def test_feedback_repeated_fault_and_recovery(evidence_setup):
+    (run, _, _, calls, _, _, fault), _, _ = evidence_setup
+    q = "请只读核对审核阶段"
+    fault.add("negative")
+    for n in (2, 2, 4):
+        calls.clear()
+        failed = run(q)["report"]
+        assert failed["release_verdict"] == "NEEDS_INFO" and "业务状态 -1" in str(failed)
+        assert calls.count("profile") == n
+    fault.clear()
+    for n in (4, 4, 2):
+        calls.clear()
+        assert run(q)["report"]["release_verdict"] == "GO"
+        assert calls.count("profile") == n
+
+
+def test_feedback_rejects_semantic_drift_and_incomplete_repairs():
+    from app.qa_agent.business.corrections import reduce_history
+
+    old = ["one · detail · int"]
+    base = [dict(status="PASS", patterns=old)] * 2 + [dict(status="FAIL", envelope_drift=True)]
+    probe = dict(status="BLOCKED", recheck=["one · data · int"])
+    for more in (
+        [dict(status="BLOCKED", recheck=["one · data · str"])] * 2,
+        [probe, dict(status="BLOCKED"), probe],
+        [probe, dict(status="FAIL", recheck=probe["recheck"])],
+        [probe, dict(status="BLOCKED", recheck=old)],
+    ):
+        state = reduce_history(base + more)
+        assert state["previous"] == old and not state["patterns"] and not state["revision"]
+
+
+@pytest.mark.parametrize(
+    ("case", "phase"),
+    [
+        ("stock", "rejected-stock"),
+        ("balance", "rejected-balance"),
+        ("interrupt", "rolled-back"),
+        ("refund", "refunded"),
+        ("duplicate", "refunded"),
+        ("compensate", "compensated"),
+    ],
+)
+def test_book_verifies_sql_commits_rollbacks_and_idempotence(case, phase):
+    from app.qa_agent.business.transaction_book import run_book
+
+    result = run_book(dict(sandbox=case, reads=2, label="订单", key="local"), lambda: False)
+    proof = result["business_result"]
+    assert result["teardown_verified"] and result["outcome"] == "PASS"
+    assert phase in proof["journey"]["book"] and proof["requests"] == 0
+    assert "重放后账本" in str(proof["checks"])
+
+
+def test_book_detects_corruption_and_cancellation(monkeypatch):
+    from app.qa_agent.business import transaction_book as book
+
+    original = book._reverse
+
+    def damaged(db, price, end):
+        ok = original(db, price, end)
+        with db:
+            db.execute("UPDATE wallet SET amount=amount+1 WHERE id='control'")
+        return ok
+
+    monkeypatch.setattr(book, "_reverse", damaged)
+    plan = dict(sandbox="refund", reads=0, label="订单", key="local")
+    assert book.run_book(plan, lambda: False)["outcome"] == "FAIL"
+    assert book.run_book(plan, lambda: True)["outcome"] == "BLOCKED"
+
+
+def test_book_requires_scope_and_reuses_verified_runs_without_network(evidence_setup, tmp_path):
+    import json
+
+    (run, _, _, calls, _, _, _), src, data = evidence_setup
+    q = "请在交易沙箱验证toggle发放失败后补偿"
+    assert run(q)["report"]["release_verdict"] == "NEEDS_INFO"
+    config = tmp_path / "policy.json"
+    [policy] = json.loads(config.read_text())
+    policy["discovery"]["sandbox"] = True
+    config.write_text(json.dumps([policy]))
+    for path in ("/offers", "/price", "/toggle"):
+        data["hints"].append(
+            dict(
+                service="members.json",
+                path=path,
+                method="POST" if path == "/toggle" else "GET",
+                handler="handle",
+                stores=["StockService"],
+                outcomes=["Stock.None"] if path == "/toggle" else [],
+            )
+        )
+    src.write_text(json.dumps(data))
+    for _ in range(3):
+        first = run(q)
+        assert first["report"]["release_verdict"] == "GO", first["session"]["sub_goals"][0].get("block_reason")
+    assert "重放后账本" in str(first["report"]) and "复核历史状态转换顺序一致" in str(first["report"])
+    assert run(q + "并真实支付")["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not calls
+
+
+def _log_config(tmp_path):
+    import json
+    from app.qa_agent.business.journeys import Policy
+
+    [raw] = json.loads((tmp_path / "policy.json").read_text())
+    raw["discovery"]["streams"] = {
+        "members.json": dict(
+            index="stage-*",
+            environment="qa",
+            cache=str(tmp_path / "logs.db"),
+            endpoint="https://logs.example.test",
+            key_env="QA_LOG_KEY_TEST",
+        )
+    }
+    return Policy.model_validate(raw)
+
+
+def test_log_projection_matches_only_exact_trace_scope_and_time(evidence_setup, tmp_path):
+    import time
+    from datetime import datetime, UTC
+    from app.qa_agent.business.discover_reader import ingest_rows
+    from app.qa_agent.business.live_logs import match, namespace, correlation
+
+    grant = _log_config(tmp_path)
+    service = "members.json"
+    trace = "abc12345xyz"
+    row = [datetime.now(UTC).isoformat(), "qa", trace, "GET /opaque StateException private-value"]
+    fact = dict(
+        stream=service,
+        namespace=namespace(grant, service),
+        at=int(time.time()),
+        correlation=correlation(grant, service, "GET", "/opaque", trace),
+    )
+    assert not match(grant, fact)
+    assert ingest_rows(grant, service, [row, row]) == 1
+    assert ingest_rows(grant, service, [row]) == 0
+    assert match(grant, fact) == ["StateException"]
+    assert not match(grant, dict(fact, at=fact["at"] - 600))
+    assert not match(grant, dict(fact, correlation=correlation(grant, service, "POST", "/opaque", trace)))
+    assert not match(grant, dict(fact, correlation=correlation(grant, service, "GET", "/offers", trace)))
+    assert (
+        ingest_rows(
+            grant, service, [[row[0], "prod", "anothertrace", row[3]], row[:3] + ["GET /opaque /offers OtherException"]]
+        )
+        == 0
+    )
+    grant.project_id += 1
+    assert not match(grant, fact)
+    stored = (tmp_path / "logs.db").read_bytes()
+    assert trace.encode() not in stored and b"private-value" not in stored
+
+
+def test_log_search_filters_environment_and_rejects_partial_pages(evidence_setup, tmp_path, monkeypatch):
+    import httpx
+    import json
+    from datetime import UTC, datetime
+    from app.qa_agent.business.live_logs import collect
+
+    cfg = _log_config(tmp_path)
+    monkeypatch.setenv("QA_LOG_KEY_TEST", "test-reader")
+    source = {
+        "fields": {"log_env": "qa"},
+        "traceId": "abcdefgh1234",
+        "@timestamp": datetime.now(UTC).isoformat(),
+        "url": {"path": "/offers"},
+        "http": {"request": {"method": "GET"}},
+        "error": {"type": "QuotaException"},
+    }
+    hit = {"_source": source, "_index": "stage-2024"}
+    hits = [hit, dict(hit, _index="other"), dict(hit, _source=dict(source, fields={"log_env": "other"}))]
+    payload = {
+        "timed_out": False,
+        "_shards": {"failed": 0},
+        "hits": {"total": {"value": 3, "relation": "eq"}, "hits": hits},
+    }
+
+    def transport(request):
+        assert request.url.path == "/stage-*/_search" and request.method == "POST"
+        body = json.loads(request.content)
+        assert "msg" not in body["_source"] and body["query"]["bool"]["filter"][0] == {"term": {"fields.log_env": "qa"}}
+        return httpx.Response(200, json=payload)
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as client:
+        assert collect(client, cfg, "members.json", 0, 1) == 1
+        payload["hits"]["total"]["relation"] = "gte"
+        with pytest.raises(ValueError):
+            collect(client, cfg, "members.json", 0, 1)
+
+
+def test_log_driven_retry_needs_exact_previous_trace(discovered_journeys, tmp_path):
+    import json
+    from datetime import UTC, datetime
+    from app.qa_agent.business.discover_reader import ingest_rows
+    from app.qa_agent.business.journeys import Policy
+
+    run, _, _, calls, _, sessions, _ = discovered_journeys
+    file = tmp_path / "policy.json"
+    [raw] = json.loads(file.read_text())
+    raw["discovery"] = dict(
+        streams={"members.json": dict(index="stage-*", environment="qa", cache=str(tmp_path / "log.db"))}
+    )
+    file.write_text(json.dumps([raw]))
+    grant = Policy.model_validate(raw)
+    request = "请跨服务只读查询笔记收藏，预期业务成功"
+    for _ in range(2):
+        result = run(request)["report"]
+        assert result["release_verdict"] == "NO_GO" and "testTrace0001" not in str(result)
+    require_log = "请结合失败日志只读复查笔记收藏，预期业务成功"
+    count = len(calls)
+
+    def feed(trace):
+        return ingest_rows(
+            grant, "members.json", [[datetime.now(UTC).isoformat(), "qa", trace, "POST /saved_note LookupException"]]
+        )
+
+    assert feed("testTrace0002") == 1
+    assert run(require_log)["report"]["release_verdict"] == "NEEDS_INFO" and len(calls) == count
+    assert feed("testTrace0001") == 1
+    retry = run(require_log)
+    assert retry["report"]["release_verdict"] == "NO_GO"
+    assert "身份对照" in str(retry["report"]) or "独立复查" in str(retry["report"])
+    assert "LookupException" in str(retry["session"]["planning_provenance"]["business_binding"]["steps"])
+    assert not sessions

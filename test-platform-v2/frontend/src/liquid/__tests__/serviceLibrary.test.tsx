@@ -14,6 +14,9 @@ const library: ContractLibrary = {
     name, operations: 2, fields: 8, inputs: 1, methods: { GET: 2 }, quarantine: 0, digest: name,
   })),
   discovery: {
+    streams: 1, sandbox: ['下单'], scenarios: ['发放失败后补偿'],
+    corrections: [{ label: '库存', revision: 0, suspended: false, recovery: true, repeat: 2, code: '400', errors: ['StateException'] },
+      { label: '会员', revision: 1, suspended: true, recovery: false, repeat: 0, errors: [] }],
     hints: 3, faults: 1, rejected: 2, reads: ['订单列表'],
     candidates: [{ name: '下单', targets: ['订单列表'], outcomes: ['NoStock'] }],
     learned: [{ label: '订单列表', patterns: ['items · 完整集合'], confirmed: true }],
@@ -42,6 +45,16 @@ it('distinguishes static candidates, readback and conflicting traces', async () 
   expect(screen.getByText(/请复盘发货从待处理到签收/)).toBeTruthy()
   expect(screen.getByText(/退款 · 转换冲突/)).toBeTruthy()
   expect(screen.queryByText(/请复盘退款/)).toBeNull()
+})
+
+it('separates matched logs, suspended relationships and local transactions', async () => {
+  show()
+  expect(await screen.findByText(/已匹配失败请求日志 · StateException/)).toBeTruthy()
+  expect(screen.getByText(/已增加身份对照/)).toBeTruthy()
+  expect(screen.getByText(/旧结构已暂停/)).toBeTruthy()
+  expect(screen.getByText(/已校正响应结构 1 次/)).toBeTruthy()
+  expect(screen.getByText(/请在交易沙箱验证下单发放失败后补偿/)).toBeTruthy()
+  expect(screen.getByText(/不向交易服务发送请求/)).toBeTruthy()
 })
 
 function show() {

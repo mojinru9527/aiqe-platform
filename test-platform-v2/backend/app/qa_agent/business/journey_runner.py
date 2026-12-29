@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -64,6 +65,9 @@ class Trial:
         self.peers: list = []
         self.peer_state: dict = {}
         self.patterns: list[str] = []
+        self.fault = None
+        self.last_errors = []
+        self.recheck = []
         self.drift = False
         self.status_code = None
 
@@ -93,7 +97,22 @@ class Trial:
                     and payload.get("success") is not True
                 )
                 return None
-            payload, _, _ = _response(response, self.limit, business_envelope=True)
+            try:
+                payload, _, _ = _response(response, self.limit, business_envelope=True)
+            except BusinessStatus as exc:
+                from app.qa_agent.business.live_logs import correlation, namespace
+
+                if self.grant.discovery and not self.plan["write"] and re.fullmatch("-?[0-9]{1,6}", str(exc.code)):
+                    key = correlation(self.grant, service, method, path, exc.trace)
+                    self.fault = dict(
+                        route=[service, method, path],
+                        code=str(exc.code),
+                        stream=service,
+                        at=int(time.time()),
+                        correlation=key,
+                        namespace=namespace(self.grant, service) if key else None,
+                    )
+                raise
             require(isinstance(payload, dict) and payload.get("status", payload.get("code")) in (0, 200))
             return payload
 
@@ -247,6 +266,20 @@ class Trial:
         owners = [self.login(form) for form in forms]
         require(str(owners[0]) != str(owners[1]))
         self.check("两个独立账号登录，按登录标识回查身份一致")
+        if self.plan.get("recovery"):
+            self.stage = "连续失败后的身份对照"
+            for i, owner in enumerate(owners):
+                profile = self.call(
+                    self.auth.service,
+                    "GET",
+                    self.auth.profile,
+                    headers=self.sessions[i],
+                    params={self.auth.owner: owner},
+                )
+                require(profile["data"][self.auth.owner] == owner)
+            self.check("连续失败后独立复查两账号身份通过，仍按原业务断言判断")
+        if self.last_errors:
+            self.check("此前失败请求的追踪日志已匹配 · " + "、".join(self.last_errors))
         if self.plan.get("inspect"):
             from app.qa_agent.business.readback import inspect_reads
 
@@ -383,7 +416,12 @@ class Trial:
         except BusinessStatus as exc:
             self.status_code = str(exc.code) if re.fullmatch("-?[0-9]{1,6}", str(exc.code)) else None
             message = self.stage + " · HTTP 200，业务状态 " + (self.status_code or "异常")
-            if self.stage == "鉴权读取两个账号的完整集合" and (
+            from app.qa_agent.business.live_logs import match
+
+            exact = match(self.grant, self.fault) if self.fault else []
+            if exact:
+                message += " · 本次请求日志 " + "、".join(exact)
+            elif self.stage == "鉴权读取两个账号的完整集合" and (
                 error := self.plan.get("faults", {}).get(self.status_code)
             ):
                 message += " · 同接口同状态历史日志 " + error + "，本次原因待查"
@@ -416,7 +454,13 @@ class Trial:
                     self.check(f"账号 {i + 1} 退出或会话失效未证实", "FAIL")
         counts = Counter(c["status"] for c in self.checks)
         outcome = "FAIL" if counts["FAIL"] else "BLOCKED" if counts["BLOCKED"] else "PASS"
+        from app.qa_agent.business.corrections import scope_key
+
         fact = dict(
+            fault=self.fault if self.status_code else None,
+            feedback_scope=scope_key(self.grant) if self.grant.discovery else None,
+            envelope_drift=bool(self.drift and self.plan.get("inspect")),
+            recheck=self.recheck if outcome == "BLOCKED" and self.released else [],
             label=self.plan["label"],
             observed=bool(self.plan.get("observe") or self.plan.get("inspect")),
             patterns=self.patterns if outcome == "PASS" else [],
@@ -477,6 +521,10 @@ def run_journey(db, scope, session, plan, cancelled, *, factory=None):
     try:
         pack, grant = validate()
         require(not cancelled())
+        if plan.get("sandbox"):
+            from app.qa_agent.business.transaction_book import run_book
+
+            return run_book(plan, cancelled)
         if plan.get("replay"):
             from app.qa_agent.business.process_graph import replay_result
 
@@ -517,6 +565,18 @@ def run_journey(db, scope, session, plan, cancelled, *, factory=None):
                         os.fsync(journal.fileno())
 
                 trial = Trial(scope, pack, grant, flow, spec, {**plan, **node}, seen, client, cancelled, before_write)
+                if grant.discovery and not plan["write"]:
+                    from app.qa_agent.business.live_logs import match
+
+                    prior = history(db, scope, node["key"])["latest"]
+                    if prior:
+                        trial.last_errors = match(grant, prior)
+                    if node.get("log_errors"):
+                        require(
+                            prior
+                            and prior.get("correlation") == node["log_key"]
+                            and trial.last_errors == node["log_errors"]
+                        )
                 for name, key in node["neighbors"].items():
                     peer = entries[name]
                     related = resolve_flow(db, scope, pack, grant, peer)

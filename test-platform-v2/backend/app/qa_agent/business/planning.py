@@ -247,7 +247,7 @@ def decide(
 ) -> dict[str, Any] | None:
     """Pick one explicit definition. Ambiguity is a clarification, never a heuristic winner."""
     transport = transport_question(query)
-    if scope.environment != "test" or (transport and not re.search("只读|只查|复盘", query)):
+    if scope.environment != "test" or (transport and not re.search("只读|只查|复盘|交易沙箱", query)):
         return None
     from app.qa_agent.business.library import attach
     from app.qa_agent.business.sampled import learned_plan

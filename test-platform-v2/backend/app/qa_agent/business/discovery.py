@@ -4,6 +4,7 @@ import re
 
 from app.core.exceptions import APIException
 from app.qa_agent.business.library import lookup
+from app.qa_agent.business.corrections import insights, reduce_history
 from app.qa_agent.business.process_graph import evidence, replay_plan
 from app.qa_agent.business.registry import invalid
 from app.qa_agent.code_sandbox import build_guard_from_pack
@@ -189,15 +190,16 @@ def _learned(db, scope, grant):
     )
     entries = {}
     for fact in rows:
-        if fact.get("patterns") and fact["status"] == "PASS":
-            entries.setdefault(fact["relation"], []).append(fact)
+        entries.setdefault(fact["relation"], []).append(fact)
     return [
         dict(
             label=items[0]["label"],
-            patterns=items[0]["patterns"],
-            confirmed=len(items) >= 2 and items[1]["patterns"] == items[0]["patterns"],
+            patterns=state["patterns"] or items[0]["patterns"],
+            confirmed=bool(state["patterns"]),
         )
         for items in list(entries.values())[:20]
+        if (state := reduce_history(reversed(items)))["patterns"]
+        or (items[0].get("patterns") and not state["previous"])
     ]
 
 
@@ -280,6 +282,10 @@ def discover_plan(db, scope, pack, grant, query, context):
         if s["name"] in ("登录", "身份", "退出", "归属")
     ]
     actions = ["登录两个账号并核对身份"]
+    if state["recovery"]:
+        actions.append("连续失败后追加身份对照，保留业务断言")
+    if state["previous"]:
+        actions.append("暂停旧结构，独立复验候选响应")
     for item in ordered:
         sources.append(
             dict(service=item["service"], method="GET", path=item["path"], name=item["label"], channel="api")
@@ -307,6 +313,8 @@ def discover_plan(db, scope, pack, grant, query, context):
         inspect=ordered,
         read_scope=_read_scope(scope, grant),
         patterns=state["patterns"],
+        previous=state["previous"],
+        recovery=state["recovery"],
         reads=state["reads"],
         active=[],
         neighbors={},
@@ -352,10 +360,16 @@ def describe_evidence(db, scope, pack):
             return None
         graph = evidence(grant, lookup(db, scope), scope)
         reads = _operations(graph, grant, pack)
+        from app.qa_agent.business.transaction_book import candidates, SCENARIOS
+
         groups = _links(graph, reads)
         _with_runs(graph, db, scope, pack, grant)
         return dict(
             learned=_learned(db, scope, grant),
+            corrections=insights(db, scope, grant, _read_scope(scope, grant)),
+            streams=len(grant.discovery.streams),
+            sandbox=[obj["name"] for obj in candidates(graph, grant, pack)],
+            scenarios=list(SCENARIOS) if grant.discovery.sandbox else [],
             hints=len(graph["hints"]),
             faults=len(graph["faults"]),
             rejected=graph["rejected"],
