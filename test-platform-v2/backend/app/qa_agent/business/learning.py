@@ -370,6 +370,10 @@ def _observe(db: Session, scope: KnowledgeScope, session: Any, report: dict) -> 
     for part in report["sub_goal_results"]:
         evidence = part.get("evidence") or {}
         result = evidence.get("business_result") or {}
+        if binding.get("origin") == "journey" and result:
+            from app.qa_agent.business.journeys import record
+
+            events.extend(record(db, scope, run_id, binding, result))
         if binding.get("origin") == "sampled" and result:
             from app.qa_agent.business.sampled import reinforce
 

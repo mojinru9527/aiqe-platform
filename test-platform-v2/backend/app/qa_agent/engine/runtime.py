@@ -500,13 +500,19 @@ class AgentRuntime:
                     from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 
                     scope = KnowledgeScope(project_id, pack.slug, version_id, session.environment)
-                    res = blocked(goal.block_reason) if goal.block_reason else run_business(
-                        db, pack, scope, run_id, goal.business_plan or {}, http_client_factory=http_client_factory,
-                        cancelled=ctrl.cancel_event.is_set,
-                        progress=lambda event, index=idx: self._emit_and_buffer(
-                            run_id, "thought", {"thought": f"读取 {event['source']} · {event['path']}"}, step_index=index
-                        ),
-                    )
+                    if goal.block_reason:
+                        res = blocked(goal.block_reason)
+                    elif (goal.business_plan or {}).get("origin") == "journey":
+                        from app.qa_agent.business.journey_runner import run_journey
+                        res = run_journey(db, scope, session, goal.business_plan, ctrl.cancel_event.is_set)
+                    else:
+                        res = run_business(
+                            db, pack, scope, run_id, goal.business_plan or {}, http_client_factory=http_client_factory,
+                            cancelled=ctrl.cancel_event.is_set,
+                            progress=lambda event, index=idx: self._emit_and_buffer(
+                                run_id, "thought", {"thought": f"读取 {event['source']} · {event['path']}"}, step_index=index
+                            ),
+                        )
                 elif goal.mode == "pack_v2_scenario":
                     targets_to_run = list(goal.client_targets) if goal.client_targets else ["desktop_chromium"]
                     per_client_res: list[dict[str, Any]] = []
@@ -1187,6 +1193,11 @@ class AgentRuntime:
             if clean_data.get("state") not in ("UNDERSTAND", "CLARIFY", "PLAN_FROZEN", "EXECUTE", "TRIAGE", "REPORT", "CANCELLED"):
                 clean_data["state"] = "CLARIFY"
             session = OrchestrationSession.model_validate(clean_data)
+            if any((goal.business_plan or {}).get("origin") == "journey" for goal in session.sub_goals):
+                if session.request_context.get("user_id") != user_id:
+                    raise APIException(code=403, msg="请由任务发起人确认流程", http_status=403)
+                if answers != {"confirm_stateful_scope": "confirm_execute"}:
+                    raise APIException(code=422, msg="请明确确认受控操作范围或取消任务", http_status=422)
             # Map generic confirm=True cleanly onto any unresolved blocking questions
             if action == "confirm" and not any(q.question_id in answers for q in session.clarifications if q.blocking and not q.resolved):
                 for q in session.clarifications:

@@ -1116,12 +1116,12 @@ def _library_docs():
     }
 
 
-def _sample_fixture(workspace, fault=""):
+def _sample_fixture(workspace, fault="", docs=None):
     import httpx
     from app.qa_agent.business import library, inference
 
     db, scope, _, payload, *_ = workspace
-    snapshot = library.replace(db, scope, _library_docs(), "stock.json", "author")
+    snapshot = library.replace(db, scope, docs or _library_docs(), "stock.json", "author")
     records = [{"skuId": f"SKU-{n}", "name": f"商品{n}", "name_en": f"item {n}"} for n in range(6)]
     if fault == "duplicate":
         records[-1] = records[0]
@@ -1368,3 +1368,236 @@ def test_reference_inventory_remains_search_only_and_never_binds_to_the_test_ori
     unknown = run("请核对customerReport跨接口一致性")["report"]
     assert "other.json" not in str(unknown) and unknown["release_verdict"] == "NEEDS_INFO"
     assert not traffic
+
+
+@pytest.fixture
+def journey(workspace, monkeypatch, tmp_path):
+    import json
+    import httpx
+    from app.qa_agent.business import journey_runner, journeys, library
+    from app.qa_agent.business.registry import resolve
+
+    db, scope, run, payload, _, runtime, _ = workspace
+    docs = _library_docs()
+
+    def op(schema, *keys):
+        return {
+            "parameters": [{"in": "query", "name": key, "type": "string", "required": True} for key in keys],
+            "responses": {"200": {"schema": {"type": "object", "properties": {"data": schema}}}},
+        }
+
+    text = {"type": "string"}
+    item = {"type": "object", "properties": {"skuId": text, "name": text, "name_en": text}}
+    page = {"type": "object", "properties": {"records": {"type": "array", "items": item}}}
+    paths = {
+        "/state": {"get": op({"type": "boolean"})},
+        "/enter": {"post": op({})},
+        "/leave": {"post": op({})},
+        "/profile": {"get": op({"type": "object", "properties": {"member": text}}, "member")},
+        "/saved": {"post": op(page, "page", "size")},
+        "/toggle": {"post": op({"type": "object", "properties": {"status": text}}, "skuId")},
+    }
+    docs["members.json"] = json.dumps({"swagger": "2.0", "paths": paths})
+    sample = _sample_fixture(workspace, docs=docs)
+    services = {
+        s["name"]: dict(
+            digest=s["digest"], base="https://shop.example.test/" + ("api" if s["name"] == "stock.json" else "members")
+        )
+        for s in sample["services"]
+        if s["name"] != "other.json"
+    }
+    auth = dict(
+        service="members.json",
+        login="/enter",
+        logout="/leave",
+        profile="/profile",
+        owner="member",
+        token="ticket",
+        token_headers=["Authorization"],
+        denied_status=401,
+    )
+    flow = dict(
+        label="商品清单",
+        service="members.json",
+        catalog="/items",
+        listing="/saved",
+        listing_method="POST",
+        write="/toggle",
+        undo="/toggle",
+        param="skuId",
+        state="status",
+        present="on",
+        absent="off",
+    )
+    config = dict(
+        **vars(scope),
+        auth=auth,
+        witnesses=[dict(label="展示状态", service="members.json", path="/state", field="data")],
+        credentials_env="QA_JOURNEY_ACCOUNTS_FIXTURE",
+        executors=[3],
+        services=services,
+        flows=[flow],
+    )
+    file = tmp_path / "policy.json"
+    file.write_text(json.dumps([config]))
+    monkeypatch.setenv("QA_AGENT_JOURNEY_POLICY", str(file))
+    monkeypatch.setenv("QA_AGENT_JOURNEY_LOCKS", str(tmp_path / "locks"))
+    monkeypatch.setenv(config["credentials_env"], json.dumps([{"role": "first"}, {"role": "second"}]))
+    monkeypatch.setattr(journey_runner, "api_connection", lambda url, *args: (url, {}))
+    calls = []
+    owned = {"SKU-5"}
+    sessions = set()
+    fault = set()
+
+    def handler(req):
+        url = req.url
+        path = url.path.split("/")[-1]
+        calls.append(path)
+        assert url.host == "shop.example.test" and not req.headers.get("cookie")
+        actor = req.headers.get("authorization", "")
+
+        def reply(data):
+            return httpx.Response(200, json={"status": 200, "data": data}, headers={"Set-Cookie": "transient=ignored"})
+
+        records = payload["/api/items"]["data"]
+        if path == "items":
+            assert not actor
+            return reply(records)
+        if path == "lookup":
+            assert not actor
+            value = url.params["skuId"]
+            return reply({"id": value, "name": "商品" + value[-1], "name_en": "item " + value[-1]})
+        if path == "enter":
+            actor = "transient-" + req.read().decode().split("=")[1]
+            sessions.add(actor)
+            return reply({"member": actor[-3:], "ticket": actor})
+        if path == "leave":
+            sessions.remove(actor)
+            return reply(True)
+        if actor not in sessions:
+            return httpx.Response(200, json={"code": 401 if "logout" not in fault else 400})
+        if path == "state":
+            return reply("side-effect" in fault and len(owned) > 1)
+        if path == "profile":
+            return reply({"member": actor[-3:] if "wrong-user" not in fault else "other"})
+        if path == "saved":
+            rows = [dict(r) for r in records if r["skuId"] in owned] if actor.endswith("first") else []
+            if "shared" in fault and len(owned) > 1 and actor.endswith("second"):
+                rows = [dict(records[0])]
+            if "missing" in fault:
+                for row in rows:
+                    row.pop("name_en")
+            if "conflict" in fault:
+                for row in rows:
+                    row["name"] = "different"
+            return reply({"records": rows, "total": len(rows) + int("partial" in fault)})
+        assert path == "toggle" and actor.endswith("first")
+        key = url.params["skuId"]
+        assert key != "SKU-5"
+        adding = key not in owned
+        if adding:
+            if "unknown" in fault:
+                raise httpx.ReadTimeout("no confirmation")
+            owned.add(key)
+            if "timeout" in fault:
+                raise httpx.ReadTimeout("lost acknowledgement")
+        elif "undo" not in fault:
+            owned.remove(key)
+        return reply({"status": "on" if adding else "off"})
+
+    original = journey_runner.run_journey
+
+    def execute(*args, **kw):
+        return original(*args, **kw, factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)))
+
+    monkeypatch.setattr(journey_runner, "run_journey", execute)
+
+    def confirm(snapshot, user=3, answer="confirm_execute"):
+        assert snapshot["status"] == "AWAITING_CONFIRM"
+        rid = snapshot["run_id"]
+        runtime.intervene(
+            db,
+            project_id=1,
+            user_id=user,
+            run_id=rid,
+            action="clarify",
+            payload={"answers": {"confirm_stateful_scope": answer}},
+            sync_mode=True,
+        )
+        return runtime.get_run_snapshot(db, project_id=1, run_id=rid)
+
+    def view():
+        return journeys.describe(db, scope, resolve(db, scope))[0]
+
+    assert library.lookup(db, scope)
+    return run, confirm, view, calls, owned, sessions, fault
+
+
+def test_journey_independent_observations_and_followup(journey):
+    import json
+
+    run, confirm, view, calls, owned, sessions, fault = journey
+    q = "请跨服务测试商品清单，写入并回滚"
+    initial = run(q)
+    assert not calls and initial["session"]["risk_level"] == "L1"
+    first = confirm(initial)
+    assert first["report"]["release_verdict"] == "GO" and not first["can_crystallize"]
+    assert owned == {"SKU-5"} and not sessions and view()["support"] == 1
+    assert "transient-" not in json.dumps(first)
+    assert confirm(run(q + " 编号 SKU-0"))["report"]["release_verdict"] == "GO"
+    assert view()["support"] == 1 and not view()["active"]
+    second = confirm(run("换一个对象再测，写入并回滚", parent_run_id=first["run_id"]))
+    assert second["report"]["release_verdict"] == "GO"
+    assert view()["active"] == ["name", "name_en"] and view()["ownership"]
+    fault.add("missing")
+    third = confirm(run(q + "，核对切换账号后的归属"))
+    assert third["report"]["release_verdict"] == "NEEDS_INFO"
+    assert "切换账号后重新确认身份" in str(third["report"])
+    assert owned == {"SKU-5"} and not sessions and view()["support"] == 2
+    fault.clear()
+    fault.add("conflict")
+    assert confirm(run(q))["report"]["release_verdict"] == "NO_GO"
+    assert "name" in view()["conflicts"] and view()["active"] == ["name", "name_en"]
+
+
+@pytest.mark.parametrize(
+    "failure", ["wrong-user", "partial", "timeout", "undo", "logout", "unknown", "side-effect", "shared"]
+)
+def test_journey_fault_cleanup_and_isolation(journey, failure):
+    run, confirm, view, calls, owned, sessions, fault = journey
+    fault.add(failure)
+    result = confirm(run("跨服务商品清单写入并回滚"))
+    assert result["report"]["release_verdict"] != "GO"
+    assert view()["support"] == 0 and not sessions
+    if failure in ("wrong-user", "partial"):
+        assert "toggle" not in calls
+    if failure == "timeout":
+        assert calls.count("toggle") == 2
+    if failure != "undo":
+        assert owned == {"SKU-5"}
+    if failure in ("side-effect", "shared"):
+        assert result["report"]["release_verdict"] == "NO_GO"
+    if failure in ("logout", "undo", "unknown"):
+        assert not result["report"]["sub_goal_results"][0]["teardown_verified"]
+        n = len(calls)
+        assert run("跨服务只读查询商品清单")["report"]["release_verdict"] == "NEEDS_INFO"
+        assert len(calls) == n
+
+
+def test_journey_requires_explicit_authorization_and_preserves_prior_state(journey, monkeypatch):
+    run, confirm, view, calls, owned, sessions, _ = journey
+    for request in ("跨服务商品清单写入", "跨服务商品清单写入并回滚并检查支付", "跨服务商品清单只读写入并回滚"):
+        assert run(request)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not calls
+    initial = run("跨服务商品清单编号 SKU-5 写入并回滚")
+    with pytest.raises(APIException):
+        confirm(initial, user=7)
+    with pytest.raises(APIException):
+        confirm(initial, answer=True)
+    assert not calls
+    assert confirm(initial)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not sessions and "toggle" not in calls and owned == {"SKU-5"}
+    initial = run("跨服务商品清单写入并回滚")
+    monkeypatch.delenv("QA_AGENT_JOURNEY_POLICY")
+    n = len(calls)
+    assert confirm(initial)["report"]["release_verdict"] == "NEEDS_INFO" and len(calls) == n

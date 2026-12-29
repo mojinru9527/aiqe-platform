@@ -136,6 +136,8 @@ def load_frozen(db: Session, project_id: int, run_id: str) -> tuple[KnowledgeSco
     goals = data.get("sub_goals") or []
     if len(goals) != 1 or not goals[0].get("business_plan"):
         invalid("该任务没有单一、可重算的检查计划", 422)
+    if goals[0]["business_plan"].get("origin") == "journey":
+        invalid("鉴权流程需要新会话和重新授权，不支持录制重放", 422)
     original = FrozenPlan.model_validate(goals[0]["business_plan"])
     scope = KnowledgeScope(project_id, snap["pack_slug"], snap["version_id"], snap["environment"])
     if scope != KnowledgeScope(original.project_id, original.pack_slug, original.version_id, original.environment):

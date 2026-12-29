@@ -12,6 +12,8 @@ export type Operation = {
   auth_required?: boolean
 }
 export type Source = {
+  method?: string
+  service?: string
   name: string
   path: string
   channel?: 'web' | 'h5' | 'admin' | 'api'
@@ -117,7 +119,10 @@ export type Binding = Pick<Definition, 'title' | 'identity' | 'rule_key' | 'sour
   subject: string
   missing: string[]
   edge_ids: (number | string)[]
-  origin?: 'sampled' | 'reviewed' | 'instruction'
+  origin?: 'sampled' | 'reviewed' | 'instruction' | 'journey'
+  active?: string[]
+  support?: number
+  write?: boolean
   matched_aliases: string[]
   digest: string
 }
@@ -136,6 +141,8 @@ export type VerdictRow = {
   expected?: unknown; source?: string; field?: string; reason?: string; expected_from?: string
 }
 export type Evaluated = {
+  journey?: { subject: string }
+  requests?: number
   rule_key?: string
   checks: VerdictRow[]
   diagnostics?: Record<string, string>
@@ -154,6 +161,8 @@ export type LearnedLink = {
   fields: { field: string; reference: string }[]
 }
 export type ContractLibrary = {
+  journeys?: { label: string; issue?: string; services?: string[]; catalog?: string; listing?: string
+    support?: number; ownership?: boolean; witnesses?: string[]; active?: string[]; candidates?: string[]; conflicts?: string[] }[]
   references?: { service: string; method: string; path: string; source: 'observed' | 'client' }[]
   primary?: string; generation?: number; eligible?: string[]; links: LearnedLink[]
   services: { name: string; digest: string; methods: Record<string, number>; operations: number; fields: number; inputs: number; quarantine: number }[]

@@ -46,6 +46,8 @@ def compile_suite(js: dict, suite_id: str, name: str, description: str) -> Suite
     goals = js.get("sub_goals") or []
     if len(goals) != 1 or not goals[0].get("business_plan"):
         invalid("复合任务不可裁剪为单项业务断言", 422)
+    if goals[0]["business_plan"].get("origin") == "journey":
+        invalid("鉴权流程需要新会话和重新授权，不支持录制重放", 422)
     plan = FrozenPlan.model_validate(goals[0]["business_plan"])
     result = js["report"]["sub_goal_results"][0]["evidence"].get("business_result")
     if (

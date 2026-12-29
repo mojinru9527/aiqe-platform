@@ -253,6 +253,11 @@ def decide(
 
     pack = attach(db, scope, pack)
     context = context or {}
+    from app.qa_agent.business.journeys import decide_journey
+
+    journey = decide_journey(db, scope, pack, query, context, targets)
+    if journey:
+        return journey
     rows = list(db.scalars(scoped(scope).filter_by(status="approved").order_by(QaBusinessRevision.rule_key)))
     matched = [(row, _matches(row, query)) for row in rows]
     matched = [(row, words) for row, words in matched if words]
@@ -345,7 +350,8 @@ def apply_decision(session: Any, decision: dict, provenance: dict) -> None:
     from app.qa_agent.orchestrator import ClarificationQuestion, SubGoalSpec, _compute_plan_digest
 
     session.clarifications = []
-    session.risk_level = "L0"
+    journey = (decision.get("plan") or {}).get("origin") == "journey"
+    session.risk_level = "L1" if journey else "L0"
     session.sub_goals = []
     provenance["mode"] = "BUSINESS_CHECK"
     provenance["business_binding"] = decision.get("business_binding", {})
@@ -368,6 +374,8 @@ def apply_decision(session: Any, decision: dict, provenance: dict) -> None:
                 sub_goal_id="SG-01",
                 title=binding.get("title") or "核对业务依赖",
                 mode="business_check",
+                risk_level=session.risk_level,
+                requires_teardown=journey,
                 target_ref=f"business:{binding.get('rule_key', 'unresolved')}",
                 client_targets=session.client_targets,
                 original_instruction=session.instruction,
@@ -376,11 +384,23 @@ def apply_decision(session: Any, decision: dict, provenance: dict) -> None:
             )
         ]
         provenance["rationale"] = decision.get("error") or (
-            "按跨对象样本验证的关系检查一致性"
+            "按已授权服务核验账号归属与恢复结果"
+            if journey
+            else "按跨对象样本验证的关系检查一致性"
             if binding.get("origin") == "sampled"
             else "按本次明示的预期值校验对象和字段"
             if not binding.get("revision")
             else "沿已批准的关系取证并逐项核对"
         )
+    if journey and decision["plan"]["write"]:
+        session.state = "CLARIFY"
+        session.clarifications = [
+            ClarificationQuestion(
+                question_id="confirm_stateful_scope",
+                prompt=f"仅在 test 环境执行{binding['title']}，使用独立账号核对持久化、隔离和恢复。是否确认？",
+                options=["confirm_execute"],
+                blocking=True,
+            )
+        ]
     session.planning_provenance = provenance
     session.plan_digest = _compute_plan_digest(session)

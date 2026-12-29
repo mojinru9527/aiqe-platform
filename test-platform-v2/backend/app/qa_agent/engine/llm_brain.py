@@ -533,6 +533,21 @@ def plan_mission_with_knowledge(
         base_prov["degraded_reason"] = "触发生产只读保护门禁，未交由 LLM 改写计划"
         return baseline, base_prov
 
+    # Bind a signed-off service flow before asking the operator to confirm its exact scope.
+    if db is not None and environment == "test" and any(
+        q.question_id == "confirm_stateful_scope" for q in baseline.clarifications
+    ):
+        from app.qa_agent.business.journeys import decide_journey
+        from app.qa_agent.business.planning import apply_decision
+        from app.qa_agent.engine.knowledge_scope import KnowledgeScope
+
+        scope = KnowledgeScope(project_id, pack.slug, version_id, environment)
+        if any(word in instruction for word in ("跨服务", "回滚", "恢复原状", "收藏", "关注", "订阅")) or str((request_context or {}).get("rule_key", "")).startswith("journey_"):
+            decision = decide_journey(db, scope, pack, instruction, request_context or {}, client_targets)
+            if decision:
+                apply_decision(baseline, decision, base_prov)
+                return baseline, base_prov
+
     if db is not None and not any(q.blocking and not q.resolved and q.question_id in (
             "confirm_prod_canary", "confirm_stateful_scope") for q in baseline.clarifications):
         from app.qa_agent.business.planning import apply_decision, decide

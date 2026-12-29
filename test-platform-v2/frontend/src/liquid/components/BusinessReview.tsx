@@ -33,7 +33,7 @@ export function Relations({ rule }: { rule: Binding | Definition }) {
       {Object.entries(rule.applies ?? {}).map(([k, v]) => <code key={k}> · {k} = {display(v)}</code>)}
     </p>
     {rule.sources.map(s => <div key={s.name} className="glass-sub space-y-1 rounded-xl px-3 py-2">
-      <p className="break-all"><strong>{s.name}</strong> · {!s.channel || s.channel === 'api' ? 'GET' : s.channel} {s.path} {s.auth_profile}</p>
+      <p className="break-all"><strong>{s.name}</strong> · {s.service} {s.method || (!s.channel || s.channel === 'api' ? 'GET' : s.channel)} {s.path} {s.auth_profile}</p>
       {Object.entries(s.bindings ?? {}).map(([k, v]) => <p key={k}>参数 {k} ← {v}</p>)}
       {Object.entries(s.fixed_query ?? {}).map(([k, v]) => <p key={k}>固定查询 {k} = {v}</p>)}
       {Object.entries(s.joins ?? {}).map(([k, v]) => <p key={k}>关联 {k} = {v}</p>)}
