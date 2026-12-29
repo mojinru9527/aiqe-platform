@@ -159,6 +159,52 @@ def overview(
     return R.ok(workspace.workspace(db, scope))
 
 
+class LibraryImport(ScopeBody):
+    files: dict[str, str] = Field(min_length=1, max_length=25)
+    primary: str = Field(min_length=1, max_length=160)
+
+
+class SampleRequest(ScopeBody):
+    paths: list[str] = Field(max_length=20)
+    generation: int = Field(ge=1)
+    extend: bool = False
+
+
+@router.post("/business/library", response_model=R[dict], dependencies=[Depends(_execute), Depends(_review)])
+def import_services(body: LibraryImport, current: CurrentUser = Depends(_manage), db: Session = Depends(get_db)):
+    from app.qa_agent.business import library
+
+    return R.ok(library.replace(db, body.scope(current), body.files, body.primary, current.user.username))
+
+
+@router.get("/business/library", response_model=R[dict])
+def browse_service(
+    pack_slug: str,
+    service: str,
+    version_id: str | None = None,
+    query: str = "",
+    offset: int = 0,
+    current: CurrentUser = Depends(_read),
+    db: Session = Depends(get_db),
+):
+    from app.qa_agent.business import library
+
+    scope = KnowledgeScope(current.project_id or 0, pack_slug, version_id or None, "test")
+    return R.ok(library.browse(db, scope, service, query, max(0, offset)))
+
+
+@router.post("/business/library/sample", response_model=R[dict], dependencies=[Depends(_execute), Depends(_review)])
+def sample_contracts(body: SampleRequest, current: CurrentUser = Depends(_manage), db: Session = Depends(get_db)):
+    from app.qa_agent.business import inference
+
+    require_permission("execution:manage")(current, db)
+    return R.ok(
+        inference.sample(
+            db, body.scope(current), body.paths, current.user.username, generation=body.generation, extend=body.extend
+        )
+    )
+
+
 @router.post("/business/suggest", response_model=R[dict])
 def suggest(body: DraftBody, current: CurrentUser = Depends(_execute), db: Session = Depends(get_db)):
     return R.ok(

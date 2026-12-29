@@ -91,6 +91,10 @@ def run_business(
     except APIException as exc:
         return blocked(exc.msg)
     snapshot = evaluated.pop("snapshots")
+    if plan.origin == "sampled":
+        from app.qa_agent.business.sampled import corroborate
+
+        evaluated["corroborated"] = corroborate(plan, snapshot, evaluated["checks"])
     evidence = _record_projection(recorder, snapshot, evaluated["evidence_digest"])
     if evidence is None:
         return blocked("字段脱敏后无法重算，需改用非敏感的业务标识")
@@ -177,7 +181,19 @@ def recompute(db: Session, project_id: int, run_id: str, *, use_current: bool) -
 
     scope, original, result, stored = load_frozen(db, project_id, run_id)
     calculated = result
-    if use_current and original.revision:
+    if use_current and original.origin == "sampled":
+        from app.qa_agent.business.sampled import learned_plan
+
+        latest = learned_plan(db, scope, resolve(db, scope), original.source_text)
+        if not latest:
+            invalid("原先的采样关系已撤销")
+        plan = latest[0]
+        require_same_projection(original, plan.definition)
+        if plan.binding_digest != original.binding_digest or plan.subject != original.subject:
+            invalid("采样依赖发生变化，请重新采集证据")
+        calculated = evaluate(plan, replay_reader(stored))
+        calculated.pop("snapshots")
+    elif use_current and original.revision:
         active = current(db, scope, original.definition.rule_key)
         if not active:
             invalid("没有生效中的对应规则")

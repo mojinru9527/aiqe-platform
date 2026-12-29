@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth'
 import { businessWorkspace, dismissObservation, type Revision, type Scope } from '../apiBusiness'
 import { GlassBadge, GlassButton, GlassPanel } from '../primitives'
+import { ServiceLibrary } from './ServiceLibrary'
 import { BusinessImport } from './BusinessImport'
 import { BusinessEditor, type EditorState } from './BusinessEditor'
 import { BusinessReview, HistoryLink } from './BusinessReview'
@@ -66,7 +67,7 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
           <BookOpenCheck size={18} aria-hidden="true" />业务关系与持续学习
           <GlassBadge tone="accent">{scope.pack_slug} · {scope.environment}</GlassBadge>
         </h2>
-        <p className="lg-muted">关联需求、对象和证据来源。只有已批准且依赖有效的规则可用于自然语言测试。</p>
+        <p className="lg-muted">根据已审批规则核验业务，也可以用实测关系检查跨接口一致性。</p>
       </div>
       {execute && !editing && data && scope.version_id && <GlassButton size="sm" className="sm:ml-auto" aria-expanded={importing}
         onClick={() => setImporting(!importing)}>{importing ? '收起版本引入' : '从其他版本引入'}</GlassButton>}
@@ -81,6 +82,7 @@ export function BusinessKnowledge({ scope }: { scope: Scope }) {
       ? '你可以起草或提交纠错。批准、驳回和撤销需由项目负责人或有知识管理权限的成员处理。'
       : '你在本项目是只读成员，可查看关系、任务观察和历史证据，无法修改或审批。'}</p>}
     {data && (!editing || !execute) && <>
+      {data.library && <ServiceLibrary key={JSON.stringify([project, scope])} scope={scope} library={data.library} reload={reload} />}
       {execute && importing && <BusinessImport scope={scope} saved={saved} />}
       <div className="flex flex-wrap gap-2">
         {(Object.keys(tabs) as Tab[]).filter(t => t !== 'stale' || sections.stale.length).map(t => <GlassButton key={t} size="sm" aria-pressed={selected === t}

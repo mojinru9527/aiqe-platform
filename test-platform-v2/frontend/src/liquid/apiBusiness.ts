@@ -96,6 +96,7 @@ export type BusinessData = Scope & {
   release_status?: string
   roles: string[]
   endpoints: Operation[]
+  library?: ContractLibrary
   signals: Observation[]
   documents: { id: string; title: string; detail: string }[]
   revisions: Revision[]
@@ -115,7 +116,8 @@ export type Binding = Pick<Definition, 'title' | 'identity' | 'rule_key' | 'sour
   revision?: string
   subject: string
   missing: string[]
-  edge_ids: number[]
+  edge_ids: (number | string)[]
+  origin?: 'sampled' | 'reviewed' | 'instruction'
   matched_aliases: string[]
   digest: string
 }
@@ -134,6 +136,7 @@ export type VerdictRow = {
   expected?: unknown; source?: string; field?: string; reason?: string; expected_from?: string
 }
 export type Evaluated = {
+  rule_key?: string
   checks: VerdictRow[]
   diagnostics?: Record<string, string>
   outcome: VerdictRow['status']
@@ -145,7 +148,29 @@ export type Evaluated = {
 export type Recompute = {
   changed: string[]; original_outcome: string; result: Evaluated; use_current: boolean
 }
+export type LearnedLink = {
+  id: string; title: string; identity: string; root: string; lookup: string; foreign: string; param: string; owner: string
+  support: number; verified_runs: number; conflicts: number; blocked: number; active: number; disputed?: boolean; suspended?: boolean
+  fields: { field: string; reference: string }[]
+}
+export type ContractLibrary = {
+  references?: { service: string; method: string; path: string; source: 'observed' | 'client' }[]
+  primary?: string; generation?: number; eligible?: string[]; links: LearnedLink[]
+  services: { name: string; digest: string; methods: Record<string, number>; operations: number; fields: number; inputs: number; quarantine: number }[]
+  errors?: { path: string; rows: string; reason: string }[]; requests?: number
+}
+export type IndexedOperation = Operation & {
+  candidate_inputs?: { parameter: string; meaning: string; ambiguous: boolean; count: number
+    examples: { service: string; path: string; field: string }[] }[]
+  method: string; quarantined?: boolean; request_fields: Operation['fields']
+}
 const base = '/qa-agent/business/'
+export const importLibrary = (body: Scope & { files: Record<string, string>; primary: string }) =>
+  client.post<unknown, ContractLibrary>(base + 'library', body, { timeout: 180000 })
+export const sampleLibrary = (body: Scope & { paths: string[]; generation: number; extend: boolean }) =>
+  client.post<unknown, ContractLibrary>(base + 'library/sample', body, { timeout: 180000 })
+export const browseLibrary = (params: Scope & { service: string; query: string; offset: number }) =>
+  client.get<unknown, { total: number; items: IndexedOperation[] }>(base + 'library', { params })
 export const businessWorkspace = (params: Scope) =>
   client.get<unknown, BusinessData>(base + 'workspace', { params })
 export const suggestBusiness = (body: Scope & DraftInput) =>

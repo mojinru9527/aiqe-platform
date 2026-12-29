@@ -248,6 +248,10 @@ def decide(
     """Pick one explicit definition. Ambiguity is a clarification, never a heuristic winner."""
     if scope.environment != "test" or transport_question(query):
         return None
+    from app.qa_agent.business.library import attach
+    from app.qa_agent.business.sampled import learned_plan
+
+    pack = attach(db, scope, pack)
     context = context or {}
     rows = list(db.scalars(scoped(scope).filter_by(status="approved").order_by(QaBusinessRevision.rule_key)))
     matched = [(row, _matches(row, query)) for row in rows]
@@ -306,8 +310,9 @@ def decide(
                 }
             plan = build_plan(db, scope, pack, row, value)
         else:
-            plan = literal_plan(db, scope, pack, query)
-            terms = []
+            previous = context if follow and not _IDENTIFIER.search(query) else None
+            learned = learned_plan(db, scope, pack, query, previous)
+            plan, terms = learned if learned else (literal_plan(db, scope, pack, query), [])
         if not plan:
             return None
         plan.missing = _channels(query, plan.definition, targets or [])
@@ -371,7 +376,11 @@ def apply_decision(session: Any, decision: dict, provenance: dict) -> None:
             )
         ]
         provenance["rationale"] = decision.get("error") or (
-            "按本次明示的预期值校验对象和字段" if not binding.get("revision") else "沿已批准的关系取证并逐项核对"
+            "按跨对象样本验证的关系检查一致性"
+            if binding.get("origin") == "sampled"
+            else "按本次明示的预期值校验对象和字段"
+            if not binding.get("revision")
+            else "沿已批准的关系取证并逐项核对"
         )
     session.planning_provenance = provenance
     session.plan_digest = _compute_plan_digest(session)

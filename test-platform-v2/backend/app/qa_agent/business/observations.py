@@ -214,6 +214,11 @@ class Collector:
         self.env = pack.environments.get(plan.environment)
         self.guard = build_guard_from_pack(pack, plan.environment)
         self.fields = fields_used(plan.definition)
+        if plan.origin == "sampled":
+            for edge in plan.graph:
+                for pair in edge["pending"]:
+                    self.fields[edge["source"]].add(pair["field"])
+                    self.fields["main"].add(pair["reference"].partition(".")[2])
         self.factory, self.recorder = factory, recorder
         self.cancelled, self.progress = cancelled, progress
         self.cache: dict[str, dict] = {}

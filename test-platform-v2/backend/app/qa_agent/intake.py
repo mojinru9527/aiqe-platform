@@ -63,6 +63,19 @@ def _ref(doc: dict, item: Any) -> dict:
             _error("只支持文档内可解析的引用，请先合并外部定义")
         seen.add(ref)
         item = doc
+        # Some Swagger 2 exporters leave slashes in definition names unescaped.
+        # Only accept an exact local key when no normal pointer could start there.
+        name = ref.removeprefix("#/definitions/")
+        definitions = doc.get("definitions")
+        if (
+            ref.startswith("#/definitions/")
+            and "/" in name
+            and isinstance(definitions, dict)
+            and name in definitions
+            and name.split("/", 1)[0] not in definitions
+        ):
+            item = definitions[name]
+            continue
         for segment in ref[2:].split("/"):
             key = segment.replace("~1", "/").replace("~0", "~")
             if not isinstance(item, dict) or key not in item:
@@ -96,13 +109,15 @@ def _fields(doc: dict, schema: Any, prefix: str = "", seen: tuple[int, ...] = ()
         yield from _fields(doc, sub, prefix, trace)
 
 
-def _endpoints(doc: dict) -> Iterator[dict]:
+def _endpoints(doc: dict, *, index_only: bool = False) -> Iterator[dict]:
     if not isinstance(doc, dict) or not isinstance(doc.get("paths"), dict):
         _error("未找到合法的 OpenAPI paths，未按需求文档导入")
     for path, raw in doc["paths"].items():
         if str(path).startswith("x-"):
             continue
-        if not isinstance(path, str) or not re.fullmatch(r"/(?!/)[^?#\\\s]*", path):
+        malformed = isinstance(path, str) and " " in path and index_only
+        clean = path.replace(" ", "") if malformed else path
+        if not isinstance(path, str) or not re.fullmatch(r"/(?!/)[^?#\\\s]*", clean):
             _error("契约路径必须为站内路径")
         ops = _ref(doc, raw)
         if not ops:
@@ -114,7 +129,7 @@ def _endpoints(doc: dict) -> Iterator[dict]:
             if not isinstance(meta, dict):
                 _error(f"操作 {verb} {path} 格式错误")
             summary = str(meta.get("summary") or meta.get("description") or f"{verb.upper()} {path}").strip()
-            red = bool(_REDLINE.search(f"{path} {summary}") or verb == "delete")
+            red = malformed or bool(_REDLINE.search(f"{path} {summary}") or verb == "delete")
             params = {}
             for raw_param in [*(ops.get("parameters") or []), *(meta.get("parameters") or [])]:
                 param = _ref(doc, raw_param)
@@ -141,6 +156,7 @@ def _endpoints(doc: dict) -> Iterator[dict]:
                 fields.append(field)
                 _validate_count(len(fields))
             yield {
+                **({"quarantined": True} if malformed else {}),
                 "method": verb.upper(),
                 "path": path,
                 "summary": summary[:500],

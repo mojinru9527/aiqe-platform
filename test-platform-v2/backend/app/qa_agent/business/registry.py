@@ -34,7 +34,9 @@ def resolve(db: Session, scope: KnowledgeScope) -> ProjectPackConfig:
     pack = resolve_pack_for_project(db, scope.project_id, scope.pack_slug)
     if not pack:
         invalid("当前项目中没有这个配置包", 404)
-    return pack
+    from app.qa_agent.business.library import attach
+
+    return attach(db, scope, pack)
 
 
 def scoped(scope: KnowledgeScope):
@@ -328,7 +330,16 @@ def verify_plan(db: Session, scope: KnowledgeScope, pack: ProjectPackConfig, pla
         invalid("检查计划与当前项目范围不符")
     if plan.missing:
         invalid("仍有未绑定的必查项")
-    if plan.origin == "instruction":
+    from app.qa_agent.business.library import attach
+
+    pack = attach(db, scope, pack)
+    if plan.origin == "sampled":
+        from app.qa_agent.business.planning import decide
+
+        decision = decide(db, pack, scope, plan.source_text)
+        if not decision or not decision.get("plan") or stable_digest(decision["plan"]) != plan.digest():
+            invalid("已学习的一致性关系发生变化，请重新规划")
+    elif plan.origin == "instruction":
         from app.qa_agent.business.planning import literal_plan
 
         rebuilt = literal_plan(db, scope, pack, plan.source_text)
