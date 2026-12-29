@@ -122,6 +122,9 @@ export type Binding = Pick<Definition, 'title' | 'identity' | 'rule_key' | 'sour
   origin?: 'sampled' | 'reviewed' | 'instruction' | 'journey'
   active?: string[]
   support?: number
+  reads?: number
+  steps?: { id: number; depends_on: number | null; action: string; flow: string }[]
+  selection?: string
   write?: boolean
   matched_aliases: string[]
   digest: string
@@ -142,6 +145,7 @@ export type VerdictRow = {
 }
 export type Evaluated = {
   journey?: { subject: string }
+  journeys?: { label: string; subject: string; path: string[]; status: string; business_code?: string }[]
   requests?: number
   rule_key?: string
   checks: VerdictRow[]
@@ -161,7 +165,10 @@ export type LearnedLink = {
   fields: { field: string; reference: string }[]
 }
 export type ContractLibrary = {
+  flow_candidates?: { service: string; listing: string; method: string; action: string; kind: string; parameters: string[]; state: string
+    match?: { root: string; detail: string; source_key: string; listing_key: string } | null; ambiguous: boolean }[]
   journeys?: { label: string; issue?: string; services?: string[]; catalog?: string; listing?: string
+    last_code?: string; discovered?: boolean; query_only?: boolean; transitions?: number; confirmed?: boolean; neighbors?: string[]; listing_key?: string; drift?: boolean
     support?: number; ownership?: boolean; witnesses?: string[]; active?: string[]; candidates?: string[]; conflicts?: string[] }[]
   references?: { service: string; method: string; path: string; source: 'observed' | 'client' }[]
   primary?: string; generation?: number; eligible?: string[]; links: LearnedLink[]

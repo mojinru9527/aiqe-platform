@@ -12,7 +12,19 @@ function Plan({ binding }: { binding: Binding }) {
       <strong>{binding.title}</strong><GlassBadge tone="accent">{binding.subject}</GlassBadge>
       <span>{binding.origin === 'journey' ? (binding.write ? '受控写入 · 必须核验回滚' : '鉴权读取 · 不改业务数据') : binding.origin === 'sampled' ? '实测学习 · 仅检查本次一致性' : binding.revision ? '修订 ' + binding.revision.slice(0, 8) : '本次明确预期'}</span>
     </div>
-    {binding.origin === 'journey' && <p>已核验 {binding.support} 个独立对象 · 本轮{binding.write ? '复用字段 ' + (binding.active?.join('、') || '待交叉验证') : '只读核对'}</p>}
+    {binding.reads !== undefined && <p>已完成 {binding.reads} 轮稳定性检查 · 本次仅核对指定状态和退出结果</p>}
+    {binding.origin === 'journey' && binding.reads === undefined && <p>已核验 {binding.support} 个独立对象 · 本轮{binding.write ? '复用字段 ' + (binding.active?.join('、') || '待交叉验证') : '只读核对'}</p>}
+    {!!binding.steps?.length && <section aria-label="知识图谱测试计划" className="space-y-1">
+      <strong>知识图谱计划 · {binding.steps.length} 步</strong>
+      {binding.selection && <p>{binding.selection}</p>}
+      {[...new Set(binding.steps.map(s => s.flow))].map(flow => <div key={flow} className="glass-sub rounded-xl p-3">
+        <p className="font-medium">{flow}</p>
+        <ol className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+          {binding.steps?.filter(s => s.flow === flow).map(s => <li key={s.id}><span className="lg-muted">{s.id}. </span>{s.action}</li>)}
+        </ol>
+      </div>)}
+      <p className="lg-muted">按顺序执行，前序未通过或恢复未确认时停止。</p>
+    </section>}
     {binding.lines && <p>按 {binding.lines} 逐行核对 · 行号 {binding.line_key}</p>}
     {!!binding.matched_aliases?.length && <p>命中叫法 · {binding.matched_aliases.join('、')}</p>}
     {binding.missing?.map(m => <p key={m} className="font-medium">缺证 · {m}</p>)}
@@ -163,9 +175,15 @@ export function BusinessReport({ snapshot }: { snapshot: UnifiedRunSnapshot }) {
       return <div className="space-y-2" key={i}>
         {!result && <p className="whitespace-pre-wrap">{String(row.reason || '缺少业务证据')}</p>}
         {result?.journey && <p className="lg-muted">共 {result.requests} 次服务请求
-          {result.journey.subject && ' · 对象摘要 ' + result.journey.subject.slice(0, 12)}
+          {!result.journeys?.length && result.journey.subject && ' · 对象摘要 ' + result.journey.subject.slice(0, 12)}
           {' · 证据摘要 ' + result.evidence_digest.slice(0, 12)}
         </p>}
+        {result?.journeys?.map(j => <p key={j.label}>
+          {j.label} · {j.status}
+          {j.business_code && ' · 业务状态 ' + j.business_code}
+          {j.subject && ' · 对象摘要 ' + j.subject.slice(0, 12)}
+          {!!j.path.length && ' · ' + j.path.map(v => v === 'present' ? '已加入' : '未加入').join(' → ')}
+        </p>)}
         {result && <Checks rows={explained(result)} />}
         {result?.artifact_id && rows.length === 1 && <Recheck id={run_id} result={result} />}
       </div>
