@@ -10,7 +10,7 @@ function Plan({ binding }: { binding: Binding }) {
   return <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2">
       <strong>{binding.title}</strong><GlassBadge tone="accent">{binding.subject}</GlassBadge>
-      <span>{binding.revision ? '修订 ' + binding.revision.slice(0, 8) : '本次明确预期'}</span>
+      <span>{binding.origin === 'sampled' ? '实测学习 · 仅检查本次一致性' : binding.revision ? '修订 ' + binding.revision.slice(0, 8) : '本次明确预期'}</span>
     </div>
     {binding.lines && <p>按 {binding.lines} 逐行核对 · 行号 {binding.line_key}</p>}
     {!!binding.matched_aliases?.length && <p>命中叫法 · {binding.matched_aliases.join('、')}</p>}
@@ -137,7 +137,7 @@ function Recheck({ result, id }: { result: Evaluated; id: string }) {
     <div className="flex flex-wrap gap-2">
       <GlassButton size="sm" disabled={download.isPending} onClick={() => download.mutate()}>下载脱敏证据</GlassButton>
       <GlassButton size="sm" disabled={replay.isPending} onClick={() => replay.mutate(false)}>按原规则重算</GlassButton>
-      {result.revision && <GlassButton size="sm" disabled={replay.isPending} onClick={() => replay.mutate(true)}>按当前规则重算</GlassButton>}
+      {(result.revision || result.rule_key?.startsWith('observed_')) && <GlassButton size="sm" disabled={replay.isPending} onClick={() => replay.mutate(true)}>按当前规则重算</GlassButton>}
     </div>
     {(replay.error || download.error) && <p role="alert">{replay.error?.message || download.error?.message}</p>}
     {data && <div className="space-y-2" aria-live="polite">

@@ -1078,3 +1078,293 @@ def test_additional_relationship_uses_fresh_business_data_only_after_review(work
     assert run(query)["report"]["release_verdict"] == "GO"
     order["quantity"] = 1
     assert run(query)["report"]["release_verdict"] == "NO_GO"
+
+
+def _library_docs():
+    import json
+
+    text = {"type": "string"}
+    listed = {"skuId": {**text, "description": "商品编号"}, "name": text, "name_en": text}
+    detail = {"id": text, "name": text, "name_en": text}
+
+    def operation(props, *, lookup=False):
+        schema = {"type": "object", "properties": props}
+        return {
+            "summary": "查询商品资料" if lookup else "热门商品",
+            "parameters": [{"name": "skuId", "in": "query", "required": True, **text}] if lookup else [],
+            "responses": {
+                "200": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {"data": schema if lookup else {"type": "array", "items": schema}},
+                    }
+                }
+            },
+        }
+
+    paths = {
+        "/items": {"get": operation(listed)},
+        "/lookup": {"get": operation(detail, lookup=True)},
+        "/sync": {"get": operation(listed)},
+        "/bad path": {"get": operation(listed)},
+        "/secured": {"get": {**operation(listed), "security": [{"bearer": []}]}},
+        "/edit": {"post": operation(detail, lookup=True)},
+    }
+    return {
+        "stock.json": json.dumps({"swagger": "2.0", "paths": paths}),
+        "other.json": json.dumps({"swagger": "2.0", "paths": {"/items": {"get": operation({"otherId": text})}}}),
+    }
+
+
+def _sample_fixture(workspace, fault=""):
+    import httpx
+    from app.qa_agent.business import library, inference
+
+    db, scope, _, payload, *_ = workspace
+    snapshot = library.replace(db, scope, _library_docs(), "stock.json", "author")
+    records = [{"skuId": f"SKU-{n}", "name": f"商品{n}", "name_en": f"item {n}"} for n in range(6)]
+    if fault == "duplicate":
+        records[-1] = records[0]
+    payload["/api/items"] = {"data": records}
+    if fault == "paged":
+        payload["/api/items"]["hasMore"] = True
+
+    def answer(req):
+        assert req.method == "GET" and "authorization" not in req.headers
+        if req.url.path == "/api/items":
+            return httpx.Response(200, json=payload[req.url.path])
+        assert req.url.path == "/api/lookup"
+        subject = req.url.params["skuId"]
+        found = next(r for r in records if r["skuId"] == subject)
+        target = {"id": subject, "name": found["name"], "name_en": found["name_en"]}
+        if fault == "wrong-owner":
+            target["id"] = "other"
+        if fault == "constant":
+            target["name"] = target["name_en"] = "constant"
+        return httpx.Response(200, json={"data": target})
+
+    return inference.sample(
+        db,
+        scope,
+        ["/items", "/lookup"],
+        "qa",
+        generation=snapshot["generation"],
+        factory=lambda: httpx.Client(transport=httpx.MockTransport(answer)),
+    )
+
+
+def test_whole_library_is_scoped_and_unsafe_or_ambiguous_sources_are_not_sampled(workspace):
+    import json
+    from dataclasses import replace
+    from app.qa_agent.business import library, inference
+
+    db, scope, _, _, traffic, *_ = workspace
+    docs = _library_docs()
+    doc = library.replace(db, scope, docs, "stock.json", "author")
+    assert len(doc["services"]) == 2 and doc["services"][0]["quarantine"] == 1
+    assert set(doc["eligible"]) == {"/items", "/lookup"}
+    assert library.lookup(db, replace(scope, version_id=None)) is None
+    assert library.lookup(db, replace(scope, project_id=2)) is None
+    assert library.lookup(db, replace(scope, pack_slug="other")) is None
+    assert library.browse(db, scope, "other.json", "otherId", 0)["total"] == 1
+    op = library.browse(db, scope, "stock.json", "查询商品", 0)["items"][0]
+    assert op["candidate_inputs"][0]["meaning"] == "商品编号"
+    for path in ("/secured", "/edit", "/sync", "/bad path", "/unknown"):
+        with pytest.raises(APIException):
+            inference.sample(db, scope, [path], "qa", generation=doc["generation"])
+    assert not traffic
+    with pytest.raises(APIException):
+        library.replace(db, scope, {**docs, "duplicate.json": docs["stock.json"]}, "stock.json", "author")
+    with pytest.raises(APIException):
+        library.replace(db, scope, {"stock.json": "{}"}, "stock.json", "author")
+    assert len(library.lookup(db, scope).documents) == 2
+    assert "examples" not in json.dumps(library.browse(db, scope, "other.json", "otherId", 0))
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "wrong-owner", "constant", "paged"])
+def test_sampling_requires_unique_independent_complete_observations(workspace, fault):
+    data = _sample_fixture(workspace, fault)
+    assert not data["links"] and data["errors"]
+
+
+def test_learning_grows_only_on_fresh_objects_and_retains_failures(workspace):
+    from app.qa_agent.business import library, inference
+
+    db, scope, run, payload, traffic, *_ = workspace
+    learned = _sample_fixture(workspace)
+    assert learned["requests"] == 4 and len(learned["links"]) == 1
+
+    def link():
+        return library.lookup(db, scope).links[0]
+
+    def inspect(n, english=None, extra=""):
+        payload["/api/lookup"] = {"data": {"id": f"SKU-{n}", "name": f"商品{n}", "name_en": english or f"item {n}"}}
+        return run(f"核对热门商品编号 SKU-{n} 跨接口一致性" + extra)
+
+    assert inspect(0)["report"]["release_verdict"] == "GO"
+    assert link()["support"] == 3 and link()["active"] == 1
+    first = inspect(3)
+    assert first["report"]["release_verdict"] == "GO"
+    assert link()["active"] == 2 and link()["support"] == 4
+    assert inspect(3)["report"]["release_verdict"] == "GO"
+    assert link()["support"] == 4
+    assert recompute(db, scope.project_id, first["run_id"], use_current=True)["changed"] == ["match_0_1"]
+    bad = inspect(4, "wrong")
+    assert bad["report"]["release_verdict"] == "NO_GO" and link()["conflicts"] == 1
+    assert inspect(4, "wrong")["report"]["release_verdict"] == "NO_GO"
+    assert link()["active"] == 2 and link()["support"] == 4
+    before = len(traffic)
+    assert inspect(5, extra="并检查运费")["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(traffic) == before
+    same = library.replace(db, scope, _library_docs(), "stock.json", "author")
+    assert len(same["links"]) == 1 and link()["support"] == 4
+    with pytest.raises(APIException):
+        inference.sample(db, scope, [], "qa", generation=learned["generation"])
+    docs = _library_docs()
+    docs["stock.json"] = docs["stock.json"].replace("skuId", "partId")
+    assert library.replace(db, scope, docs, "stock.json", "author")["links"] == []
+    assert inspect(5)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(traffic) == before
+    assert recompute(db, scope.project_id, first["run_id"], use_current=False)["result"]["outcome"] == "PASS"
+    with pytest.raises(APIException):
+        recompute(db, scope.project_id, first["run_id"], use_current=True)
+
+
+def test_conflicting_new_field_does_not_promote_on_a_later_success(workspace):
+    from app.qa_agent.business import library
+
+    db, scope, run, payload, *_ = workspace
+    _sample_fixture(workspace)
+    for n in (3, 4):
+        payload["/api/lookup"] = {
+            "data": {"id": f"SKU-{n}", "name": f"商品{n}", "name_en": "wrong" if n == 3 else f"item {n}"}
+        }
+        run(f"核对热门商品编号 SKU-{n} 跨接口一致性")
+        link = library.lookup(db, scope).links[0]
+        assert link["active"] == 1 and link["disputed"]
+
+
+def test_sampled_learning_is_idempotent_and_partial_checks_are_blocked(workspace):
+    from app.qa_agent.business import library, sampled
+
+    db, scope, run, payload, *_ = workspace
+    _sample_fixture(workspace)
+    payload["/api/lookup"] = {"data": {"id": "SKU-3", "name": "商品3", "name_en": "item 3"}}
+    first = run("请核对热门商品编号 SKU-3 列表与详情名称是否相同")
+    assert first["report"]["release_verdict"] == "GO"
+    binding = first["session"]["planning_provenance"]["business_binding"]
+    res = first["report"]["sub_goal_results"][0]["evidence"]["business_result"]
+    assert not sampled.reinforce(db, scope, first["run_id"], binding, res)
+    del payload["/api/lookup"]["data"]["name_en"]
+    second = run("请核对热门商品编号 SKU-3 列表与详情有没有差异")
+    assert second["report"]["release_verdict"] == "NEEDS_INFO"
+    link = library.lookup(db, scope).links[0]
+    assert link["verified_runs"] == 1 and link["blocked"] == 1 and link["support"] == 4
+
+
+def test_learning_cannot_silently_weaken_or_drop_existing_checks(workspace):
+    from app.qa_agent.business import inference
+
+    db, scope, run, _, traffic, *_ = workspace
+    state = _sample_fixture(workspace)
+    extra = inference.sample(db, scope, ["/items"], "qa", generation=state["generation"], extend=True)
+    assert extra["links"] == state["links"]
+    stale = _sample_fixture(workspace, "wrong-owner")
+    assert stale["links"][0]["suspended"]
+    assert run("核对热门商品编号 SKU-4 跨接口一致性")["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not traffic
+    restored = _sample_fixture(workspace)
+    assert not restored["links"][0].get("suspended")
+    revoked = inference.sample(db, scope, [], "qa", generation=restored["generation"])
+    assert not revoked["links"]
+
+
+def test_unverified_secondary_contract_explains_missing_proof_without_traffic(workspace):
+    from app.qa_agent.business import library
+
+    db, scope, run, _, traffic, *_ = workspace
+    docs = _library_docs()
+    library.replace(db, scope, docs, "other.json", "admin")
+    snap = run("请核对查询商品资料跨接口一致性")
+    report = snap["report"]
+    assert report["release_verdict"] == "NEEDS_INFO"
+    assert "stock.json" in str(report) and "skuId" in str(report) and "候选来源" in str(report)
+    assert not traffic
+
+
+def test_import_cannot_remove_existing_access_restrictions(workspace):
+    from app.qa_agent.business import library
+    from app.qa_agent.business.registry import catalog, resolve
+
+    db, scope, *_ = workspace
+    pack = resolve(db, scope)
+    pack.sources.api_catalog = [
+        {"method": "GET", "path": "/items", "redline": True},
+        {"method": "GET", "path": "/lookup", "auth_required": True},
+    ]
+    library.replace(db, scope, _library_docs(), "stock.json", "admin")
+    effective = catalog(library.attach(db, scope, pack))
+    assert "/items" not in effective
+    assert effective["/lookup"]["auth_required"] and not effective["/lookup"]["eligible"]
+
+
+def test_compound_collection_name_uses_project_vocabulary_and_longest_label(workspace):
+    import json
+    from app.qa_agent.business import inference, library, sampled
+    from app.qa_agent.business.registry import resolve
+
+    db, scope, *_ = workspace
+    _sample_fixture(workspace)
+    labels = {"vendor": "商户", "sku": "商品"}
+    title = inference._title({"path": "/list_hot_vendor_sku", "summary": ""}, "id", "data", labels)
+    assert title == "热门商户商品列表"
+    row = library.lookup(db, scope)
+    original = row.links[0]
+    other = json.loads(json.dumps(original))
+    other.update(title="热门商户", id="other", root="/other")
+    original["title"] = title
+    original["definition"].update(subject_label=title, aliases=[title])
+    row.links = [original, other]
+    pack = resolve(db, scope)
+    plan, _ = sampled.learned_plan(db, scope, pack, f"{title}编号 SKU-4 跨接口一致性")
+    assert len(plan.graph) == 1
+    with pytest.raises(APIException):
+        sampled.learned_plan(db, scope, pack, f"热门商户编号 A-1 和{title}编号 SKU-4 跨接口一致性")
+
+
+def test_followup_reuses_only_the_subject_and_refreshes_all_observations(workspace):
+    _, _, run, payload, traffic, *_ = workspace
+    _sample_fixture(workspace)
+    payload["/api/lookup"] = {"data": {"id": "SKU-3", "name": "商品3", "name_en": "item 3"}}
+    first = run("核对热门商品编号 SKU-3 跨接口一致性")
+    assert first["report"]["release_verdict"] == "GO"
+    payload["/api/lookup"]["data"]["name_en"] = "changed"
+    again = run("再核对上次的英文名是否一致", parent_run_id=first["run_id"])
+    assert again["report"]["release_verdict"] == "NO_GO"
+    assert len(traffic) == 4
+    extra = run("再核对上次的英文名和运费是否一致", parent_run_id=first["run_id"])
+    assert extra["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(traffic) == 4
+
+
+def test_reference_inventory_remains_search_only_and_never_binds_to_the_test_origin(workspace):
+    import json
+    from app.qa_agent.business import library, inference
+
+    db, scope, run, _, traffic, *_ = workspace
+    reference = {"service": "other", "path": "/customerHistory", "source": "client"}
+    docs = {**_library_docs(), "refs.json": json.dumps({"references": [{**reference, "example": "excluded"}]})}
+    contract = json.loads(docs["other.json"])
+    contract["paths"]["/query"] = {"get": {"summary": "customer", "responses": {}}}
+    docs["other.json"] = json.dumps(contract)
+    with pytest.raises(APIException):
+        library.replace(db, scope, docs, "refs.json", "admin")
+    view = library.replace(db, scope, docs, "stock.json", "admin")
+    assert len(view["services"]) == 2 and view["references"] == [{**reference, "method": "?"}]
+    with pytest.raises(APIException):
+        inference.sample(db, scope, ["/customerHistory"], "admin", generation=view["generation"])
+    result = run("请核对 customerHistory 跨接口一致性")["report"]
+    assert result["release_verdict"] == "NEEDS_INFO" and "客户端引用" in str(result)
+    unknown = run("请核对customerReport跨接口一致性")["report"]
+    assert "other.json" not in str(unknown) and unknown["release_verdict"] == "NEEDS_INFO"
+    assert not traffic

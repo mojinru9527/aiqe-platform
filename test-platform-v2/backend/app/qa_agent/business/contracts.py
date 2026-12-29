@@ -215,7 +215,7 @@ class FrozenPlan(StrictModel):
     revision: str | None = None
     subject: str = Field(pattern="^" + SUBJECT + "$")
     definition: Definition
-    origin: Literal["reviewed", "instruction"]
+    origin: Literal["reviewed", "instruction", "sampled"]
     graph: list[dict[str, Any]] = Field(default_factory=list)
     binding_digest: str
     missing: list[str] = Field(default_factory=list)

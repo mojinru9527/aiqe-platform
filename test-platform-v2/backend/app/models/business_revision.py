@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import JSON, DateTime, Index, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, declared_attr, mapped_column
 
 from app.core.db import Base
 
@@ -34,3 +34,22 @@ class QaBusinessRevision(Base):
     review_note: Mapped[str] = mapped_column(String(500), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(UTC))
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class QaContractLibrary(Base):
+    """One replaceable, versioned learning snapshot per test scope."""
+
+    __tablename__ = "qa_contract_library"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer)
+    pack_slug: Mapped[str] = mapped_column(String(80))
+    version_id: Mapped[str | None] = mapped_column(String(36))
+    environment: Mapped[str] = mapped_column(String(32))
+    generation: Mapped[int] = mapped_column(Integer, nullable=False)
+    primary_service: Mapped[str] = mapped_column(String(160))
+    documents: Mapped[list] = mapped_column(JSON, deferred=True)
+    links: Mapped[list] = mapped_column(JSON, default=list)
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> dict:
+        return {"version_id_col": cls.generation}
