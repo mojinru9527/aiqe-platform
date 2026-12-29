@@ -47,6 +47,7 @@ class Trial:
         self.guard = build_guard_from_pack(pack, "test")
         self.limit = min(2_000_000, pack.target_boundary.max_response_bytes)
         self.sessions: list[dict] = []
+        self.profile_ids: list = []
         self.checks: list[dict] = []
         self.matches: dict[str, str] = {}
         self.differences: list[str] = []
@@ -62,6 +63,7 @@ class Trial:
         self.path: list[str] = []
         self.peers: list = []
         self.peer_state: dict = {}
+        self.patterns: list[str] = []
         self.drift = False
         self.status_code = None
 
@@ -106,6 +108,7 @@ class Trial:
         self.stage = "校验账号身份"
         owner = data[auth.owner]
         require(type(owner) in (str, int) and re.fullmatch(SUBJECT, str(owner)))
+        self.profile_ids.append(owner)
         if auth.owner_header:
             session[auth.owner_header] = str(owner)
         profile = self.call(auth.service, "GET", auth.profile, headers=session, params={auth.owner: owner})["data"]
@@ -244,6 +247,11 @@ class Trial:
         owners = [self.login(form) for form in forms]
         require(str(owners[0]) != str(owners[1]))
         self.check("两个独立账号登录，按登录标识回查身份一致")
+        if self.plan.get("inspect"):
+            from app.qa_agent.business.readback import inspect_reads
+
+            inspect_reads(self, owners, require)
+            return
         if self.plan.get("observe"):
             self.stage = "读取关联服务状态"
             snapshots = self.observe_services()
@@ -373,8 +381,12 @@ class Trial:
         try:
             self.perform(forms)
         except BusinessStatus as exc:
-            self.status_code = str(exc.code) if re.fullmatch("[0-9]{3,6}", str(exc.code)) else None
+            self.status_code = str(exc.code) if re.fullmatch("-?[0-9]{1,6}", str(exc.code)) else None
             message = self.stage + " · HTTP 200，业务状态 " + (self.status_code or "异常")
+            if self.stage == "鉴权读取两个账号的完整集合" and (
+                error := self.plan.get("faults", {}).get(self.status_code)
+            ):
+                message += " · 同接口同状态历史日志 " + error + "，本次原因待查"
             if self.plan.get("expect_success") and self.stage == "鉴权读取两个账号的完整集合":
                 self.check(message + "，不符合预期业务成功", "FAIL")
             else:
@@ -387,7 +399,17 @@ class Trial:
                     auth = self.auth
                     reply = self.call(auth.service, "POST", auth.logout, headers=self.sessions[i])
                     require(reply.get("data") is True)
-                    self.listing(i, denied=True)
+                    if self.flow is None:
+                        self.call(
+                            auth.service,
+                            "GET",
+                            auth.profile,
+                            headers=self.sessions[i],
+                            params={auth.owner: self.profile_ids[i]},
+                            denied=True,
+                        )
+                    else:
+                        self.listing(i, denied=True)
                     self.check(f"账号 {i + 1} 已退出，原会话访问被拒绝")
                 except Exception:
                     self.released = False
@@ -396,7 +418,9 @@ class Trial:
         outcome = "FAIL" if counts["FAIL"] else "BLOCKED" if counts["BLOCKED"] else "PASS"
         fact = dict(
             label=self.plan["label"],
-            observed=bool(self.plan.get("observe")),
+            observed=bool(self.plan.get("observe") or self.plan.get("inspect")),
+            patterns=self.patterns if outcome == "PASS" else [],
+            read_scope=self.plan.get("read_scope"),
             relation=self.plan["key"],
             path=self.path,
             drift=self.drift,
@@ -452,6 +476,11 @@ def run_journey(db, scope, session, plan, cancelled, *, factory=None):
 
     try:
         pack, grant = validate()
+        require(not cancelled())
+        if plan.get("replay"):
+            from app.qa_agent.business.process_graph import replay_result
+
+            return replay_result(plan)
         forms = credentials(grant)
         entries = {f.label: f for f in grant.flows}
         directory = Path(os.environ["QA_AGENT_JOURNEY_LOCKS"])
@@ -472,7 +501,8 @@ def run_journey(db, scope, session, plan, cancelled, *, factory=None):
         try:
             validate()
             require(not cancelled() and forms == credentials(grant))
-            flow = entries[node.get("probe", node["label"])]
+            name = node.get("probe", node["label"])
+            flow = entries[name] if name is not None else None
             spec = resolve_flow(db, scope, pack, grant, flow)
             require(spec["key"] == node.get("probe_key", node["key"]))
             seen = history(db, scope, spec["key"])["subjects"]

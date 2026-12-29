@@ -7,6 +7,30 @@ import { GlassButton } from '../primitives'
 const control = 'glass-sub rounded-lg px-3 py-2 min-w-0'
 type Props = { scope: Scope; library: ContractLibrary; reload: () => void }
 
+function Discovery({ data }: { data: NonNullable<ContractLibrary['discovery']> }) {
+  if (data.issue) return <p role="alert">{data.issue}</p>
+  return <section className="space-y-2 break-words" aria-label="业务逻辑发现">
+    <h4 className="font-medium">业务逻辑发现</h4>
+    <p>源码匹配 {data.hints} 个操作 · 历史异常 {data.faults} 类 · 排除 {data.rejected} 条不完整或不一致的轨迹</p>
+    {!!data.reads?.length && <p>可只读核对 · {data.reads.join('、')}</p>}
+    {data.candidates?.map(item => <article className="glass-sub rounded-xl p-3" key={item.name}>
+      <strong>源码候选 · {item.name}</strong>
+      <p>关联读取 · {item.targets.join('、')}</p>
+      <p>可能的分支 · {item.outcomes.join('、')}</p>
+      <p>试试「请只读核对{item.name}关联流程」。此检查不验证交易已发生。</p>
+    </article>)}
+    {data.learned?.map(item => <article className="glass-sub rounded-xl p-3" key={item.label + item.patterns.join(',')}>
+      <strong>{item.confirmed ? '实测结构 · 已启用复查' : '实测结构 · 等待再次验证'}</strong>
+      {item.patterns.map(pattern => <p key={pattern}>{pattern}</p>)}
+    </article>)}
+    {data.machines?.map((item, i) => <article className="glass-sub rounded-xl p-3" key={item.name + i}>
+      <strong>{item.name} · {item.conflict ? '转换冲突' : item.confirmed ? '完整轨迹已印证' : '样本不足'}</strong>
+      <p>{item.states.join(' → ')} · {item.support} 个独立对象</p>
+      {item.confirmed && <p>离线复盘示例「请复盘{item.name}从{item.states[0]}到{item.states[item.states.length - 1]}」</p>}
+    </article>)}
+  </section>
+}
+
 function Catalog({ scope, library }: Props) {
   const [service, select] = useState(library.primary || '')
   const [filter, setFilter] = useState('')
@@ -124,6 +148,7 @@ export function ServiceLibrary(props: Props) {
           <p>回读 {item.method} {item.listing}</p>
         </article>)}
       </details>}
+      {library.discovery && <Discovery data={library.discovery} />}
       {!!library.journeys?.length && <section className="space-y-2" aria-label="跨服务流程">
         <h4 className="font-semibold">跨服务流程与账号隔离</h4>
         <p>仅使用已授权的测试账号。写入前检查原状态，完成后核验回滚、对照账号和会话失效。两个独立对象交叉验证字段后，后续流程自动复用。</p>

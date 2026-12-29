@@ -13,6 +13,15 @@ const library: ContractLibrary = {
   services: ['shop.json', 'stock.json'].map(name => ({
     name, operations: 2, fields: 8, inputs: 1, methods: { GET: 2 }, quarantine: 0, digest: name,
   })),
+  discovery: {
+    hints: 3, faults: 1, rejected: 2, reads: ['订单列表'],
+    candidates: [{ name: '下单', targets: ['订单列表'], outcomes: ['NoStock'] }],
+    learned: [{ label: '订单列表', patterns: ['items · 完整集合'], confirmed: true }],
+    machines: [
+      { name: '发货', states: ['待处理', '在途', '签收'], support: 3, confirmed: true, conflict: false },
+      { name: '退款', states: ['申请', '拒绝'], support: 2, confirmed: false, conflict: true },
+    ],
+  },
   flow_candidates: [{ service: 'demo.json', method: 'POST', listing: '/list_keep_book', action: '/keep', kind: 'book',
       parameters: ['kind', 'itemId'], state: 'data.stage', match: { root: '/books', detail: '/lookup', source_key: 'bookId', listing_key: 'id' }, ambiguous: false }],
     journeys: [{ label: '文章收藏', last_code: '400', query_only: true, discovered: true, listing: '/articles', support: 0 },
@@ -25,6 +34,15 @@ const library: ContractLibrary = {
     fields: [{ field: 'name', reference: 'main.name' }], active: 1,
   }],
 }
+
+it('distinguishes static candidates, readback and conflicting traces', async () => {
+  show()
+  expect(await screen.findByText(/只读核对下单关联流程/)).toBeTruthy()
+  expect(screen.getByText(/实测结构 · 已启用复查/)).toBeTruthy()
+  expect(screen.getByText(/请复盘发货从待处理到签收/)).toBeTruthy()
+  expect(screen.getByText(/退款 · 转换冲突/)).toBeTruthy()
+  expect(screen.queryByText(/请复盘退款/)).toBeNull()
+})
 
 function show() {
   vi.mocked(browseLibrary).mockResolvedValue({ total: 1, items: [{
