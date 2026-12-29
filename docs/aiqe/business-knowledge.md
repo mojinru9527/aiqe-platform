@@ -1,7 +1,7 @@
 ---
 title: "用项目知识库做自然语言业务测试"
 owner: "qa-team"
-last_reviewed: "2026-12-28"
+last_reviewed: "2026-12-29"
 status: "active"
 tags: ["qa-agent", "knowledge", "onboarding", "evidence"]
 related: ["business-knowledge-acceptance.md", "../adr/0034-reviewed-business-evidence.md"]
@@ -207,6 +207,45 @@ related: ["business-knowledge-acceptance.md", "../adr/0034-reviewed-business-evi
 - 「换一个对象再测，写入并回滚」沿用上次顺序。只有完整观测到未加入、已加入、恢复原状，且写入和撤销的响应状态可区分，才记录转换。两个不同对象印证同一对状态摘要后，下一轮增加状态核对和恢复后的再次回读。状态发生冲突时暂停相关写入。相邻集合也需两个独立对象印证，后续单项测试才会自动增加对另一集合的隔离检查。
 - 「请跨服务只读查询门店状态」可单独检查已授权的关联服务。仅采集点名的状态或业务键，退出后用第一个授权流程的受保护查询验证会话被拒绝。「再查上次的稳定性」复用上轮范围。同一组合成功两次后，增加身份复核及第三次读取。结果只描述同一轮内的稳定性，不据此推断因果关系。
 - 计划和知识按项目、版本、测试环境、服务契约、权限与业务关系隔离。状态样本只存摘要。业务错误保留数值状态码，缺失基线时不会尝试写入。只读查询缺少有效集合时按缺证处理。明确要求「请跨服务只读查询文章收藏，预期业务成功」时，归属查询返回失败业务码会直接判定失败。对不支持的状态族、非单页集合和不可逆交易，请单独设计验证方法。
+
+### 用源码、日志和回读结果发现业务流程
+
+给上面的单项目策略增加可选的 `discovery` 字段。首次接入只读项目时可以省略 `flows`、`families` 与 `witnesses`。仍需配置会话、服务摘要、测试环境、执行人和两个独立测试账号。没有集合查询时，退出后会再查一次本人身份，必须返回策略声明的拒绝码。
+
+```json
+{
+  "discovery": {
+    "reads": {"shop.json": ["/offers", "/price", "/state"]},
+    "evidence": "/srv/aiqe/shop/test-evidence.json"
+  }
+}
+```
+
+`reads` 逐项授权 GET。只填写已确认无副作用的接口。所有入口仍受契约摘要、主机、环境、网络绑定和隔离规则限制。源码中即使出现了交易操作，也不会添加执行权限。
+
+**从源码开始。** 在后端目录运行离线工具。策略文件仅含当前项目的一项授权。源码包、脱敏日志和生成物放在仓库外，由服务管理员维护。可省略任一种输入。没有离线证据时可直接省略策略中的 `evidence`。
+
+```sh
+python -m app.qa_agent.business.source_evidence --policy /srv/aiqe/shop/policy.json --source shop.json /srv/aiqe/shop/source.zip --events /srv/aiqe/shop/errors.jsonl --snapshots /srv/aiqe/shop/steps.jsonl --log-env staging --output /srv/aiqe/shop/test-evidence.json
+```
+
+每个服务可传一组 `--source`。工具只读 ZIP 内的 Java 文本，识别字面量 Spring 路由、局部调用、共享数据访问、返回枚举和短业务名。重载、动态映射、外部依赖与代理调用可能缺失。共享依赖、注解差异和历史异常都只提供线索。遇到同名接口或缺少可证明的参数来源时，请缩小授权范围或补充契约。
+
+**从日志补全轨迹。** 导出前限定项目、环境和版本。只保留脱敏字段，不要提供原始消息、个人资料、凭证、请求体或响应体。离线工具只接收文件，不连接日志平台。更新证据时重新生成完整文件，保留需要累计的历史样本，再原子替换。运行中的计划会重新核对证据摘要。
+
+- `--events` 每行可记录一条异常摘要，例如 `{"service":"shop.json","method":"GET","path":"/state","code":409,"error":"StateException"}`。只有相同服务、方法、路径和业务码才会关联历史诊断。直接提供状态迁移时，每行再给出同一业务实例的匿名 `case`、从 1 开始的 `step`、`machine`、`before`、`after`，最后一步设置 `final` 为 true。需要核对交易总额时，每步同时提供 `amount_minor` 和 `currency`。
+- `--snapshots` 接受结构化 JSONL，可以保留搜索导出的外层 `_source`。下例只展示一个对象的初始快照与一步操作。每个对象须有唯一的匿名业务键。跨服务时保留相同的键名与值。使用业务对象的连续序号，切勿以日志返回顺序代替。每个操作的服务名要匹配契约文件名。
+
+```jsonl
+{"fields":{"log_env":"staging"},"event":{"sequence":0,"outcome":"success"},"business":{"invoiceId":"sample-a","phase":"new","amount_minor":100,"currency":"EUR"}}
+{"fields":{"log_env":"staging"},"event":{"sequence":1,"outcome":"success","type":["end"]},"service":{"name":"shop.json"},"http":{"request":{"method":"GET"}},"url":{"path":"/state"},"business":{"invoiceId":"sample-a","phase":"reserved","amount_minor":100,"currency":"EUR"}}
+```
+
+从业务快照中寻找唯一变化的标量字段，使用对象名和字段名生成状态机名。存在多种变化维度时，先将导出数据按业务维度拆分。实例内金额、币种、步骤连续性、终点与业务成功都要成立。独立对象至少两个、完整路径相同且同一动作没有矛盾去向，才开放复盘。可说「请复盘invoice.phase从new到reserved」。支持查询连续片段，不拼接不同订单。复盘不会创建新订单，也不增加训练样本。金额检查限于全程固定总额，分摊、汇率和分批退款需要额外的账务断言。
+
+**执行并学习。** 在项目知识库查看可用的只读名称和候选分支。试试「请只读核对报价详情」「再查上次的流程」「请只读核对下单关联流程」。自动从本人身份、列表键和有限枚举获取参数。空列表可以验证集合完整性，依赖详情的流程会标为缺证。只有两轮通过且返回结构一致，下一轮才增加回读并对照已学结构。结构漂移会使检查失败。此处的学习证明了读侧观察，无法证明实际下单、扣款或交付成功。
+
+移除 `discovery` 可关闭扩展。若项目原本仅使用此扩展，请一并移除该项目的流程授权。已有测试记录保留。
 
 ## 5　部署与复现
 

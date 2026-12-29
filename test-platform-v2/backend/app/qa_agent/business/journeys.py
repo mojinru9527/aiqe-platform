@@ -92,7 +92,13 @@ class Family(Contract):
     queries: dict[Key, str] = Field(default_factory=dict, max_length=10)
 
 
+class Discovery(Contract):
+    reads: dict[str, list[Route]] = Field(default_factory=dict, max_length=12)
+    evidence: str | None = None
+
+
 class Policy(Contract):
+    discovery: Discovery | None = None
     project_id: int
     pack_slug: str
     version_id: str
@@ -124,7 +130,11 @@ def policy(scope, db) -> Policy | None:
             from app.qa_agent.business.journey_graph import discover
 
             grant.flows.extend(discover(lookup(db, scope), grant))
-        if not 0 < len(grant.flows) <= 20 or len({f.label for f in grant.flows}) != len(grant.flows):
+        if (
+            (not grant.flows and not grant.discovery)
+            or len(grant.flows) > 20
+            or len({f.label for f in grant.flows}) != len(grant.flows)
+        ):
             invalid("没有匹配的流程或标签重复")
         return grant
     except (OSError, AttributeError, ValueError, TypeError):
@@ -171,6 +181,13 @@ def resolve_flow(db, scope, pack, grant, flow):
             invalid("服务契约、测试入口或环境授权发生变化")
     if env.api_pin_digest != api_pin_digest(scope.project_id, grant.services[row.primary_service].base):
         invalid("主入口网络绑定已变化")
+    session_only = flow is None
+    if session_only:
+        # A discovery-only project can recheck its authenticated profile after logout.
+        # This synthetic descriptor is never registered as a business action.
+        if not grant.discovery or grant.flows:
+            invalid("未授权的会话失效检查")
+        flow = Membership(label="会话失效检查", service=auth.service, listing=auth.profile)
     if not {flow.service, auth.service} <= grant.services.keys():
         invalid("服务入口未授权")
     if flow.write:
@@ -178,7 +195,7 @@ def resolve_flow(db, scope, pack, grant, flow):
             not flow.discovered and (not flow.present or not flow.absent or flow.present == flow.absent)
         ):
             invalid("缺少可逆操作或状态定义")
-    elif not (flow.discovered and flow.listing_key):
+    elif not session_only and not (flow.discovered and flow.listing_key):
         invalid("查询缺少业务键")
     paths = [
         ("登录", auth.service, "POST", auth.login),
@@ -211,7 +228,9 @@ def resolve_flow(db, scope, pack, grant, flow):
         required = {p["name"] for p in ops[role]["params"] if p["required"]}
         if not required <= {flow.param, *flow.fixed.keys()} <= keys:
             invalid("写入参数未在契约声明")
-    if not {flow.page, flow.size} <= {p["name"] for p in ops["归属"]["params"] if p["in"] == "query"}:
+    if not session_only and not {flow.page, flow.size} <= {
+        p["name"] for p in ops["归属"]["params"] if p["in"] == "query"
+    }:
         invalid("未声明完整的列表分页参数")
 
     def fields(role, prefix):
@@ -231,12 +250,14 @@ def resolve_flow(db, scope, pack, grant, flow):
     pins = {n: api_pin_digest(scope.project_id, s.base) for n, s in grant.services.items()}
     basis = [
         vars(scope),
-        grant.model_dump(exclude={"flows"}, exclude_defaults=True),
+        grant.model_dump(exclude={"flows", "discovery"}, exclude_defaults=True),
         flow.model_dump(exclude_defaults=True),
         pins,
     ]
     if auth.owner not in fields("身份", "data."):
         invalid("缺少账号契约")
+    if session_only:
+        return dict(key=stable_digest(basis), sources=sources, pins=pins)
     if not flow.write:
         if right.get(flow.listing_key) not in ("string", "integer"):
             invalid("未找到可核对的业务键")
@@ -281,7 +302,7 @@ def resolve_flow(db, scope, pack, grant, flow):
     if not grant.families:
         basis = [
             vars(scope),
-            grant.model_dump(exclude={"flows", "families"}),
+            grant.model_dump(exclude={"flows", "families", "discovery"}),
             flow.model_dump(exclude={"listing_key", "discovered"}),
             link["id"],
             link["digest"],
@@ -325,7 +346,13 @@ def history(db, scope, key):
     machine = learned_machine(successful)
     if any(e.get("drift") for e in events):
         machine.update(conflict=True, signals=[], neighbors={})
+    patterns = []
+    proven = [e["patterns"] for e in events if e["status"] == "PASS" and e.get("patterns")]
+    if len(proven) >= 2 and proven[-1] == proven[-2]:
+        patterns = proven[-1]
     return dict(
+        patterns=patterns,
+        traces={e["subject"]: e["path"] for e in successful if e.get("path")} if not machine["conflict"] else {},
         machine=machine,
         reads=sum(1 for e in events if e.get("observed") and e["status"] == "PASS"),
         last_code=events[-1].get("business_code") if events else None,
@@ -394,7 +421,9 @@ def _normalize_request(query: str, flows: list[Membership]) -> str:
 
 def decide_journey(db, scope, pack, query, context, targets):
     follow = bool(context.get("parent_run_id") and str(context.get("rule_key", "")).startswith("journey_"))
-    if not follow and not re.search("知识图谱|状态机|跨服务|鉴权流程|回滚|恢复原状|只读查询|收藏|关注|订阅", query):
+    if not follow and not re.search(
+        "知识图谱|状态机|跨服务|鉴权流程|回滚|恢复原状|只读|只查|复盘|收藏|关注|订阅", query
+    ):
         return None
     try:
         grant = policy(scope, db)
@@ -405,7 +434,7 @@ def decide_journey(db, scope, pack, query, context, targets):
         if (
             not follow
             and not any(w.label in query for w in grant.witnesses)
-            and not re.search("知识图谱|状态机|跨服务", query)
+            and not re.search("知识图谱|状态机|跨服务|只读|只查|复盘", query)
             and not any(f.label in query for f in grant.flows)
         ):
             return None
@@ -422,12 +451,24 @@ def decide_journey(db, scope, pack, query, context, targets):
                 invalid("自动选择与指定流程不能混用")
             found = choose_pair(db, scope, pack, grant)
             query = query.replace("自动选择两个关联流程", "依次")
-        if not found:
+        if not found or "复盘" in original:
             from app.qa_agent.business.journey_graph import observation_plan
 
+            if grant.discovery and (
+                re.search("只读|只查|复盘", query) or str(context.get("rule_key", "")).startswith("journey_read:")
+            ):
+                from app.qa_agent.business.discovery import discover_plan
+
+                decision = discover_plan(db, scope, pack, grant, original, context)
+                if decision:
+                    return decision
+                if "复盘" in query or "关联流程" in query:
+                    invalid("未找到可验证的关联流程或日志轨迹")
             watch = observation_plan(db, scope, pack, grant, query, context)
             if watch:
                 return watch
+            if not follow and not re.search("知识图谱|状态机|跨服务", query):
+                return None
         if not found and follow and re.search("上次|上一个|再测|再查|换一个", query):
             names = context["rule_key"].removeprefix("journey_").split("+")
             found = [f for label in names for f in grant.flows if f.label == label]
@@ -547,6 +588,16 @@ def decide_journey(db, scope, pack, query, context, targets):
             for step in steps:
                 if step["action"] == "读取完整集合":
                     step["action"] = "断言归属查询业务成功并核验完整集合"
+        if grant.discovery and grant.discovery.evidence and not writing:
+            from app.qa_agent.business.process_graph import evidence
+
+            graph = evidence(grant, lookup(db, scope), scope)
+            for node, flow in zip(nodes, found, strict=True):
+                node["faults"] = {
+                    code: error
+                    for (route, code), error in graph["faults"].items()
+                    if route == (flow.service, flow.listing_method, flow.listing)
+                }
         label = "+".join(f.label for f in found)
         plan = dict(
             origin="journey",
@@ -614,7 +665,11 @@ def record(db, scope, run_id, binding, result):
             if fact["subject"]
             else fact["label"] + " · 鉴权读取"
         )
-        if fact.get("observed"):
+        if fact.get("patterns"):
+            title += f"，完成 {state['reads']} 轮只读核对"
+            if state["patterns"]:
+                title += "，后续复用响应结构并增加一次回读"
+        elif fact.get("observed"):
             title += f"，已完成 {state['reads']} 轮稳定性核对"
             if state["reads"] >= 2:
                 title += "，后续增加身份复核后再次取证"

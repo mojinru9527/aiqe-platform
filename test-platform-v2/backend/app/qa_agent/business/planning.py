@@ -246,7 +246,8 @@ def decide(
     context: dict | None = None,
 ) -> dict[str, Any] | None:
     """Pick one explicit definition. Ambiguity is a clarification, never a heuristic winner."""
-    if scope.environment != "test" or transport_question(query):
+    transport = transport_question(query)
+    if scope.environment != "test" or (transport and not re.search("只读|只查|复盘", query)):
         return None
     from app.qa_agent.business.library import attach
     from app.qa_agent.business.sampled import learned_plan
@@ -258,6 +259,8 @@ def decide(
     journey = decide_journey(db, scope, pack, query, context, targets)
     if journey:
         return journey
+    if transport:
+        return None
     rows = list(db.scalars(scoped(scope).filter_by(status="approved").order_by(QaBusinessRevision.rule_key)))
     matched = [(row, _matches(row, query)) for row in rows]
     matched = [(row, words) for row, words in matched if words]

@@ -7,12 +7,14 @@ import { GlassBadge, GlassButton } from '../primitives'
 import { Correction, display, Relations } from './BusinessReview'
 
 function Plan({ binding }: { binding: Binding }) {
+  const replay = binding.rule_key?.startsWith('journey_trace:')
   return <div className="space-y-2">
     <div className="flex flex-wrap items-center gap-2">
       <strong>{binding.title}</strong><GlassBadge tone="accent">{binding.subject}</GlassBadge>
-      <span>{binding.origin === 'journey' ? (binding.write ? '受控写入 · 必须核验回滚' : '鉴权读取 · 不改业务数据') : binding.origin === 'sampled' ? '实测学习 · 仅检查本次一致性' : binding.revision ? '修订 ' + binding.revision.slice(0, 8) : '本次明确预期'}</span>
+      <span>{replay ? '离线复盘 · 不请求服务' : binding.origin === 'journey' ? (binding.write ? '受控写入 · 必须核验回滚' : '鉴权读取 · 不改业务数据') : binding.origin === 'sampled' ? '实测学习 · 仅检查本次一致性' : binding.revision ? '修订 ' + binding.revision.slice(0, 8) : '本次明确预期'}</span>
     </div>
-    {binding.reads !== undefined && <p>已完成 {binding.reads} 轮稳定性检查 · 本次仅核对指定状态和退出结果</p>}
+    {binding.reads !== undefined && (replay ? <p>已印证 {binding.reads} 个独立对象</p>
+      : <p>已完成 {binding.reads} 轮稳定性检查 · 本次仅核对指定状态和退出结果</p>)}
     {binding.origin === 'journey' && binding.reads === undefined && <p>已核验 {binding.support} 个独立对象 · 本轮{binding.write ? '复用字段 ' + (binding.active?.join('、') || '待交叉验证') : '只读核对'}</p>}
     {!!binding.steps?.length && <section aria-label="知识图谱测试计划" className="space-y-1">
       <strong>知识图谱计划 · {binding.steps.length} 步</strong>

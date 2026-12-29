@@ -542,7 +542,7 @@ def plan_mission_with_knowledge(
         from app.qa_agent.engine.knowledge_scope import KnowledgeScope
 
         scope = KnowledgeScope(project_id, pack.slug, version_id, environment)
-        if any(word in instruction for word in ("知识图谱", "状态机", "跨服务", "回滚", "恢复原状", "收藏", "关注", "订阅")) or str((request_context or {}).get("rule_key", "")).startswith("journey_"):
+        if any(word in instruction for word in ("知识图谱", "状态机", "只读", "只查", "复盘", "跨服务", "回滚", "恢复原状", "收藏", "关注", "订阅")) or str((request_context or {}).get("rule_key", "")).startswith("journey_"):
             decision = decide_journey(db, scope, pack, instruction, request_context or {}, client_targets)
             if decision:
                 apply_decision(baseline, decision, base_prov)

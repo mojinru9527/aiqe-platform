@@ -165,6 +165,16 @@ export type LearnedLink = {
   fields: { field: string; reference: string }[]
 }
 export type ContractLibrary = {
+  discovery?: {
+    issue?: string
+    hints?: number
+    faults?: number
+    rejected?: number
+    reads?: string[]
+    candidates?: { name: string; targets: string[]; outcomes: string[] }[]
+    learned?: { label: string; patterns: string[]; confirmed: boolean }[]
+    machines?: { name: string; states: string[]; support: number; confirmed: boolean; conflict: boolean }[]
+  } | null
   flow_candidates?: { service: string; listing: string; method: string; action: string; kind: string; parameters: string[]; state: string
     match?: { root: string; detail: string; source_key: string; listing_key: string } | null; ambiguous: boolean }[]
   journeys?: { label: string; issue?: string; services?: string[]; catalog?: string; listing?: string

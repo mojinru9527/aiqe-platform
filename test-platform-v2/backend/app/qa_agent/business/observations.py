@@ -136,6 +136,12 @@ def _response(response: httpx.Response, limit: int, *, business_envelope: bool =
     except (ValueError, RecursionError, InvalidOperation) as exc:
         raise Missing("响应不是完整的 JSON") from exc
     if isinstance(data, dict):
+        if business_envelope:
+            # A structured business code is more informative than the generic success flag.
+            for name in ("code", "status"):
+                code = data.get(name)
+                if re.fullmatch(r"-?[0-9]{1,6}", str(code)) and str(code) not in ("0", "200"):
+                    raise BusinessStatus(code)
         if data.get("success") is False or data.get("ok") is False or data.get("error") or data.get("errors"):
             raise Missing("服务返回错误，无法验证业务字段")
         if any(data.get(k) is True for k in ("partial", "truncated", "is_truncated")):

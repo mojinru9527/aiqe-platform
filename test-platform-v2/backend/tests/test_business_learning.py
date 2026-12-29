@@ -1391,6 +1391,14 @@ def journey(workspace, monkeypatch, tmp_path):
     page = {"type": "object", "properties": {"records": {"type": "array", "items": item}}}
     paths = {
         "/state": {"get": op({"type": "boolean"})},
+        "/opaque": {
+            "get": dict(
+                summary="可用性",
+                responses={"200": {"schema": {"type": "object", "properties": {"code": {"type": "integer"}}}}},
+            )
+        },
+        "/offers": {"get": dict(op(page), summary="报价列表")},
+        "/price": {"get": dict(op(item, "skuId"), summary="报价详情")},
         "/enter": {"post": op({})},
         "/leave": {"post": op({})},
         "/profile": {"get": op({"type": "object", "properties": {"member": text}}, "member")},
@@ -1492,6 +1500,18 @@ def journey(workspace, monkeypatch, tmp_path):
             return reply(True)
         if actor not in sessions:
             return httpx.Response(200, json={"code": 401 if "logout" not in fault else 400})
+        if path == "opaque":
+            if "negative" in fault:
+                return httpx.Response(200, json={"code": -1, "success": False, "msg": "private-text"})
+            if "holder" in fault:
+                return reply("Ready")
+            return httpx.Response(200, json={"code": 0, "detail": "unknown" if "enum" in fault else "Ready"})
+        if path == "offers":
+            return reply({"records": records, "total": len(records) + int("short" in fault)})
+        if path == "price":
+            value = url.params["skuId"]
+            first = next(obj for obj in records if obj["skuId"] == value)
+            return reply(dict(first, skuId="another" if "foreign" in fault else value))
         if path == "state":
             return reply("side-effect" in fault and len(owned) > 1)
         if path == "profile":
@@ -1776,3 +1796,244 @@ def test_offline_discovery_finds_alias_but_never_enables_writes():
     assert suggestions(row)[0]["ambiguous"] and not suggestions(row)[0]["match"]
     listing["redline"] = True
     assert not suggestions(row)
+
+
+@pytest.fixture
+def evidence_setup(journey, tmp_path):
+    import json
+
+    config = tmp_path / "policy.json"
+    [policy] = json.loads(config.read_text())
+    src = tmp_path / "hints.json"
+    service = "members.json"
+    policy["discovery"] = {"reads": {service: ["/offers", "/price", "/opaque"]}, "evidence": str(src)}
+    scope = {k: policy[k] for k in ("project_id", "pack_slug", "version_id", "environment")}
+    hints = [
+        dict(
+            service=service,
+            path="/opaque",
+            method="GET",
+            handler="find",
+            stores=[],
+            outcomes=[],
+            meaning="审核阶段",
+            domain=["Ready", "Busy"],
+        )
+    ]
+    data = dict(scope=scope, contracts={k: v["digest"] for k, v in policy["services"].items()}, hints=hints, events=[])
+    src.write_text(json.dumps(data))
+    config.write_text(json.dumps([policy]))
+    return journey, src, data
+
+
+def test_evidence_scope_readback_and_learning(evidence_setup):
+    import json
+
+    (run, _, _, calls, _, sessions, fault), src, data = evidence_setup
+    q = "请只读核对报价详情和可用性"
+    first = run(q)
+    assert first["report"]["release_verdict"] == "GO", (
+        calls,
+        first["report"]["sub_goal_results"][0]["evidence"]["business_result"]["checks"],
+    )
+    assert calls.count("price") == calls.count("offers") == calls.count("opaque") == 4
+    assert "Ready" not in str(first["report"]) and "源码枚举吻合" in str(first["report"])
+    second = run("再查上次的流程", parent_run_id=first["run_id"])
+    assert second["report"]["release_verdict"] == "GO" and calls.count("price") == 8
+    third = run("只读核对报价详情与审核阶段")
+    assert "复用已学结构" in str(third["report"]) and calls.count("price") == 14
+    assert not sessions and "toggle" not in calls
+    fault.add("holder")
+    drift = run(q)["report"]
+    assert drift["release_verdict"] == "NO_GO" and "已学响应结构不符" in str(drift)
+    fault.clear()
+    fault.add("negative")
+    blocked = run(q)["report"]
+    assert (
+        blocked["release_verdict"] == "NEEDS_INFO"
+        and "业务状态 -1" in str(blocked)
+        and "private-text" not in str(blocked)
+    )
+    fault.clear()
+    for case in ("short", "foreign", "enum"):
+        fault.add(case)
+        assert run(q)["report"]["release_verdict"] == "NEEDS_INFO"
+        assert not sessions
+        fault.remove(case)
+    count = len(calls)
+    for bad in ["请跨服务只读查询报价详情并付款", "请只读核对可用性并删除记录"]:
+        assert run(bad)["report"]["release_verdict"] == "NEEDS_INFO"
+    data["scope"]["project_id"] += 1
+    src.write_text(json.dumps(data))
+    assert run(q)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(calls) == count
+
+
+def _trace_rows():
+    stages = ["new", "reserved", "charged", "shipped", "refunded"]
+    for subject in ("private-1", "private-2"):
+        for i, (service, method, path) in enumerate(
+            [
+                ("members.json", "POST", "/enter"),
+                ("members.json", "GET", "/opaque"),
+                ("stock.json", "GET", "/items"),
+                ("members.json", "GET", "/offers"),
+                ("members.json", "POST", "/toggle"),
+            ]
+        ):
+            yield dict(
+                _source=dict(
+                    fields=dict(log_env="test"),
+                    service=dict(name=service),
+                    url=dict(path=path),
+                    http=dict(request=dict(method=method)),
+                    event=dict(sequence=i, type=["end" if i == 4 else "change"], outcome="success"),
+                    business=dict(
+                        invoiceId=subject,
+                        phase=stages[i],
+                        amount_minor=110 if subject.endswith("1") else 240,
+                        currency="EUR",
+                    ),
+                )
+            )
+
+
+def test_evidence_cross_service_replay_is_offline(evidence_setup):
+    import json
+    from app.qa_agent.business.snapshot_events import snapshots
+
+    (run, _, _, calls, _, _, _), src, data = evidence_setup
+    events = snapshots(list(reversed(list(_trace_rows()))), "test")
+    data["events"] = [e.model_dump() for e in events]
+    src.write_text(json.dumps(data))
+    q = "请复盘invoice.phase从new到refunded"
+    result = run(q)
+    assert result["report"]["release_verdict"] == "GO", result["report"].get("sub_goal_results")
+    assert "金额与币种" in str(result["report"]) and "private-" not in str(result)
+    assert not result["report"].get("learning")
+    segment = run("请复盘invoice.phase从reserved到shipped")
+    assert segment["report"]["release_verdict"] == "GO"
+    assert len(segment["session"]["planning_provenance"]["business_binding"]["steps"]) == 3
+    data["events"][1]["amount_minor"] += 1
+    src.write_text(json.dumps(data))
+    assert run(q)["report"]["release_verdict"] == "NEEDS_INFO"
+    assert not calls
+
+
+@pytest.mark.parametrize("fault", ["gap", "amount", "outcome", "continuity", "currency", "route", "final", "duplicate"])
+def test_evidence_bad_cases_do_not_vote(fault):
+    from app.qa_agent.business.snapshot_events import snapshots
+    from app.qa_agent.business.process_graph import machines
+
+    events = snapshots(_trace_rows(), "test")
+    known = {e.route for e in events}
+    bad = events[2]
+    if fault == "duplicate":
+        events.append(bad)
+    else:
+        key, value = {
+            "gap": ("step", 6),
+            "amount": ("amount_minor", 0),
+            "outcome": ("code", 409),
+            "continuity": ("before", "another"),
+            "currency": ("currency", "GBP"),
+            "route": ("path", "/unknown"),
+            "final": ("final", True),
+        }[fault]
+        setattr(bad, key, value)
+    paths, rejected = machines(events, known)
+    assert rejected == 1 and len(paths) == 1 and not paths[0]["confirmed"] and paths[0]["support"] == 1
+
+
+def test_evidence_conflicting_outcomes_and_ambiguous_dimensions():
+    from app.qa_agent.business.snapshot_events import snapshots
+    from app.qa_agent.business.process_graph import machines
+
+    rows = list(_trace_rows())
+    events = snapshots(rows, "test")
+    branch = [e.model_copy(update={"case": "another"}) for e in events[:4]]
+    branch[-1].after = "settled"
+    paths, rejected = machines(events + branch, {e.route for e in events})
+    assert not rejected and len(paths) == 2 and all(p["conflict"] and not p["confirmed"] for p in paths)
+    with pytest.raises(ValueError):
+        snapshots(rows, "other")
+    for row in rows:
+        row["_source"]["business"]["alsoChanges"] = row["_source"]["event"]["sequence"]
+    with pytest.raises(ValueError):
+        snapshots(rows, "test")
+
+
+def test_evidence_spring_hints_follow_local_calls_and_skip_ambiguous_routes(tmp_path):
+    import zipfile
+    from app.qa_agent.business.source_evidence import extract
+
+    p = tmp_path / "services.zip"
+    with zipfile.ZipFile(p, "w") as archive:
+        archive.writestr("Stage.java", "/** 单据的审核阶段。 */ public enum Stage { Ready(1), Busy(2); }")
+        archive.writestr(
+            "Api.java",
+            """
+        @RequestMapping("/shop") public class Api {
+        @PublicAccess @GetMapping("/item") public Result find() {
+            Stage current = manager.get();
+            return new Result<>(current);
+        }
+        @PostMapping("/buy") public Result buy() { return manager.create(); }
+        // @GetMapping("/ignored") public Result ignored() { }
+        @GetMapping("/repeat") public Result one(){return null;}
+        @GetMapping("/repeat") public Result two(){return null;}
+        }
+        """,
+        )
+        archive.writestr(
+            "../Manager.java",
+            """
+        class Manager {
+          public Stage get() { return stockService.read(); }
+          public Stage create() { return save(); }
+          private Stage save() { stockService.write("sensitive"); return Stage.Ready; }
+        }""",
+        )
+    hints = extract(p, "shop")
+    assert len(hints) == 2 and not (tmp_path.parent / "Manager.java").exists()
+    assert hints[0].meaning == "审核阶段"
+    assert hints[0].domain == ["Ready", "Busy"] and hints[0].markers == ["PublicAccess"]
+    assert hints[1].outcomes == ["Stage.Ready"] and hints[0].stores == hints[1].stores == ["StockService"]
+    assert "sensitive" not in str(hints)
+
+
+def test_evidence_unknown_envelopes_must_be_unique_complete_and_typed():
+    from app.qa_agent.business.journey_runner import Stop, require
+    from app.qa_agent.business.readback import _shape, _same
+
+    rows, pattern = _shape({"code": 0, "batchRows": [{"key": 2}], "total": 1}, "", require)
+    assert rows == [{"key": 2}] and "batchRows" not in pattern
+    assert not _same({"nested": [1]}, {"nested": [True]})
+    for value, expected in [
+        ({"code": 0, "detail": "ready"}, "object"),
+        ({"code": 0, "items": [], "total": 0, "detail": "extra"}, ""),
+        ({"code": 0, "items": [1], "total": 1, "pages": 0}, ""),
+        ({"code": 0, "records": [], "total": True}, ""),
+        ({"code": 0, "records": [], "total": 0, "more": {}}, ""),
+        ({"code": 0, "secret": {"id": "private"}}, ""),
+        ({"status": 200, "msg": "complete"}, ""),
+    ]:
+        with pytest.raises(Stop):
+            _shape(value, expected, require)
+
+
+def test_evidence_read_only_onboarding_without_any_write_or_membership(evidence_setup, tmp_path):
+    import json
+
+    (run, _, _, calls, _, sessions, _), _, _ = evidence_setup
+    file = tmp_path / "policy.json"
+    [policy] = json.loads(file.read_text())
+    policy.pop("flows")
+    policy.pop("witnesses")
+    file.write_text(json.dumps([policy]))
+    first = run("请只读核对可用性")
+    assert first["report"]["release_verdict"] == "GO"
+    assert "saved" not in calls and "toggle" not in calls and calls.count("profile") == 4 and not sessions
+    count = len(calls)
+    assert run("请跨服务添加商品清单并回滚")["report"]["release_verdict"] == "NEEDS_INFO"
+    assert len(calls) == count

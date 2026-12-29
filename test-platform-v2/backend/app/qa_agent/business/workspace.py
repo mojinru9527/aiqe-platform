@@ -137,6 +137,7 @@ def submit(
 
 def workspace(db: Session, scope: KnowledgeScope) -> dict:
     from app.qa_agent.business.library import lookup, overview
+    from app.qa_agent.business.discovery import describe_evidence
     from app.qa_agent.business.journeys import describe
     from app.qa_agent.business.journey_graph import suggestions
     imported=lookup(db,scope)
@@ -210,7 +211,7 @@ def workspace(db: Session, scope: KnowledgeScope) -> dict:
         "version_id": scope.version_id,
         "release_status": version.status if version else None,
         "endpoints": endpoints,
-        "library": {**overview(imported), "journeys": describe(db, scope, pack), "flow_candidates": suggestions(imported)},
+        "library": {**overview(imported), "journeys": describe(db, scope, pack), "discovery": describe_evidence(db,scope,pack), "flow_candidates": suggestions(imported)},
         "roles": [
             k for k, p in pack.auth_profiles.items() if p.kind == "bearer" and scope.environment in p.environments
         ],

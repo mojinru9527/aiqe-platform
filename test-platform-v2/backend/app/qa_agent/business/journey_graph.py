@@ -243,7 +243,7 @@ def observation_plan(db, scope, pack, grant, query, context):
     if rest or not re.search("查询|只读|再查|再测", query) or not set(labels) <= {w.label for w in grant.witnesses}:
         invalid("关联服务只支持已授权的只读稳定性检查")
     # Logout verification still needs a known, protected probe. No new route is granted.
-    probe = grant.flows[0]
+    probe = grant.flows[0] if grant.flows else None
     spec = resolve_flow(db, scope, pack, grant, probe)
     key = stable_digest(["observations", spec["key"], labels])
     reads = history(db, scope, key)["reads"]
@@ -251,11 +251,11 @@ def observation_plan(db, scope, pack, grant, query, context):
     actions = ["登录并核对两账号", *("采集" + name for name in labels), "复查两个账号的状态或业务键集合"]
     if reads >= 2:
         actions += ["重新核对身份后复验已学稳定性"]
-    actions += ["退出并用" + probe.label + "接口验证会话失效"]
+    actions += ["退出并用" + (probe.label if probe else "身份") + "接口验证会话失效"]
     steps = [dict(flow=label, action=action, depends_on=i or None, id=i + 1) for i, action in enumerate(actions)]
     node = dict(
         label=label,
-        probe=probe.label,
+        probe=probe.label if probe else None,
         probe_key=spec["key"],
         observe=labels,
         key=key,
